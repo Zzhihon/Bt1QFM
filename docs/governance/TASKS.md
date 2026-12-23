@@ -29,6 +29,7 @@
 | T-REL-05 | P1 | DONE | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 批次 5：配置只在 `server/server.go`、`cmd/` 加载并注入（archtest 约束）；超时在构造时确定 |
 | T-REL-06 | P2 | DONE | 同一首歌的 temp 目录固定为 `temp/streams/<id>`，`processStream` 在 900 s 后无条件删除它：期间重新处理会被旧的清理协程删掉新目录；`ProgressiveHLSState` 完成后从不移除；ffmpeg 不感知 ctx，取消后仍要等它跑完 | `core/audio/stream_handler.go` `processStream`、`core/audio/ffmpeg_processor.go` | 批次 9：ffmpeg/ffprobe `exec.CommandContext` 与 10 分钟处理上限；批次 12：每轮开始清空本轮独占的 temp 目录，保留期清理在同一首歌处理中时跳过，处理结束移除 `ProgressiveHLSState` |
 | T-REL-07 | P2 | DONE | "正在处理"仍有两张表：`ProcessingLocks`（预热、重新处理、流请求判断渐进式）与 `StreamProcessor.processing`（内部去重，条目从不删除）；网易云"下载 + 转码"编排在 `server/stream_handler.go` 与 `PreheatService` 各写一份 | `server/stream_handler.go` `reprocessNeteaseSong`、`core/audio/preheat_service.go` `doPreheat` | 批次 9：`StreamProcessor.StartLocal` / `StartNetease` 是唯一入口，一张 `processingLocks` 覆盖下载 + 转码全程；`CleanupExpired` 及其抢 `stop` 信号的协程删除 |
+| T-REL-08 | P3 | TODO | 上传曲目的 `tracks.status` 在 `StartLocal` 返回后立即写成 `completed`，此时转码才刚在后台开始；转码失败也保持 `completed`。目前前端与后端都不读这一列（批次 42 发现） | `server/track_handlers.go`、`server/album_handler.go` 的上传 goroutine：`startTrackStream` 返回 nil 即写 `completed` | `StartLocal` 增加完成回调，由调用方按结果写 `completed` / `failed`；有读取方之前不必做 |
 
 ## 性能（PERF）
 
@@ -54,7 +55,7 @@
 | T-AUD-04 | P2 | DONE | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 批次 3 合并 worker；批次 6 删除 `MP3Processor` 后 ffprobe 只剩 `GetAudioDuration` 一份 |
 | T-AUD-05 | P2 | DONE | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 批次 15：Go 端由 `model.StreamKey` 唯一构造与解析（`BaseURL`/`PlaylistURL`/`ObjectKey`/`ParseStreamPath`），13 处拼接收敛，archtest 禁止其他地方出现 `streams/` 字面量；前端见 T-WEB-02 |
 | T-AUD-06 | P2 | DONE | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 批次 6、9：只剩 `StreamProcessor.downloadToTemp`（带 ctx、超时、状态码检查，失败不留临时文件） |
-| T-AUD-07 | P3 | TODO | 上传曲目与专辑曲目时，`tracks.hls_playlist_path` 写的是按文件名拼的 `/static/streams/<文件名>/playlist.m3u8`，而流按曲目 ID 存放（`model.LocalStream(trackID)`），曲库与专辑接口因此返回一个打不开的 `hlsPlaylistPath`；前端自批次 41 起不再读它 | `server/track_handlers.go` `processAudioFileAsync`、`server/album_handler.go` | 新上传改写 `model.LocalStream(trackID).PlaylistURL()`；已有的行需要数据迁移，属于改数据，另行确认 |
+| T-AUD-07 | P3 | DONE | 上传曲目与专辑曲目时，`tracks.hls_playlist_path` 写的是按文件名拼的 `/static/streams/<文件名>/playlist.m3u8`，而流按曲目 ID 存放（`model.LocalStream(trackID)`），曲库与专辑接口因此返回一个打不开的 `hlsPlaylistPath`；前端自批次 41 起不再读它（`server/track_handlers.go` `processAudioFileAsync`、`server/album_handler.go`） | 批次 42：曲库上传与专辑上传共用 `startTrackStream`，记录 `model.LocalStream(trackID).PlaylistURL()`；临时文件改由 `StartLocal` 的处理任务在结束时删除（原先上传后 300 s 删除，而转码最长 10 分钟）。已有的行见 T-DB-02 |
 | T-NET-01 | P2 | DONE | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get`；进程里有 5 个各自从环境变量取地址的客户端，cookie 每次请求读环境变量 | 批次 34：handler 移到 `server/netease_handler.go`；所有上游请求经 `Client.getJSON`，以 `access` 显式区分带账号与匿名（收藏类查询匿名，防止借站点账号看到私密歌单）；`server.go` 按配置建唯一客户端并注入；archtest `TestEntryPointOnlyConstructors`、`TestCoreDoesNotServeHTTP` |
 | T-NET-02 | P2 | DONE | `GetSongURL` 隐式写 `netease_song` 表 | 显式化——批次 14：`GetSongURL` 只做一次上游查询；元数据入库拆为 `RecordSong`，由组装根在后台调用 |
 | T-DEAD-01 | P2 | DONE | deadcode 报告 58 个不可达函数 | 批次 2–7 分批删除至 0；`make go-dead` 纳入闸门，新增不可达函数即失败 |
@@ -63,6 +64,7 @@
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-ARCH-D2 | P2 | DECIDE | 每个分片写 temp、Redis、MinIO 三份；Redis 缓存与分片的 `Cache-Control: max-age=31536000` 重复，且最占内存 | 去掉 Redis 分片缓存，改为 MinIO + HTTP 缓存；需确认部署是否有反向代理缓存。见 `FIRST_PRINCIPLES.md` §3.3 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
+| T-DB-02 | P3 | DECIDE | 批次 42 之前上传的本地曲目，`tracks.hls_playlist_path` 仍是按文件名拼的 `/static/streams/<文件名>/playlist.m3u8`，曲库与专辑接口原样返回 | 前端与后端都已不读这一列，播放地址按曲目 ID 派生。建议不迁移；若有外部调用方依赖 `hlsPlaylistPath`，可执行 `UPDATE tracks SET hls_playlist_path = CONCAT('/streams/', id, '/playlist.m3u8')`。改数据需负责人确认 |
 | T-DEP-01 | P3 | DONE | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy`；项目统一使用 `go-redis/redis/v8` |
 
 ## 工具链（TOOL）

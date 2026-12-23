@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -110,9 +107,9 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		}
 
 		// 启动异步处理
-		go func(trackID int64, fileBuffer *bytes.Buffer, fileHeader *multipart.FileHeader, fileExt string, originalName string) {
+		go func(trackID int64, fileBuffer *bytes.Buffer) {
 			// 处理音频文件流处理
-			if err := h.processTrackStreamAsync(trackID, fileBuffer, fileHeader, fileExt, originalName); err != nil {
+			if err := h.startTrackStream(trackID, fileBuffer); err != nil {
 				logger.Error("异步流处理失败",
 					logger.ErrorField(err),
 					logger.Int64("trackId", trackID))
@@ -122,7 +119,7 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 			}
 			// 更新track状态为完成
 			h.trackRepo.UpdateTrackStatus(trackID, "completed")
-		}(trackID, fileBuffer, fileHeader, fileExt, originalName)
+		}(trackID, fileBuffer)
 
 		trackIDs = append(trackIDs, trackID)
 	}
@@ -645,69 +642,4 @@ func (h *APIHandler) GetAlbumTracksHandler(w http.ResponseWriter, r *http.Reques
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(tracks)
-}
-
-// processTrackStreamAsync 异步处理曲目的流处理
-func (h *APIHandler) processTrackStreamAsync(trackID int64, fileBuffer *bytes.Buffer, fileHeader *multipart.FileHeader, fileExt, originalName string) error {
-	// 创建临时文件
-	tempFile, err := os.CreateTemp("", "album-upload-*")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %v", err)
-	}
-	tempFilePath := tempFile.Name()
-
-	// 延迟删除临时文件（300秒后）
-	go func(filePath string) {
-		time.Sleep(300 * time.Second)
-		if err := os.Remove(filePath); err != nil {
-			logger.Warn("删除临时文件失败",
-				logger.String("path", filePath),
-				logger.ErrorField(err))
-		} else {
-			logger.Info("临时文件已清理", logger.String("path", filePath))
-		}
-	}(tempFilePath)
-
-	defer tempFile.Close()
-
-	// 将缓冲区内容写入临时文件
-	if _, err := io.Copy(tempFile, fileBuffer); err != nil {
-		return fmt.Errorf("写入缓冲区到临时文件失败: %v", err)
-	}
-
-	// 重置文件指针
-	if _, err := tempFile.Seek(0, 0); err != nil {
-		return fmt.Errorf("重置文件指针失败: %v", err)
-	}
-
-	// 使用共享的流处理器处理音频（避免每次创建新实例）
-	streamID := strconv.FormatInt(trackID, 10) // 只使用trackID数字，去掉"track_"前缀
-
-	// 启动流处理
-	if err := h.streamProcessor.StartLocal(streamID, tempFilePath); err != nil {
-		logger.Error("流处理失败",
-			logger.Int64("trackId", trackID),
-			logger.ErrorField(err))
-		return fmt.Errorf("流处理失败: %v", err)
-	}
-
-	// 生成HLS流路径
-	safeBaseFilename := generateSafeFilenamePrefix(originalName, "", "")
-	hlsStreamDir := filepath.Join("streams", safeBaseFilename)
-	m3u8ServePath := "/static/" + strings.ReplaceAll(filepath.ToSlash(hlsStreamDir), "\\", "/") + "/playlist.m3u8"
-
-	// 更新数据库中的HLS路径
-	if err := h.trackRepo.UpdateTrackHLSPath(trackID, m3u8ServePath, 0); err != nil {
-		logger.Error("更新HLS路径失败",
-			logger.ErrorField(err),
-			logger.Int64("trackId", trackID),
-			logger.String("path", m3u8ServePath))
-		return fmt.Errorf("更新HLS路径失败: %v", err)
-	}
-
-	logger.Info("曲目流处理完成",
-		logger.Int64("trackId", trackID),
-		logger.String("hlsPath", m3u8ServePath))
-
-	return nil
 }

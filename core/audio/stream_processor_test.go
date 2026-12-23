@@ -152,17 +152,41 @@ func TestStartNeteaseReleasesLockAndCleansUpWhenDownloadFails(t *testing.T) {
 	waitUntilIdle(t, sp, songID)
 }
 
-// 上传转码与网易云共用同一张处理中表：同一 streamID 正在处理时 StartLocal 返回错误，且不影响正在进行的那一轮。
+// 上传转码与网易云共用同一张处理中表：同一 streamID 正在处理时 StartLocal 返回错误，且不影响正在进行的那一轮；
+// 被拒绝时输入文件仍归调用方，不能删。
 func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
 	sp := NewStreamProcessor(&config.Config{}, nil)
+	input := filepath.Join(t.TempDir(), "upload.mp3")
+	if err := os.WriteFile(input, []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if !sp.locks.tryLock("42", false) {
 		t.Fatal("空表应能占用")
 	}
-	if err := sp.StartLocal("42", "/nonexistent.mp3"); err == nil {
+	if err := sp.StartLocal("42", input); err == nil {
 		t.Fatal("同一 streamID 正在处理时 StartLocal 应返回错误")
 	}
 	if !sp.IsProcessing("42") {
 		t.Fatal("被拒绝的 StartLocal 不应释放别人持有的锁")
+	}
+	if _, err := os.Stat(input); err != nil {
+		t.Fatalf("被拒绝的 StartLocal 不应删除调用方的文件: %v", err)
+	}
+}
+
+// StartLocal 接管输入文件：处理结束后（这里是空文件，转码失败）由处理任务删除，与网易云的下载文件一样
+func TestStartLocalRemovesInputWhenDone(t *testing.T) {
+	sp := NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	input := filepath.Join(t.TempDir(), "upload.mp3")
+	if err := os.WriteFile(input, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.StartLocal("start-local-cleanup", input); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilIdle(t, sp, "start-local-cleanup")
+	if _, err := os.Stat(input); !os.IsNotExist(err) {
+		t.Fatalf("处理结束后输入文件应已删除，stat err = %v", err)
 	}
 }
 

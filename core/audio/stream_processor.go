@@ -61,12 +61,15 @@ func (sp *StreamProcessor) IsProcessing(streamID string) bool {
 	return sp.locks.isProcessing(streamID)
 }
 
-// StartLocal 在后台把已落盘的本地上传文件转码为 HLS；同一 streamID 正在处理时返回错误。
+// StartLocal 在后台把已落盘的本地上传文件转码为 HLS，结束后（无论成败）删除 inputPath：
+// 返回 nil 即表示接管了这个文件，与网易云歌曲的下载文件一样由处理任务清理。
+// 同一 streamID 正在处理时返回错误，inputPath 仍归调用方。
 func (sp *StreamProcessor) StartLocal(streamID, inputPath string) error {
 	if !sp.locks.tryLock(streamID, false) {
 		return fmt.Errorf("stream %s is already being processed", streamID)
 	}
 	go sp.run(streamID, func(ctx context.Context) error {
+		defer os.Remove(inputPath)
 		return sp.transcode(ctx, streamID, inputPath, false)
 	})
 	return nil

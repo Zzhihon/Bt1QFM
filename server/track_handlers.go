@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -424,7 +425,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	// 启动异步处理
 	go func() {
 		// 处理音频文件上传
-		if err := h.processAudioFileAsync(fileBuffer, trackHeader, minioTrackPath, contentType, trackID, safeBaseFilename); err != nil {
+		if err := h.startTrackStream(trackID, fileBuffer); err != nil {
 			logger.Error("异步处理音频文件失败",
 				logger.ErrorField(err),
 				logger.Int64("trackId", trackID))
@@ -437,68 +438,29 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	}()
 }
 
-// processAudioFileAsync 异步处理音频文件
-func (h *APIHandler) processAudioFileAsync(fileBuffer *bytes.Buffer, trackHeader *multipart.FileHeader, minioTrackPath, contentType string, trackID int64, safeBaseFilename string) error {
-	// 创建临时文件
+// startTrackStream 把上传的音频写入临时文件，交给流处理器在后台转码（它在转码结束后删除临时文件），
+// 并记下曲目的播放列表地址。流按曲目 ID 存放，地址只由 model.LocalStream 派生；
+// 曲库上传与专辑上传共用这一处。
+func (h *APIHandler) startTrackStream(trackID int64, audio io.Reader) error {
 	tempFile, err := os.CreateTemp("", "upload-*")
 	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %v", err)
+		return fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	tempFilePath := tempFile.Name()
-
-	// 延迟删除临时文件（300秒后）
-	go func(filePath string) {
-		time.Sleep(300 * time.Second)
-		if err := os.Remove(filePath); err != nil {
-			logger.Warn("删除临时文件失败",
-				logger.String("path", filePath),
-				logger.ErrorField(err))
-		} else {
-			logger.Info("临时文件已清理", logger.String("path", filePath))
-		}
-	}(tempFilePath)
-
-	defer tempFile.Close()
-
-	// 将缓冲区内容写入临时文件
-	if _, err := io.Copy(tempFile, fileBuffer); err != nil {
-		return fmt.Errorf("写入缓冲区到临时文件失败: %v", err)
+	_, copyErr := io.Copy(tempFile, audio)
+	if err := errors.Join(copyErr, tempFile.Close()); err != nil {
+		os.Remove(tempFile.Name())
+		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 
-	// 重置文件指针
-	if _, err := tempFile.Seek(0, 0); err != nil {
-		return fmt.Errorf("重置文件指针失败: %v", err)
+	stream := model.LocalStream(trackID)
+	if err := h.streamProcessor.StartLocal(stream.ID, tempFile.Name()); err != nil {
+		os.Remove(tempFile.Name())
+		return fmt.Errorf("流处理失败: %w", err)
 	}
-
-	// 使用共享的流处理器处理音频（避免每次创建新实例）
-	streamID := strconv.FormatInt(trackID, 10)
-
-	// 重置文件指针以供流处理使用
-	if _, err := tempFile.Seek(0, 0); err != nil {
-		return fmt.Errorf("重置文件指针失败: %v", err)
+	if err := h.trackRepo.UpdateTrackHLSPath(trackID, stream.PlaylistURL(), 0); err != nil {
+		return fmt.Errorf("更新HLS路径失败: %w", err)
 	}
-
-	// 启动流处理
-	if err := h.streamProcessor.StartLocal(streamID, tempFilePath); err != nil {
-		logger.Error("流处理失败",
-			logger.Int64("trackId", trackID),
-			logger.ErrorField(err))
-		return fmt.Errorf("流处理失败: %v", err)
-	}
-
-	// 生成HLS流
-	hlsStreamDir := filepath.Join("streams", safeBaseFilename)
-	m3u8ServePath := "/static/" + strings.ReplaceAll(filepath.ToSlash(hlsStreamDir), "\\", "/") + "/playlist.m3u8"
-
-	// 更新数据库中的HLS路径
-	if err := h.trackRepo.UpdateTrackHLSPath(trackID, m3u8ServePath, 0); err != nil {
-		logger.Error("更新HLS路径失败",
-			logger.ErrorField(err),
-			logger.Int64("trackId", trackID),
-			logger.String("path", m3u8ServePath))
-		return fmt.Errorf("更新HLS路径失败: %v", err)
-	}
-
+	logger.Info("曲目流处理已开始", logger.Int64("trackId", trackID), logger.String("hlsPath", stream.PlaylistURL()))
 	return nil
 }
 

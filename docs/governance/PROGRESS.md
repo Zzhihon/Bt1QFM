@@ -1354,3 +1354,38 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 真实后端与生产 nginx 配置：仓库里没有，同源的 `/streams` 由 `playTrack` 一直以来的用法推断；
 - 新旧客户端在真实房间里混用；
 - `addToPlaylist` 的请求体只经类型检查与审查，没有 e2e 覆盖。
+
+## 批次 42：上传曲目按曲目 ID 记录播放地址，两份上传处理合为一份（2026-12-24）
+
+**问题**（T-AUD-07，批次 41 发现）：
+- 曲库上传（`processAudioFileAsync`）与专辑上传（`processTrackStreamAsync`）各有一份几乎相同的处理：写临时文件、300 s 后删除、`StartLocal(trackID)`、写 `hls_playlist_path`。
+- 写入的地址是按文件名拼的 `/static/streams/<文件名>/playlist.m3u8`，而流按曲目 ID 存放。曲库与专辑接口因此返回打不开的 `hlsPlaylistPath`，专辑页正是因为它而无法播放（批次 41 已让前端不再读它）。
+- `StartLocal` 在后台转码，处理时限 10 分钟，而临时文件在上传后 300 s 就被删掉；`processAudioFileAsync` 有 3 个参数从未使用。
+
+**改动**：
+- `server/track_handlers.go` 的 `startTrackStream(trackID, audio)` 供两处上传共用：
+  - 写临时文件（写入或关闭失败时删除它）；
+  - `StartLocal`，被拒绝时删除临时文件；
+  - 记录 `model.LocalStream(trackID).PlaylistURL()`。
+- 删除 `processAudioFileAsync`、`processTrackStreamAsync`（净删约 100 行）与它们只为传参存在的参数。
+- `StartLocal` 接管输入文件：处理任务结束时（无论成败）删除它，与网易云歌曲的下载文件相同；被拒绝时文件仍归调用方。取代上传后 300 s 删除的 goroutine。
+
+**数据**：之前上传的行仍是旧地址，没有改数据，记为 T-DB-02（建议不迁移：前后端都不再读这一列）。
+
+**另发现**（T-REL-08，未改）：上传后 `tracks.status` 在转码刚开始时就写成 `completed`，转码失败也不变；目前没有读取方。
+
+**Go 测试**：
+- `TestUploadedTrackStreamIsAddressedByTrackID`：
+  - 记录的地址是 `/streams/42/playlist.m3u8`；
+  - 处理结束后没有留下临时文件。
+  - 仓库接口用只记录写入的替身：本机没有 MySQL；流处理器是真实的。
+- `TestStartLocalRemovesInputWhenDone`：处理结束后输入文件已删除。
+- `TestStartLocalRejectsStreamAlreadyProcessing` 增加断言：被拒绝时不删调用方的文件。
+- 变异，均被抓住：
+  - 去掉 `StartLocal` 里的删除，两个测试失败；
+  - 改回按文件名拼的地址，失败。
+
+**独立审查**：未做。改动是两份同样逻辑的合并与一处所有权转移，由测试与变异确认。
+
+**验证**（本机 macOS，负载 3.6–3.8）：`make check`（go-check 含 race、vet、deadcode、archtest；web-check；web-e2e 24/24）退出码 0。
+**未验证**：真实 MySQL 上的写入（仓库用替身）；真实上传一首歌后经专辑页播放（e2e 只覆盖前端按 ID 播放）。
