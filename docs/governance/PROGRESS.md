@@ -499,3 +499,35 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 未验证：连真实后端的完整登录与播放流程。
 
 **发现**：登录页仍同步加载 `hls-vendor`（gzip 161.39 kB），原因是 `PlayerContext` 顶层静态导入 `hls.js`，登记为 T-WEB-06。
+
+## 批次 20：播放元素只有一个（2026-12-23）
+
+**问题**（T-WEB-07，批次 19 浏览器验证时发现）：刷新页面后，播放器显示上次的歌曲和进度，点播放却没有任何反应。
+根因是同一个 `audioRef` 绑了三个元素：`useRef(new Audio())` 的初始值（每次渲染都会新建一个再丢掉），
+加上 `PlayerContext` 与 `Player` 各渲染的一个 `<audio ref={audioRef}>`。时序如下：
+
+1. `AuthContext` 初始 `isLoading=true`，`App` 只渲染加载页；`PlayerContext` 的 `<audio>` 挂载，ref 指向它；
+2. 恢复进度的 effect 把 hls.js 挂到这个元素上（已缓冲到第 7 秒，`readyState=4`）；
+3. 认证加载完成，`Player` 挂载，它的 `<audio>` 覆盖 ref；
+4. 点播放时 `audioRef.current.play()` 调在 `Player` 的空元素上，promise 永远挂起，`isPlaying` 不变。
+
+`login()` 会再次置 `isLoading=true`，`Player` 卸载时 React 把 ref 置为 `null`，所有 `if (!audioRef.current) return` 静默失效；
+登出时同理，而真正出声的元素已无人控制。
+
+**改动**：Provider 用 `useState(() => new Audio())` 创建唯一的播放元素，`audioRef` 永远指向它；该元素不挂进 DOM
+（脱离文档的 `<audio>` 照常播放，hls.js 也只需要一个 `HTMLMediaElement`），React 的挂载/卸载碰不到它。
+删除 `PlayerContext` 与 `Player` 里的两个 `<audio>`。
+
+**防回归**：`check-conventions.mjs` 新增规则：`src` 中不得渲染 `<audio>`/`<video>`。探针：对改动前的两个文件运行，命中 2 处。
+
+**验证**（本机）：`make web-check` 退出码 0。用 ffmpeg 生成真实的 AAC HLS 夹具（20 秒，4 秒分片），由带 CORS 的本地静态服务提供；
+允许自动播放的 headless Chrome 加载生产构建，注入"上次播放到第 7 秒"的本地状态，打开曲库页并点击播放按钮：
+
+| | 改动前 | 改动后 |
+|---|---|---|
+| `play()` 结果 | 一直 pending | ok |
+| 点击后 2.5 秒的进度 | 7（不动） | 9.43 |
+| 再过 2 秒 | 7 | 11.45 |
+| DOM 中的 `<audio>` | 2 个（音源在一个上，`play()` 调在另一个上） | 0 个 |
+
+未验证：连真实后端的登录后切歌、房间同步（`RoomView` 读 `audioRef.current` 的路径现在拿到的是同一个稳定元素）。

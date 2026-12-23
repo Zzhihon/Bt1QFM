@@ -3,6 +3,8 @@
 // 1. 凭据不能进浏览器控制台：console.* 的参数里不得引用 token 变量、localStorage 或 document.cookie。
 //    控制台内容会被浏览器扩展、录屏、错误上报工具收集；字符串里提到"token"不算，只看实际引用的值。
 // 2. 流 URL "/streams/[netease/]<id>/..." 只由 src/utils/stream.ts 拼接（与后端 model.StreamKey 是同一约定）。
+// 3. 不得渲染 <audio>/<video> 元素：唯一的播放元素由 PlayerContext 用 new Audio() 创建并持有。
+//    渲染出来的元素一旦绑上共享的 audioRef，挂载/卸载时 React 会替换或置空 ref，控制与音源就会落在不同元素上。
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -50,6 +52,10 @@ for (const file of files(root)) {
     if (text !== null && text.includes('streams/') && path.resolve(file) !== path.resolve(streamUrlOwner)) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());
       problems.push(`${file}:${line + 1}: 手拼了流 URL，改用 utils/stream.ts 的 streamPlaylistUrl`);
+    }
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && /^(audio|video)$/.test(node.tagName.getText())) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+      problems.push(`${file}:${line + 1}: 渲染了 <${node.tagName.getText()}>，播放元素只能用 PlayerContext 的 audioRef`);
     }
     if (
       ts.isCallExpression(node) &&

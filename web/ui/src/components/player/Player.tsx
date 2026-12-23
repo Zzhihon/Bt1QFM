@@ -891,7 +891,6 @@ const Player: React.FC = () => {
           </div>
         </>
       )}
-      <audio ref={audioRef} style={{ display: 'none' }} />
     </>
   );
 };

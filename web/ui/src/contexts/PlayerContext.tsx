@@ -52,7 +52,10 @@ const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();
   const { addToast } = useToast();
-  const audioRef = React.useRef<HTMLAudioElement>(new Audio());
+  // 整个应用只有这一个播放元素，生命周期与 Provider 相同。它不挂进 DOM（脱离文档的 <audio> 照常播放），
+  // 因此不会被 React 的 ref 挂载/卸载替换或置空。
+  const [audio] = useState(() => new Audio());
+  const audioRef = React.useRef(audio);
   const hlsInstanceRef = React.useRef<Hls | null>(null);
 
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
@@ -1565,7 +1568,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }}
     >
       {children}
-      <audio ref={audioRef} style={{ display: 'none' }} />
     </PlayerContext.Provider>
   );
 };
