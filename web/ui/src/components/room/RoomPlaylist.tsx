@@ -14,6 +14,7 @@ import {
   GripVertical,
 } from 'lucide-react';
 import type { RoomPlaylistItem, Track } from '../../types/index';
+import { parseRoomSongId, streamPlaylistUrl } from '../../utils/stream';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
@@ -195,20 +196,10 @@ const RoomPlaylist: React.FC = () => {
       return;
     }
 
-    // 根据 source 类型构建正确的 HLS URL
-    const source = item.source || 'netease';
-    let hlsUrl: string;
-    let actualId: string;
-
-    if (source === 'local') {
-      // 本地歌曲：songId 格式为 "local_123"，URL 为 /streams/123/playlist.m3u8
-      actualId = item.songId.replace('local_', '');
-      hlsUrl = `/streams/${actualId}/playlist.m3u8`;
-    } else {
-      // 网易云歌曲：songId 格式为 "netease_123" 或 "123"，URL 为 /streams/netease/123/playlist.m3u8
-      actualId = item.songId.replace('netease_', '');
-      hlsUrl = `/streams/netease/${actualId}/playlist.m3u8`;
-    }
+    // 以条目的 source 为准，缺省按网易云
+    const source = item.source === 'local' ? 'local' : 'netease';
+    const actualId = parseRoomSongId(item.songId).id;
+    const hlsUrl = streamPlaylistUrl(source, actualId);
 
     const track: Track = {
       id: actualId,
@@ -219,7 +210,7 @@ const RoomPlaylist: React.FC = () => {
       coverArtPath: getCover(item) || '',
       hlsPlaylistUrl: hlsUrl,
       position: 0,
-      source: source as 'netease' | 'local',
+      source,
     };
 
     playTrack(track);

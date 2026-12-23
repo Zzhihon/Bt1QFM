@@ -438,3 +438,18 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 **遗留**：前端仍有约 24 处手拼（T-WEB-02）。
 
 **验证**：`make go-check` 退出码 0（本机，含真实 ffmpeg + MinIO 的流水线测试：对象键由 `StreamKey` 派生后，测试按原字面路径读回全部分片）。
+
+## 批次 16：前端流 URL 只有一份拼法（2026-12-23）
+
+**问题**（T-WEB-02）：9 个文件约 24 处手拼 `/streams/[netease/]<id>/playlist.m3u8`；房间 `songId` 的 `netease_`/`local_` 前缀剥离也写了 4 份，
+且用 `.replace()`（替换任意位置的第一次出现，而非前缀）。`RoomView` 切到下一首/第一首时无条件按网易云拼 URL：
+房间歌单里的本地歌曲会得到 `/streams/netease/local_7/playlist.m3u8`，无法播放。
+
+**改动**：新增 `web/ui/src/utils/stream.ts`：`streamPlaylistUrl(source, id)`、`parseRoomSongId(songId)`（与后端预热的解析规则一致：
+无前缀按网易云）与 `roomItemToTrack(item)`。24 处全部迁移；`RoomView` 自动切歌里那两份手写的"房间条目 → Track"
+（`PlayerContext.roomItemToTrack` 的拷贝，且固定按网易云）改为复用 `roomItemToTrack`，房间里的本地歌曲能正确播放。
+
+**防回归**：`scripts/check-console-secrets.mjs` 更名为 `check-conventions.mjs`，新增规则：`src/utils/stream.ts` 以外，字符串与模板字面量里不得出现 `streams/`
+（注释不算）。探针：对改动前的 `BotView.tsx` 运行，4 处全部命中；凭据规则对批次 11 前的文件仍命中 9 处。
+
+**验证**：`make web-check` 退出码 0（本机）。浏览器内手动播放未验证。

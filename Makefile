@@ -40,6 +40,6 @@ web-install:
 	cd $(WEB_DIR) && yarn install --immutable
 
 # 类型检查是闸门的一部分：vite build 只转译不检查类型。
-# check-console-secrets：console.* 不得输出 token、localStorage、document.cookie（按 AST 判断，字符串里提到不算）。
+# check-conventions：console.* 不得输出凭据；流 URL 只由 utils/stream.ts 拼接（均按 AST 判断）。
 web-check:
-	cd $(WEB_DIR) && node scripts/check-console-secrets.mjs src && yarn typecheck && yarn build
+	cd $(WEB_DIR) && node scripts/check-conventions.mjs src && yarn typecheck && yarn build

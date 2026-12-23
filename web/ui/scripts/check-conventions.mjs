@@ -1,6 +1,8 @@
-// 凭据不能进浏览器控制台：console.* 的参数里不得引用 token 变量、localStorage 或 document.cookie。
-// 控制台内容会被浏览器扩展、录屏、错误上报工具收集；字符串里提到"token"不算，只看实际引用的值。
-// 用法：node scripts/check-console-secrets.mjs [src 目录]
+// 前端约定检查（基于 TypeScript AST），由 make web-check 运行。用法：node scripts/check-conventions.mjs [src 目录]
+//
+// 1. 凭据不能进浏览器控制台：console.* 的参数里不得引用 token 变量、localStorage 或 document.cookie。
+//    控制台内容会被浏览器扩展、录屏、错误上报工具收集；字符串里提到"token"不算，只看实际引用的值。
+// 2. 流 URL "/streams/[netease/]<id>/..." 只由 src/utils/stream.ts 拼接（与后端 model.StreamKey 是同一约定）。
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -31,10 +33,24 @@ function leak(node) {
   return ts.forEachChild(node, leak) ?? null;
 }
 
+const streamUrlOwner = path.join(root, 'utils', 'stream.ts');
+
+// 字符串字面量与模板字符串的各段文本（不含注释）
+function literalText(node) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) return node.text;
+  return null;
+}
+
 const problems = [];
 for (const file of files(root)) {
   const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const visit = (node) => {
+    const text = literalText(node);
+    if (text !== null && text.includes('streams/') && path.resolve(file) !== path.resolve(streamUrlOwner)) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+      problems.push(`${file}:${line + 1}: 手拼了流 URL，改用 utils/stream.ts 的 streamPlaylistUrl`);
+    }
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&

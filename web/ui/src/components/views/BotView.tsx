@@ -7,6 +7,7 @@ import { retryWithDelay } from '../../utils/retry';
 import type { Track } from '../../types';
 import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
+import { streamPlaylistUrl } from '../../utils/stream';
 
 interface Message {
   id: string;
@@ -241,8 +242,8 @@ const BotView: React.FC = () => {
       console.log('👨‍🎤 艺术家信息处理:', { original: song.artists, processed: artistStr });
 
       // 构建HLS流地址 - 使用动态后端URL
-      const hlsUrl = `${backendUrl}/streams/netease/${song.id}/playlist.m3u8`;
-      const hlsPlaylistUrl = `/streams/netease/${song.id}/playlist.m3u8`;
+      const hlsUrl = `${backendUrl}${streamPlaylistUrl('netease', song.id)}`;
+      const hlsPlaylistUrl = streamPlaylistUrl('netease', song.id);
       
       console.log('🔗 构建HLS URL:', {
         backendUrl: backendUrl,
@@ -347,7 +348,7 @@ const BotView: React.FC = () => {
         songId: song.id,
         songName: song.name,
         backendUrl: backendUrl,
-        hlsUrl: `${backendUrl}/streams/netease/${song.id}/playlist.m3u8`
+        hlsUrl: `${backendUrl}${streamPlaylistUrl('netease', song.id)}`
       });
       
       // 根据错误类型提供不同的提示
@@ -459,7 +460,7 @@ const BotView: React.FC = () => {
             artist: artistStr,
             album: song.album || '未知专辑',
             coverArtPath: song.coverUrl || song.picUrl || '', // 优先使用 coverUrl
-            hlsPlaylistUrl: `/streams/netease/${song.id}/playlist.m3u8`,
+            hlsPlaylistUrl: streamPlaylistUrl('netease', song.id),
             position: playerState.playlist.length,
         };
         

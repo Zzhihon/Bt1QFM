@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import Hls from 'hls.js';
 import { authInterceptor } from '../utils/authInterceptor';
+import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/stream';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -363,10 +364,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       } else if (track.neteaseId || (track.source === 'netease' && trackId)) {
         // 构建网易云HLS路径
         const songId = track.neteaseId || trackId;
-        playUrl = `/streams/netease/${songId}/playlist.m3u8`;
+        playUrl = streamPlaylistUrl('netease', songId);
       } else if (trackId) {
         // 本地上传的歌曲
-        playUrl = `/streams/${trackId}/playlist.m3u8`;
+        playUrl = streamPlaylistUrl('local', trackId);
       } else {
         throw new Error('无法确定播放URL：缺少有效的track ID');
       }
@@ -491,34 +492,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // ==================== 播放列表策略函数 ====================
 
-  // 将 RoomPlaylistItem 转换为 Track
-  const roomItemToTrack = (item: RoomPlaylistItem): Track => {
-    const songId = item.songId.replace('netease_', '').replace('local_', '');
-    const isLocal = item.songId.startsWith('local_');
-    const hlsUrl = isLocal
-      ? `/streams/${songId}/playlist.m3u8`
-      : `/streams/netease/${songId}/playlist.m3u8`;
-
-    return {
-      id: songId,
-      neteaseId: isLocal ? undefined : Number(songId) || undefined,
-      title: item.name,
-      artist: item.artist,
-      album: '',
-      coverArtPath: item.cover || '',
-      hlsPlaylistUrl: hlsUrl,
-      position: item.position,
-      source: isLocal ? 'local' : 'netease',
-    };
-  };
 
   // 派发切歌同步事件
   const dispatchSongChangeEvent = (item: RoomPlaylistItem) => {
-    const songId = item.songId.replace('netease_', '').replace('local_', '');
-    const isLocal = item.songId.startsWith('local_');
-    const hlsUrl = isLocal
-      ? `/streams/${songId}/playlist.m3u8`
-      : `/streams/netease/${songId}/playlist.m3u8`;
+    const { source, id: songId } = parseRoomSongId(item.songId);
+    const hlsUrl = streamPlaylistUrl(source, songId);
 
     window.dispatchEvent(new CustomEvent('player-song-change', {
       detail: {

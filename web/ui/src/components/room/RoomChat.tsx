@@ -5,6 +5,7 @@ import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import type { Track } from '../../types';
 import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
+import { streamPlaylistUrl } from '../../utils/stream';
 
 interface SongCard {
   id: number | string;
@@ -156,7 +157,7 @@ const RoomChat: React.FC = () => {
   const handlePlay = async (song: SongCard) => {
     try {
       const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-      const hlsUrl = `/streams/netease/${song.id}/playlist.m3u8`;
+      const hlsUrl = streamPlaylistUrl('netease', song.id);
 
       addToast({
         type: 'info',

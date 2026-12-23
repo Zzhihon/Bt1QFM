@@ -10,6 +10,7 @@ import { authInterceptor } from '../utils/authInterceptor';
 import { retryWithDelay } from '../utils/retry';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
+import { streamPlaylistUrl } from '../utils/stream';
 
 // 获取后端 URL，提供默认值
 const getBackendUrl = () => {
@@ -329,7 +330,7 @@ const Collections: React.FC = () => {
       coverArtPath: song.al?.picUrl || '',
       duration: Math.floor((song.dt || 0) / 1000),
       source: 'netease' as const,
-      hlsPlaylistUrl: `/streams/netease/${song.id}/playlist.m3u8`
+      hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
     };
     
     console.log('🎵 开始播放歌曲，启用重试机制:', {
@@ -382,7 +383,7 @@ const Collections: React.FC = () => {
         coverArtPath: song.al?.picUrl || '',
         duration: Math.floor((song.dt || 0) / 1000),
         source: 'netease' as const,
-        hlsPlaylistUrl: `/streams/netease/${song.id}/playlist.m3u8`
+        hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
       };
     });
 
@@ -415,7 +416,7 @@ const Collections: React.FC = () => {
       coverArtPath: song.al?.picUrl || '',
       duration: Math.floor((song.dt || 0) / 1000),
       source: 'netease' as const,
-      hlsPlaylistUrl: `/streams/netease/${song.id}/playlist.m3u8`
+      hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
     };
   }, []);
 
@@ -517,7 +518,7 @@ const Collections: React.FC = () => {
         cover: song.al?.picUrl || '',
         duration: song.dt || 0,
         source: 'netease',
-        hlsUrl: `/streams/netease/${song.id}/playlist.m3u8`,
+        hlsUrl: streamPlaylistUrl('netease', song.id),
       });
       if (success) successCount++;
     }

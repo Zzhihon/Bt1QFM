@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Track } from '../../types';
 import { Music2, PlayCircle, PauseCircle, Plus, Trash2 } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
+import { streamPlaylistUrl } from '../../utils/stream';
 
 interface TrackListItemProps {
   track: Track;
@@ -26,7 +27,7 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onDelete
   const handlePlay = async () => {
     // 统一获取 track ID，支持不同的 ID 字段
     const trackId = track.id || track.trackId || (track as any).neteaseId;
-    const hlsUrl = track.hlsPlaylistUrl || `/streams/${trackId}/playlist.m3u8`;
+    const hlsUrl = track.hlsPlaylistUrl || streamPlaylistUrl('local', trackId);
     // 1. 立即高亮
     playTrack({ ...track, hlsPlaylistUrl: hlsUrl });
     // 2. 后台请求

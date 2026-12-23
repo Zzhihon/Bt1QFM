@@ -22,6 +22,7 @@ import {
   Headphones,
   MessageCircle,
 } from 'lucide-react';
+import { roomItemToTrack, streamPlaylistUrl } from '../../utils/stream';
 
 const RoomView: React.FC = () => {
   useAuth();
@@ -390,33 +391,13 @@ const RoomView: React.FC = () => {
       if (currentIndex >= 0 && currentIndex < playlist.length - 1) {
         // 播放下一首
         const nextItem = playlist[currentIndex + 1];
-        const nextTrack: Track = {
-          id: nextItem.songId.replace('netease_', ''),
-          neteaseId: Number(nextItem.songId.replace('netease_', '')) || undefined,
-          title: nextItem.name,
-          artist: nextItem.artist,
-          album: '',
-          coverArtPath: nextItem.cover || '',
-          hlsPlaylistUrl: `/streams/netease/${nextItem.songId.replace('netease_', '')}/playlist.m3u8`,
-          position: 0,
-          source: 'netease',
-        };
+        const nextTrack: Track = { ...roomItemToTrack(nextItem), position: 0 };
         console.log('[房主] 播放下一首:', nextTrack.title);
         playTrack(nextTrack);
       } else if (playlist.length > 0) {
         // 已经是最后一首，循环播放第一首
         const firstItem = playlist[0];
-        const firstTrack: Track = {
-          id: firstItem.songId.replace('netease_', ''),
-          neteaseId: Number(firstItem.songId.replace('netease_', '')) || undefined,
-          title: firstItem.name,
-          artist: firstItem.artist,
-          album: '',
-          coverArtPath: firstItem.cover || '',
-          hlsPlaylistUrl: `/streams/netease/${firstItem.songId.replace('netease_', '')}/playlist.m3u8`,
-          position: 0,
-          source: 'netease',
-        };
+        const firstTrack: Track = { ...roomItemToTrack(firstItem), position: 0 };
         console.log('[房主] 循环播放第一首:', firstTrack.title);
         playTrack(firstTrack);
       }
@@ -459,7 +440,7 @@ const RoomView: React.FC = () => {
         artist: syncData.artist,
         album: '',
         coverArtPath: syncData.cover || '',
-        hlsPlaylistUrl: syncData.hlsUrl || `/streams/netease/${syncData.songId}/playlist.m3u8`,
+        hlsPlaylistUrl: syncData.hlsUrl || streamPlaylistUrl('netease', syncData.songId),
         position: 0,
         source: 'netease',
       };
@@ -567,7 +548,7 @@ const RoomView: React.FC = () => {
       artist: songData.artist,
       album: '',
       coverArtPath: songData.cover || '',
-      hlsPlaylistUrl: songData.hlsUrl || `/streams/netease/${songData.songId}/playlist.m3u8`,
+      hlsPlaylistUrl: songData.hlsUrl || streamPlaylistUrl('netease', songData.songId),
       position: 0,
       source: 'netease',
     };

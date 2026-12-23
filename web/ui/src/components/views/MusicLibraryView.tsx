@@ -8,6 +8,7 @@ import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import { authInterceptor } from '../../utils/authInterceptor';
 import AddToTargetMenu from '../common/AddToTargetMenu';
+import { streamPlaylistUrl } from '../../utils/stream';
 
 // 声明全局jsmediatags类型
 declare global {
@@ -127,7 +128,7 @@ const MusicLibraryView: React.FC = () => {
 
         return {
           ...track,
-          hlsPlaylistUrl: track.hlsPlaylistUrl || (track.id ? `/streams/${track.id}/playlist.m3u8` : undefined),
+          hlsPlaylistUrl: track.hlsPlaylistUrl || (track.id ? streamPlaylistUrl('local', track.id) : undefined),
           coverArtPath: finalCoverArtPath 
         };
       });
@@ -160,7 +161,7 @@ const MusicLibraryView: React.FC = () => {
     // 确保使用正确的HLS URL格式，清理任何错误的字段
     const correctTrack = {
       ...track,
-      hlsPlaylistUrl: `/streams/${track.id}/playlist.m3u8`,
+      hlsPlaylistUrl: streamPlaylistUrl('local', track.id),
       hlsPlaylistPath: undefined // 清理可能存在的错误字段
     };
     
@@ -254,7 +255,7 @@ const MusicLibraryView: React.FC = () => {
         cover: track.coverArtPath || '',
         duration: track.duration || 0,
         source: 'local',
-        hlsUrl: `/streams/${track.id}/playlist.m3u8`,
+        hlsUrl: streamPlaylistUrl('local', track.id),
       });
       if (success) successCount++;
     }
