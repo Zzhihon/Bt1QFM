@@ -1,6 +1,11 @@
+// Package auth 负责密码哈希与登录态（JWT）的签发和校验。
+//
+// 这是全系统唯一的身份来源：HTTP 中间件和 WebSocket 握手都通过 Tokens.Parse
+// 得到 Identity，再用 WithIdentity 放进 context。
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,7 +15,12 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-var jwtSecret = []byte("your-secret-key") // 在生产环境中应该从配置文件读取
+// tokenTTL 是登录态有效期。
+const tokenTTL = 7 * 24 * time.Hour
+
+// legacyInsecureSecret 是历史上硬编码在公开仓库里的签名密钥。
+// 只在未配置 JWT_SECRET 时为兼容已签发的 token 而保留，见 TASKS.md T-SEC-D1。
+const legacyInsecureSecret = "your-secret-key"
 
 // HashPassword generates a bcrypt hash of the password.
 func HashPassword(password string) (string, error) {
@@ -23,79 +33,63 @@ func HashPassword(password string) (string, error) {
 
 // VerifyPassword compares a password with a bcrypt hash.
 func VerifyPassword(password, hash string) bool {
-	logger.Debug("[Auth] 开始密码验证",
-		logger.Int("passwordLen", len(password)),
-		logger.Int("hashLen", len(hash)))
-
-	if len(hash) >= 10 {
-		logger.Debug("[Auth] 密码哈希前10个字符", logger.String("hashPrefix", hash[:10]))
-	}
-
-	err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
-	if err != nil {
-		logger.Warn("[Auth] 密码验证失败", logger.ErrorField(err))
-		return false
-	}
-
-	logger.Debug("[Auth] 密码验证成功")
-	return true
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
-// Claims represents the JWT claims
-type Claims struct {
+// claims 的 JSON 字段名是已签发 token 的线上契约，不能改。
+type claims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
 	jwt.RegisteredClaims
 }
 
-// GenerateToken generates a JWT token for the given user
-func GenerateToken(userID int64, username string) (string, error) {
-	claims := Claims{
-		UserID:   userID,
-		Username: username,
+// Tokens 签发与校验登录 token。
+type Tokens struct {
+	secret []byte
+}
+
+// NewTokens 用给定密钥创建 Tokens。secret 为空时退回历史默认密钥并记录错误日志：
+// 这样不会让线上已登录用户全部失效，但运维必须尽快配置 JWT_SECRET。
+func NewTokens(secret string) *Tokens {
+	if secret == "" {
+		logger.Error("JWT_SECRET 未配置：正在使用公开仓库中的默认签名密钥，任何人都能伪造登录态，请尽快配置")
+		secret = legacyInsecureSecret
+	}
+	return &Tokens{secret: []byte(secret)}
+}
+
+// Issue 为用户签发 token。
+func (t *Tokens) Issue(id Identity) (string, error) {
+	now := time.Now()
+	c := claims{
+		UserID:   id.UserID,
+		Username: id.Username,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour * 7)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(now.Add(tokenTTL)),
+			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(jwtSecret)
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(t.secret)
 }
 
-// ParseToken parses and validates a JWT token
-func ParseToken(tokenString string) (*Claims, error) {
-	if tokenString == "" {
-		return nil, fmt.Errorf("token is empty")
+// ErrInvalidToken 表示 token 缺失、签名错误、过期或格式不对。
+var ErrInvalidToken = errors.New("invalid token")
+
+// Parse 校验 token 并返回其中的身份。过期由 jwt 库按 exp 校验。
+func (t *Tokens) Parse(token string) (Identity, error) {
+	if token == "" {
+		return Identity{}, ErrInvalidToken
 	}
 
-	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		// 确保签名方法是我们期望的
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+	var c claims
+	parsed, err := jwt.ParseWithClaims(token, &c, func(tk *jwt.Token) (interface{}, error) {
+		if _, ok := tk.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", tk.Header["alg"])
 		}
-		return jwtSecret, nil
+		return t.secret, nil
 	})
-
-	if err != nil {
-		logger.Warn("[Auth] Token解析失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("invalid token: %w", err)
+	if err != nil || !parsed.Valid {
+		return Identity{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-
-	if claims, ok := token.Claims.(*Claims); ok && token.Valid {
-		// 检查token是否过期
-		if claims.ExpiresAt != nil && claims.ExpiresAt.Before(time.Now()) {
-			logger.Warn("[Auth] Token已过期")
-			return nil, fmt.Errorf("token expired")
-		}
-		return claims, nil
-	}
-
-	return nil, fmt.Errorf("invalid token claims")
-}
-
-// IsTokenExpired 检查token是否过期
-func IsTokenExpired(err error) bool {
-	return err != nil && (err.Error() == "token expired" ||
-		jwt.ErrTokenExpired.Error() == err.Error())
+	return Identity{UserID: c.UserID, Username: c.Username}, nil
 }

@@ -47,12 +47,12 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 
 	// 从上下文获取用户信息
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
-	username, _ := ctx.Value("username").(string)
+	userID := caller.UserID
+	username := caller.Username
 
 	var req CreateRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -90,13 +90,12 @@ type JoinRoomResponse struct {
 func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
-	username, _ := ctx.Value("username").(string)
-	avatar, _ := ctx.Value("avatar").(string)
+	userID := caller.UserID
+	username := caller.Username
 
 	var req JoinRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -109,7 +108,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username, avatar)
+	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username, "") // 头像尚未接入
 	if err != nil {
 		logger.Warn("加入房间失败", logger.ErrorField(err))
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -130,11 +129,11 @@ type LeaveRoomRequest struct {
 func (h *RoomHandler) LeaveRoomHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	var req LeaveRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -227,12 +226,12 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	roomID := vars["room_id"]
 
 	// 从上下文获取用户信息
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
-	username, _ := ctx.Value("username").(string)
+	userID := caller.UserID
+	username := caller.Username
 
 	if roomID == "" {
 		http.Error(w, "房间ID不能为空", http.StatusBadRequest)
@@ -307,11 +306,11 @@ type SwitchModeRequest struct {
 func (h *RoomHandler) SwitchModeHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	var req SwitchModeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -338,11 +337,11 @@ type TransferOwnerRequest struct {
 func (h *RoomHandler) TransferOwnerHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	var req TransferOwnerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -370,11 +369,11 @@ type GrantControlRequest struct {
 func (h *RoomHandler) GrantControlHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	var req GrantControlRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -424,11 +423,11 @@ func (h *RoomHandler) GetMessagesHandler(w http.ResponseWriter, r *http.Request)
 func (h *RoomHandler) GetMyRoomsHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	rooms, err := h.manager.GetUserRooms(ctx, userID)
 	if err != nil {
@@ -450,11 +449,11 @@ type DisbandRoomRequest struct {
 func (h *RoomHandler) DisbandRoomHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	userID, ok := ctx.Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "未授权", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	var req DisbandRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -489,24 +488,20 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 从查询参数获取用户信息（WebSocket 无法通过 header 传递 token）
-	userIDStr := r.URL.Query().Get("userId")
-	username := r.URL.Query().Get("username")
-	token := r.URL.Query().Get("token")
-
-	if userIDStr == "" || token == "" {
-		http.Error(w, "缺少认证信息", http.StatusUnauthorized)
+	// 身份只来自 Require 校验过的 token；query 里的 userId 仅用于发现前端身份错乱。
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
-
-	userID, err := strconv.ParseInt(userIDStr, 10, 64)
-	if err != nil {
-		http.Error(w, "无效的用户ID", http.StatusBadRequest)
+	if claimed := r.URL.Query().Get("userId"); claimed != "" && claimed != strconv.FormatInt(caller.UserID, 10) {
+		logger.Warn("房间 WebSocket 的 userId 与 token 不一致，拒绝连接",
+			logger.String("roomId", roomID),
+			logger.String("claimedUserId", claimed),
+			logger.Int64("tokenUserId", caller.UserID))
+		http.Error(w, "用户身份与登录态不一致", http.StatusForbidden)
 		return
 	}
-
-	// TODO: 验证 token
-	// 这里应该调用 token 验证逻辑
+	userID, username := caller.UserID, caller.Username
 
 	// 检查房间是否存在
 	ctx := r.Context()
@@ -566,7 +561,7 @@ func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware
 	router.HandleFunc("/api/rooms/control", authMiddleware(handler.GrantControlHandler)).Methods(http.MethodPost)
 
 	// WebSocket 路由
-	router.HandleFunc("/ws/room/{room_id}", handler.WebSocketHandler)
+	router.HandleFunc("/ws/room/{room_id}", authMiddleware(handler.WebSocketHandler))
 
 	logger.Info("房间系统API端点注册完成",
 		logger.String("endpoints", "POST /api/rooms, GET /api/rooms/my, POST /api/rooms/join, POST /api/rooms/leave, POST /api/rooms/disband, GET /api/rooms/{id}, POST /api/rooms/{id}/playlist, WS /ws/room/{id}"))

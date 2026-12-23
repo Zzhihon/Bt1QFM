@@ -8,7 +8,6 @@ import (
 
 	"Bt1QFM/config"
 	"Bt1QFM/logger"
-	"Bt1QFM/repository"
 	// "Bt1QFM/core/audio"
 )
 
@@ -206,58 +205,5 @@ func (h *NeteaseHandler) HandlePlaylistDetail(w http.ResponseWriter, r *http.Req
 		"data":    combinedResult,
 	}); err != nil {
 		logger.Error("编码歌单详情响应失败", logger.ErrorField(err))
-	}
-}
-
-// HandleUpdateNeteaseInfo 处理更新用户网易云信息请求
-func (h *NeteaseHandler) HandleUpdateNeteaseInfo(userRepo repository.UserRepository) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		// 解析请求体
-		var req struct {
-			NeteaseUsername string `json:"neteaseUsername"`
-			NeteaseUID      string `json:"neteaseUID"`
-		}
-
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "Invalid request body", http.StatusBadRequest)
-			return
-		}
-
-		// 验证必填字段 - 只有 UID 是必填的
-		if req.NeteaseUID == "" {
-			http.Error(w, "NeteaseUID is required", http.StatusBadRequest)
-			return
-		}
-
-		// 从上下文中获取用户ID（需要配合认证中间件）
-		userID, ok := r.Context().Value("userID").(int64)
-		if !ok {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-
-		// 更新用户网易云信息 - 用户名可以为空
-		if err := userRepo.UpdateNeteaseInfo(userID, req.NeteaseUsername, req.NeteaseUID); err != nil {
-			logger.Error("更新用户网易云信息失败", logger.ErrorField(err))
-			http.Error(w, "Failed to update netease info", http.StatusInternalServerError)
-			return
-		}
-
-		// 设置响应头
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-
-		// 返回成功响应
-		if err := json.NewEncoder(w).Encode(map[string]interface{}{
-			"success": true,
-			"message": "Netease info updated successfully",
-		}); err != nil {
-			logger.Error("编码更新网易云信息响应失败", logger.ErrorField(err))
-		}
 	}
 }

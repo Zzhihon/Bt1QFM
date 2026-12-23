@@ -6,6 +6,7 @@
 package archtest
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -54,7 +55,6 @@ var sameLayerAllowed = map[string]bool{
 
 // knownViolations 是治理开始时就存在、尚未消除的违规。只能删除，不能新增。
 var knownViolations = map[string]bool{
-	"db->core/auth":            true, // 种子用户密码哈希，T-SEC-03
 	"core/netease->core/audio": true, // NeteaseHandler 持有 MP3Processor，T-AUD-02
 }
 
@@ -179,4 +179,57 @@ func collectImports(t *testing.T, root string) map[string]map[string]bool {
 		t.Fatal(err)
 	}
 	return result
+}
+
+// TestNoStringContextKeys 禁止 ctx.Value("xxx") / context.WithValue(ctx, "xxx", v)。
+// 身份只能通过 auth.WithIdentity / auth.IdentityFrom 传递（ADR 0003）。
+func TestNoStringContextKeys(t *testing.T) {
+	root := moduleRoot(t)
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "web" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			keyArg := -1
+			switch {
+			case sel.Sel.Name == "Value" && len(call.Args) == 1:
+				keyArg = 0
+			case sel.Sel.Name == "WithValue" && len(call.Args) == 3:
+				keyArg = 1
+			}
+			if keyArg < 0 {
+				return true
+			}
+			if lit, ok := call.Args[keyArg].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				t.Errorf("%s: string context key %s; use a private key type (see core/auth/identity.go)", fset.Position(call.Pos()), lit.Value)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

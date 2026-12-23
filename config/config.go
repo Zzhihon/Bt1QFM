@@ -48,6 +48,12 @@ type Config struct {
 	AgentModel       string
 	AgentMaxTokens   int
 	AgentTemperature float64
+	// 认证
+	JWTSecret string // 为空时 auth.NewTokens 退回历史默认密钥并报错，见 TASKS.md T-SEC-D1
+	// 首次部署时创建管理员账号（三项都设置才生效；已存在同名用户时不做任何事）
+	BootstrapAdminUsername string
+	BootstrapAdminEmail    string
+	BootstrapAdminPassword string
 }
 
 // getEnv gets an environment variable or returns a default value.
@@ -127,5 +133,10 @@ func Load() *Config {
 		AgentModel:       getEnv("AGENT_MODEL", "gpt5"),
 		AgentMaxTokens:   getEnvInt("AGENT_MAX_TOKENS", 2000),
 		AgentTemperature: getEnvFloat("AGENT_TEMPERATURE", 0.7),
+		// 认证
+		JWTSecret:              os.Getenv("JWT_SECRET"),
+		BootstrapAdminUsername: os.Getenv("BOOTSTRAP_ADMIN_USERNAME"),
+		BootstrapAdminEmail:    os.Getenv("BOOTSTRAP_ADMIN_EMAIL"),
+		BootstrapAdminPassword: os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
 	}
 }

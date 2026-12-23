@@ -33,8 +33,6 @@ type APIHandler struct {
 	trackRepo       repository.TrackRepository
 	userRepo        repository.UserRepository
 	albumRepo       repository.AlbumRepository
-	audioProcessor  *audio.FFmpegProcessor
-	mp3Processor    *audio.MP3Processor
 	streamProcessor *audio.StreamProcessor
 	cfg             *config.Config
 }
@@ -44,7 +42,6 @@ func NewAPIHandler(
 	trackRepo repository.TrackRepository,
 	userRepo repository.UserRepository,
 	albumRepo repository.AlbumRepository,
-	audioProcessor *audio.FFmpegProcessor,
 	streamProcessor *audio.StreamProcessor,
 	cfg *config.Config,
 ) *APIHandler {
@@ -52,8 +49,6 @@ func NewAPIHandler(
 		trackRepo:       trackRepo,
 		userRepo:        userRepo,
 		albumRepo:       albumRepo,
-		audioProcessor:  audioProcessor,
-		mp3Processor:    audio.NewMP3Processor(audioProcessor.FFmpegPath()),
 		streamProcessor: streamProcessor,
 		cfg:             cfg,
 	}
@@ -179,12 +174,11 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Get user ID from context
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		logger.Error("获取用户ID失败", logger.ErrorField(err))
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 	logger.Info("获取用户信息成功", logger.Int64("userId", userID))
 
 	// 解析表单 - 增加超时和错误处理
@@ -568,11 +562,11 @@ func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get user ID from context (set by AuthMiddleware)
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	// 获取includeAlbum参数（是否包含专辑来源的tracks）
 	includeAlbum := r.URL.Query().Get("includeAlbum") == "true"
@@ -742,147 +736,6 @@ func (h *APIHandler) UpdateTrackPositionHandler(w http.ResponseWriter, r *http.R
 	w.WriteHeader(http.StatusOK)
 }
 
-// downloadFileFromMinio 从MinIO下载文件到本地
-func (h *APIHandler) downloadFileFromMinio(objectPath, localPath string) error {
-	client := storage.GetMinioClient()
-	if client == nil {
-		return fmt.Errorf("MinIO client not initialized")
-	}
-
-	cfg := config.Load()
-	// 增加超时时间到5分钟，适应大文件下载
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	logger.Info("开始从MinIO下载文件",
-		logger.String("objectPath", objectPath),
-		logger.String("localPath", localPath))
-
-	// 获取文件信息
-	stat, err := client.StatObject(ctx, cfg.MinioBucket, objectPath, minio.StatObjectOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to get object stat from MinIO: %v", err)
-	}
-	logger.Info("文件信息",
-		logger.Int64("size", stat.Size),
-		logger.Float64("sizeMB", float64(stat.Size)/(1024*1024)))
-
-	object, err := client.GetObject(ctx, cfg.MinioBucket, objectPath, minio.GetObjectOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to get object from MinIO: %v", err)
-	}
-	defer object.Close()
-
-	localFile, err := os.Create(localPath)
-	if err != nil {
-		return fmt.Errorf("failed to create local file: %v", err)
-	}
-	defer localFile.Close()
-
-	// 使用更大的缓冲区进行复制，并添加进度监控
-	buffer := make([]byte, 1024*1024) // 1MB缓冲区
-	var totalBytes int64
-	startTime := time.Now()
-
-	for {
-		n, readErr := object.Read(buffer)
-		if n > 0 {
-			written, writeErr := localFile.Write(buffer[:n])
-			if writeErr != nil {
-				return fmt.Errorf("failed to write to local file: %v", writeErr)
-			}
-			totalBytes += int64(written)
-
-			// 每10MB记录一次进度
-			if totalBytes%(10*1024*1024) == 0 || (totalBytes > 0 && totalBytes%1024*1024 < int64(n)) {
-				elapsed := time.Since(startTime)
-				progress := float64(totalBytes) / float64(stat.Size) * 100
-				speed := float64(totalBytes) / elapsed.Seconds() / (1024 * 1024) // MB/s
-				logger.Info("下载进度",
-					logger.Float64("progress", progress),
-					logger.Int64("totalBytes", totalBytes),
-					logger.Int64("fileSize", stat.Size),
-					logger.Float64("speed", speed))
-			}
-		}
-
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return fmt.Errorf("failed to read from MinIO: %v", readErr)
-		}
-
-		// 检查上下文是否已取消
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("download cancelled: %v", ctx.Err())
-		default:
-		}
-	}
-
-	elapsed := time.Since(startTime)
-	avgSpeed := float64(totalBytes) / elapsed.Seconds() / (1024 * 1024)
-	logger.Info("下载完成",
-		logger.Int64("totalBytes", totalBytes),
-		logger.Duration("elapsed", elapsed),
-		logger.Float64("avgSpeed", avgSpeed))
-
-	return nil
-}
-
-// RegisterRoutes 注册API路由
-func (h *APIHandler) RegisterRoutes(router *mux.Router) {
-	// 音轨相关路由
-	router.HandleFunc("/tracks", h.UploadTrackHandler).Methods(http.MethodPost)
-	router.HandleFunc("/tracks", h.GetTracksHandler).Methods(http.MethodGet)
-	router.HandleFunc("/tracks/{id}", h.DeleteTrackHandler).Methods(http.MethodDelete)
-
-	// 封面上传路由
-	router.HandleFunc("/upload/cover", h.UploadCoverHandler).Methods(http.MethodPost)
-
-	// 更新音轨顺序
-	router.HandleFunc("/albums/{id}/tracks/{track_id}/position", h.UpdateTrackPositionHandler).Methods(http.MethodPut)
-
-	// 静态文件服务（MinIO）
-	router.PathPrefix("/static/").HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		objectPath := strings.TrimPrefix(r.URL.Path, "/static/")
-		client := storage.GetMinioClient()
-		if client == nil {
-			http.Error(w, "MinIO client not available", http.StatusInternalServerError)
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		object, err := client.GetObject(ctx, h.cfg.MinioBucket, objectPath, minio.GetObjectOptions{})
-		if err != nil {
-			http.Error(w, "File not found", http.StatusNotFound)
-			return
-		}
-		defer object.Close()
-
-		var contentType string
-		if strings.HasPrefix(objectPath, "covers/") {
-			contentType = "image/jpeg"
-		} else if strings.HasPrefix(objectPath, "audio/") {
-			contentType = "audio/mpeg"
-		} else {
-			contentType = "application/octet-stream"
-		}
-
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Cache-Control", "public, max-age=31536000") // 缓存一年
-
-		_, err = io.Copy(w, object)
-		if err != nil {
-			logger.Error("Error serving file from MinIO", logger.ErrorField(err))
-		}
-	})
-}
-
 // DeleteTrackHandler 软删除track（设置state=0）
 func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
@@ -891,12 +744,11 @@ func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 获取用户ID
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		logger.Error("获取用户ID失败", logger.ErrorField(err))
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	// 获取track ID
 	vars := mux.Vars(r)

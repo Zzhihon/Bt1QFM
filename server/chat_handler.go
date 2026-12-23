@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"Bt1QFM/core/agent"
-	"Bt1QFM/core/auth"
 	"Bt1QFM/core/plugin"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
@@ -23,7 +22,6 @@ type ChatHandler struct {
 	chatRepo    repository.ChatRepository
 	musicAgent  *agent.MusicAgent
 	upgrader    websocket.Upgrader
-	connections sync.Map // map[int64]*websocket.Conn - userID to connection
 }
 
 const (
@@ -55,11 +53,11 @@ func NewChatHandler(chatRepo repository.ChatRepository, agentConfig *agent.Music
 
 // GetChatHistoryHandler returns the chat history for the current user.
 func (h *ChatHandler) GetChatHistoryHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	// Get or create session
 	session, err := h.chatRepo.GetOrCreateSession(userID)
@@ -92,11 +90,11 @@ func (h *ChatHandler) GetChatHistoryHandler(w http.ResponseWriter, r *http.Reque
 
 // ClearChatHistoryHandler clears the chat history for the current user.
 func (h *ChatHandler) ClearChatHistoryHandler(w http.ResponseWriter, r *http.Request) {
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	session, err := h.chatRepo.GetSessionByUserID(userID)
 	if err != nil {
@@ -132,21 +130,11 @@ func (h *ChatHandler) ClearChatHistoryHandler(w http.ResponseWriter, r *http.Req
 
 // WebSocketChatHandler handles WebSocket connections for streaming chat.
 func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Request) {
-	// Extract user info from query params (token validation)
-	token := r.URL.Query().Get("token")
-	if token == "" {
-		http.Error(w, "Token required", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
-
-	// Validate token and get user ID using auth package
-	claims, err := auth.ParseToken(token)
-	if err != nil {
-		logger.Warn("Invalid WebSocket token", logger.ErrorField(err))
-		http.Error(w, "Invalid token", http.StatusUnauthorized)
-		return
-	}
-	userID := claims.UserID
+	userID := caller.UserID
 
 	// Upgrade to WebSocket
 	conn, err := h.upgrader.Upgrade(w, r, nil)
@@ -165,12 +153,7 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 		return nil
 	})
 
-	// Store connection
-	h.connections.Store(userID, conn)
-	defer func() {
-		h.connections.Delete(userID)
-		conn.Close()
-	}()
+	defer conn.Close()
 
 	logger.Info("WebSocket connected",
 		logger.Int64("userID", userID))

@@ -12,6 +12,7 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/core/agent"
+	"Bt1QFM/core/auth"
 	"Bt1QFM/core/audio"
 	"Bt1QFM/core/netease"
 	"Bt1QFM/core/room"
@@ -88,7 +89,6 @@ func Start() {
 	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
 	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
 
-	audioProcessor := audio.NewFFmpegProcessor(cfg.FFmpegPath)
 	mp3Processor := audio.NewMP3Processor(cfg.FFmpegPath)
 	streamProcessor := audio.NewStreamProcessor(mp3Processor, cfg) // 创建单例 StreamProcessor
 	trackRepo := repository.NewMySQLTrackRepository()
@@ -97,11 +97,20 @@ func Start() {
 	announcementRepo := repository.NewAnnouncementRepository()
 	chatRepo := repository.NewMySQLChatRepository(db.DB)
 
+	if err := bootstrapAdmin(cfg, userRepo); err != nil {
+		logger.Fatal("创建初始账号失败", logger.ErrorField(err))
+	}
+
+	// 认证：唯一的 token 签发/校验实例，所有需要登录的路由都包 requireAuth
+	tokens := auth.NewTokens(cfg.JWTSecret)
+	requireAuth := authenticator{tokens: tokens}.Require
+
 	// 初始化处理器
-	apiHandler := NewAPIHandler(trackRepo, userRepo, albumRepo, audioProcessor, streamProcessor, cfg)
+	apiHandler := NewAPIHandler(trackRepo, userRepo, albumRepo, streamProcessor, cfg)
+	authHandler := NewAuthHandler(userRepo, tokens)
 	neteaseHandler := netease.NewNeteaseHandler(cfg.NeteaseAPIURL, cfg)
 	userHandler := NewUserHandler(userRepo)
-	announcementHandler := NewAnnouncementHandler(announcementRepo, userRepo)
+	announcementHandler := NewAnnouncementHandler(announcementRepo)
 
 	// 初始化聊天处理器
 	agentConfig := &agent.MusicAgentConfig{
@@ -171,58 +180,54 @@ func Start() {
 	router.HandleFunc("/api/netease/user/playlist", neteaseHandler.HandleUserPlaylists).Methods(http.MethodGet)
 	router.HandleFunc("/api/netease/get/userids", neteaseHandler.HandleGetUserIDs).Methods(http.MethodGet)
 	router.HandleFunc("/api/netease/playlist/detail", neteaseHandler.HandlePlaylistDetail).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/update/info", apiHandler.AuthMiddleware(neteaseHandler.HandleUpdateNeteaseInfo(userRepo))).Methods(http.MethodPost)
 
 	// API Endpoints
-	router.HandleFunc("/api/tracks", apiHandler.AuthMiddleware(apiHandler.GetTracksHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/tracks/{id}", apiHandler.AuthMiddleware(apiHandler.DeleteTrackHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/api/upload", apiHandler.AuthMiddleware(apiHandler.UploadTrackHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/upload/cover", apiHandler.AuthMiddleware(apiHandler.UploadCoverHandler)).Methods(http.MethodPost)
-	// router.HandleFunc("/streams/{track_id}/playlist.m3u8", apiHandler.StreamHandler).Methods(http.MethodGet)
-
-	router.HandleFunc("/ws/stream/{track_id}", apiHandler.WebSocketStreamHandler)
+	router.HandleFunc("/api/tracks", requireAuth(apiHandler.GetTracksHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/tracks/{id}", requireAuth(apiHandler.DeleteTrackHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/upload", requireAuth(apiHandler.UploadTrackHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/upload/cover", requireAuth(apiHandler.UploadCoverHandler)).Methods(http.MethodPost)
 
 	// 播放列表相关的API端点
-	router.HandleFunc("/api/playlist", apiHandler.AuthMiddleware(apiHandler.PlaylistHandler)).Methods(http.MethodGet, http.MethodPost, http.MethodDelete)
-	router.HandleFunc("/api/playlist/all", apiHandler.AuthMiddleware(apiHandler.AddAllTracksToPlaylistHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/playlist", requireAuth(apiHandler.PlaylistHandler)).Methods(http.MethodGet, http.MethodPost, http.MethodDelete)
+	router.HandleFunc("/api/playlist/all", requireAuth(apiHandler.AddAllTracksToPlaylistHandler)).Methods(http.MethodPost)
 
 	// 专辑相关的API端点
-	router.HandleFunc("/api/albums", apiHandler.AuthMiddleware(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums", apiHandler.AuthMiddleware(apiHandler.CreateAlbumHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/albums/user", apiHandler.AuthMiddleware(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}", apiHandler.AuthMiddleware(apiHandler.GetAlbumHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}", apiHandler.AuthMiddleware(apiHandler.UpdateAlbumHandler)).Methods(http.MethodPut)
-	router.HandleFunc("/api/albums/{id}", apiHandler.AuthMiddleware(apiHandler.DeleteAlbumHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/api/albums/{id}/tracks", apiHandler.AuthMiddleware(apiHandler.GetAlbumTracksHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}/tracks", apiHandler.AuthMiddleware(apiHandler.AddTrackToAlbumHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/albums/{id}/tracks/{track_id}", apiHandler.AuthMiddleware(apiHandler.RemoveTrackFromAlbumHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/api/albums/{id}/tracks/{track_id}/position", apiHandler.AuthMiddleware(apiHandler.UpdateTrackPositionHandler)).Methods(http.MethodPut)
-	router.HandleFunc("/api/albums/upload-tracks", apiHandler.AuthMiddleware(apiHandler.UploadTracksToAlbumHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/albums", requireAuth(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums", requireAuth(apiHandler.CreateAlbumHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/albums/user", requireAuth(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.GetAlbumHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.UpdateAlbumHandler)).Methods(http.MethodPut)
+	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.DeleteAlbumHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/albums/{id}/tracks", requireAuth(apiHandler.GetAlbumTracksHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums/{id}/tracks", requireAuth(apiHandler.AddTrackToAlbumHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/albums/{id}/tracks/{track_id}", requireAuth(apiHandler.RemoveTrackFromAlbumHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/albums/{id}/tracks/{track_id}/position", requireAuth(apiHandler.UpdateTrackPositionHandler)).Methods(http.MethodPut)
+	router.HandleFunc("/api/albums/upload-tracks", requireAuth(apiHandler.UploadTracksToAlbumHandler)).Methods(http.MethodPost)
 
 	// 用户认证相关的API端点
-	router.HandleFunc("/api/auth/login", apiHandler.LoginHandler).Methods(http.MethodPost)
-	router.HandleFunc("/api/auth/register", apiHandler.RegisterHandler).Methods(http.MethodPost)
-	router.HandleFunc("/api/user/profile", apiHandler.AuthMiddleware(userHandler.GetUserProfileHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/user/profile", apiHandler.AuthMiddleware(userHandler.UpdateUserProfileHandler)).Methods(http.MethodPut)
-	router.HandleFunc("/api/user/netease/update", apiHandler.AuthMiddleware(userHandler.UpdateNeteaseInfoHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/auth/login", authHandler.LoginHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/auth/register", authHandler.RegisterHandler).Methods(http.MethodPost)
+	router.HandleFunc("/api/user/profile", requireAuth(userHandler.GetUserProfileHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/user/profile", requireAuth(userHandler.UpdateUserProfileHandler)).Methods(http.MethodPut)
+	router.HandleFunc("/api/user/netease/update", requireAuth(userHandler.UpdateNeteaseInfoHandler)).Methods(http.MethodPost)
 
 	// 🎉 公告相关的API端点 - 正式上线
 	logger.Info("注册公告系统API端点...")
-	RegisterAnnouncementRoutes(router, announcementHandler, apiHandler.AuthMiddleware)
+	RegisterAnnouncementRoutes(router, announcementHandler, requireAuth)
 	logger.Info("公告系统API端点注册完成",
 		logger.String("endpoints", "GET /api/announcements, GET /api/announcements/unread, PUT /api/announcements/{id}/read, POST /api/announcements, DELETE /api/announcements/{id}, GET /api/announcements/stats"))
 
 	// 🤖 AI聊天助手相关的API端点
 	logger.Info("注册AI聊天助手API端点...")
-	router.HandleFunc("/api/chat/history", apiHandler.AuthMiddleware(chatHandler.GetChatHistoryHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/chat/clear", apiHandler.AuthMiddleware(chatHandler.ClearChatHistoryHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/ws/chat", chatHandler.WebSocketChatHandler)
+	router.HandleFunc("/api/chat/history", requireAuth(chatHandler.GetChatHistoryHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/chat/clear", requireAuth(chatHandler.ClearChatHistoryHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/ws/chat", requireAuth(chatHandler.WebSocketChatHandler))
 	logger.Info("AI聊天助手API端点注册完成",
 		logger.String("endpoints", "GET /api/chat/history, DELETE /api/chat/clear, WS /ws/chat"))
 
 	// 🏠 房间系统相关的API端点
 	logger.Info("注册房间系统API端点...")
-	RegisterRoomRoutes(router, roomHandler, apiHandler.AuthMiddleware)
+	RegisterRoomRoutes(router, roomHandler, requireAuth)
 
 	// 🎵 流媒体服务路由
 	streamHandler := NewStreamHandler(streamProcessor, mp3Processor, cfg)

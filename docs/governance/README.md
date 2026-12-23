@@ -23,6 +23,7 @@ CI（`.github/workflows/ci.yml`）只调用这些目标。本地能过，CI 就�
 ## 硬规则（都有自动检查）
 
 1. 包依赖方向：见 ADR 0002，`internal/archtest` 执行。
+2. 身份认证只有一个入口：路由挂 `requireAuth`，handler 用 `currentUser` 取身份，禁止字符串 context key（ADR 0003）。
 
 ## 约定
 

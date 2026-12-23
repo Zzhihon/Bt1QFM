@@ -30,3 +30,35 @@
 - `yarn install --immutable && yarn build` 通过。
 - 追加：`web/ui/Dockerfile` 原先 `COPY package-lock.json` 后又删掉重装（不可复现），改为 Yarn 4 `--immutable`，并新增 `web/ui/.dockerignore`。
   **未验证项**：本机 Docker daemon 未运行、`neo-hs` 不可达、`mac-air` 无 Docker，镜像未实际构建；只验证了其中的 `yarn install --immutable` 与 `yarn build` 两条命令。
+
+## 批次 1：身份认证单一入口与 P0 安全修复（2026-12-23）
+
+**问题**（详见 ADR 0003）：房间 WebSocket 不校验 token 可冒充任意用户；JWT 密钥硬编码在公开仓库；
+种子账号明文密码与手机号硬编码；`/ws/stream/{id}` 无鉴权且每个连接拉起一个 ffmpeg；认证逻辑 5 种写法并存。
+
+**改动**
+
+- `core/auth`：`Tokens`（密钥注入，`JWT_SECRET`）、`Identity`、私有 context key、唯一管理员规则 `IsAdmin`；
+  删除 `IsTokenExpired`（无调用方）与打印密码哈希前缀的日志。
+- `server/authn.go`：唯一中间件 `authenticator.Require`（HTTP + WebSocket），`currentUser` 取身份；
+  25 个 handler 的身份提取迁移完毕，删除 `APIHandler.AuthMiddleware`、`GetUsernameFromContext`。
+- 房间 WebSocket 与 AI 聊天 WebSocket 改挂 `requireAuth`；query 里的 `userId` 与 token 不一致返回 403。
+- 登录/注册拆为 `AuthHandler`，响应结构不变。
+- 公告处理器从 702 行收敛到约 230 行：7 份身份解析、4 份管理员判断收敛为 `requireAdmin`；接口与文案不变。
+- 删除 `server/ws_stream.go` 与路由（无调用方），随之删除 `APIHandler` 中只为它存在的 `FFmpegProcessor`、
+  私有 `MP3Processor`（三个处理锁实例之一）、`downloadFileFromMinio`、无调用方的 `RegisterRoutes`。
+- 删除与 `/api/user/netease/update` 完全重复且前端未使用的 `/api/netease/update/info`。
+- 种子账号改为 `BOOTSTRAP_ADMIN_*` 环境变量驱动（`server/bootstrap.go`），删除 `db` 包里的硬编码凭据、
+  早已执行过的孤儿曲目迁移与无调用方的 `alterTracksTableAddUserID`；`db -> core/auth` 违规消除（棘轮已收紧）。
+- `ChatHandler.connections`（只写不读）删除。
+- `.env.example` 补充 `JWT_SECRET`、`BOOTSTRAP_ADMIN_*` 说明。
+
+**防回归**
+
+- `core/auth/auth_test.go`：往返、旧密钥签发的线上 token 在未配置密钥时仍有效、claims 字段名锁定、过期/篡改/`alg=none` 拒绝。
+- `server/authn_test.go`：中间件各分支；普通 HTTP 不接受 query token；房间 WebSocket 冒充被拒；公告写接口非管理员 403。
+- `internal/archtest.TestNoStringContextKeys`：AST 检查禁止字符串 context key（已做变异验证）。
+
+**行为变化**（均为修复）：房间 WebSocket 现在要求有效 token；token 过期的用户连接房间会收到 401。
+
+**待确认**：`T-SEC-D1`——生产配置 `JWT_SECRET`（会使旧 token 失效一次）；种子账号密码已在 git 历史中，需要轮换。

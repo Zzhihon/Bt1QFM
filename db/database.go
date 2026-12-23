@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	// Added for checking alter table error
 	"Bt1QFM/config"
-	"Bt1QFM/core/auth" // Added for password hashing
 
 	_ "github.com/go-sql-driver/mysql" // MySQL driver
 )
@@ -51,11 +49,6 @@ func InitDB() error {
 		return err
 	}
 	if err := createNeteaseSongTable(); err != nil {
-		return err
-	}
-
-	// 检查是否需要迁移初始用户数据
-	if err := migrateInitialUserAndTracks(); err != nil {
 		return err
 	}
 
@@ -110,77 +103,6 @@ func createTracksTable() error {
 		return fmt.Errorf("failed to create tracks table: %w", err)
 	}
 	log.Println("Tracks table initialized successfully.")
-	return nil
-}
-
-func alterTracksTableAddUserID() error {
-	// Check if user_id column exists
-	var columnExists bool
-	err := DB.QueryRow("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tracks' AND COLUMN_NAME = 'user_id'").Scan(&columnExists)
-	if err != nil {
-		return fmt.Errorf("failed to check if user_id column exists: %w", err)
-	}
-
-	if !columnExists {
-		alterQuery := `ALTER TABLE tracks ADD COLUMN user_id BIGINT;`
-		_, err = DB.Exec(alterQuery)
-		if err != nil {
-			return fmt.Errorf("failed to add user_id column to tracks table: %w", err)
-		}
-		log.Println("Column 'user_id' added to 'tracks' table.")
-	} else {
-		log.Println("Column 'user_id' already exists in 'tracks' table.")
-	}
-
-	return nil
-}
-
-func migrateInitialUserAndTracks() error {
-	// 1. Create 'bt1q' user
-	username := "bt1q"
-	email := "bt1q@tatakal.com"
-	phone := "13434206007"
-	password := "qweasd2417" // Temporary password
-
-	hashedPassword, err := auth.HashPassword(password)
-	if err != nil {
-		return fmt.Errorf("failed to hash password for initial user: %w", err)
-	}
-
-	// Check if user 'bt1q' already exists
-	var existingUserID int64
-	err = DB.QueryRow("SELECT id FROM users WHERE username = ?", username).Scan(&existingUserID)
-	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("failed to check for existing user 'bt1q': %w", err)
-	}
-
-	var userIDToAssign int64
-	if err == sql.ErrNoRows { // User does not exist, create them
-		res, err := DB.Exec("INSERT INTO users (username, email, password_hash, phone) VALUES (?, ?, ?, ?)",
-			username, email, hashedPassword, phone)
-		if err != nil {
-			return fmt.Errorf("failed to insert initial user 'bt1q': %w", err)
-		}
-		userIDToAssign, err = res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("failed to get ID of newly inserted user 'bt1q': %w", err)
-		}
-		log.Printf("Initial user 'bt1q' created with ID: %d", userIDToAssign)
-	} else { // User 'bt1q' already exists
-		userIDToAssign = existingUserID
-		log.Printf("Initial user 'bt1q' already exists with ID: %d. Skipping creation.", userIDToAssign)
-	}
-
-	// 2. Update existing tracks to belong to this user (user_id = userIDToAssign)
-	// Only update tracks where user_id IS NULL to avoid re-assigning if script runs multiple times
-	// or if some tracks somehow already have a user_id.
-	updateRes, err := DB.Exec("UPDATE tracks SET user_id = ? WHERE user_id IS NULL", userIDToAssign)
-	if err != nil {
-		return fmt.Errorf("failed to update existing tracks for user ID %d: %w", userIDToAssign, err)
-	}
-	rowsAffected, _ := updateRes.RowsAffected()
-	log.Printf("%d existing tracks (with NULL user_id) assigned to user ID %d.", rowsAffected, userIDToAssign)
-
 	return nil
 }
 

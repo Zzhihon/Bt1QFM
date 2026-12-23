@@ -8,11 +8,11 @@
 
 | ID | P | 状态 | 问题 | 证据 | 方案 |
 |---|---|---|---|---|---|
-| T-SEC-01 | P0 | TODO | 房间 WebSocket 不校验 token，`userId`/`username` 直接取自 query，任何人可冒充任何用户（含房主）控制房间 | `server/room_handler.go` `WebSocketHandler` 的 `// TODO: 验证 token` | 用 `auth.ParseToken` 校验，身份取自 claims；query 中 `userId` 与 claims 不一致直接 403 |
-| T-SEC-02 | P0 | TODO | JWT 签名密钥硬编码为 `your-secret-key`，仓库公开 → 任何人可伪造任意用户 token | `core/auth/auth.go:13` | 读取 `JWT_SECRET`；未设置时沿用旧值并打印 Error 日志（不让现有登录全部失效），见 T-SEC-D1 |
-| T-SEC-03 | P0 | TODO | 种子用户的用户名、邮箱、手机号、明文密码硬编码在公开仓库 | `db/database.go` `migrateInitialUserAndTracks` | 改为仅在设置 `BOOTSTRAP_ADMIN_*` 环境变量时执行；删除硬编码凭据；同时消除 `db -> core/auth` 违规 |
-| T-SEC-04 | P0 | TODO | `/ws/stream/{track_id}` 无鉴权，前端无调用方；任何人可按 ID 拉取任意用户的私有曲目，且每个连接拉起一个 ffmpeg 进程 | `server/ws_stream.go`，`grep ws/stream web/ui/src` 无结果 | 删除端点与实现 |
-| T-SEC-05 | P1 | TODO | `VerifyPassword` 在 Debug 日志打印密码哈希前 10 位与长度 | `core/auth/auth.go` | 删除这些日志 |
+| T-SEC-01 | P0 | DONE | 房间 WebSocket 不校验 token，`userId`/`username` 直接取自 query，任何人可冒充任何用户（含房主）控制房间 | `server/room_handler.go` `WebSocketHandler` 的 `// TODO: 验证 token` | 用 `auth.ParseToken` 校验，身份取自 claims；query 中 `userId` 与 claims 不一致直接 403 |
+| T-SEC-02 | P0 | DONE | JWT 签名密钥硬编码为 `your-secret-key`，仓库公开 → 任何人可伪造任意用户 token | `core/auth/auth.go:13` | 读取 `JWT_SECRET`；未设置时沿用旧值并打印 Error 日志（不让现有登录全部失效），见 T-SEC-D1 |
+| T-SEC-03 | P0 | DONE | 种子用户的用户名、邮箱、手机号、明文密码硬编码在公开仓库 | `db/database.go` `migrateInitialUserAndTracks` | 改为仅在设置 `BOOTSTRAP_ADMIN_*` 环境变量时执行；删除硬编码凭据；同时消除 `db -> core/auth` 违规 |
+| T-SEC-04 | P0 | DONE | `/ws/stream/{track_id}` 无鉴权，前端无调用方；任何人可按 ID 拉取任意用户的私有曲目，且每个连接拉起一个 ffmpeg 进程 | `server/ws_stream.go`，`grep ws/stream web/ui/src` 无结果 | 删除端点与实现 |
+| T-SEC-05 | P1 | DONE | `VerifyPassword` 在 Debug 日志打印密码哈希前 10 位与长度 | `core/auth/auth.go` | 删除这些日志 |
 | T-SEC-D1 | P0 | DECIDE | 设置真正的 `JWT_SECRET` 会让所有已签发 token 失效（用户需重新登录一次） | — | 需要负责人在生产环境配置 `JWT_SECRET` 并接受一次性重新登录；种子用户密码已在 git 历史中，需要轮换 |
 
 ## 稳定性 / 正确性（REL）
@@ -46,7 +46,7 @@
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
 | T-DEAD-01 | P2 | TODO | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0） | 分批删除 |
-| T-AUTH-01 | P2 | TODO | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
+| T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
 | T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |
 

@@ -27,7 +27,11 @@ import (
 // UploadTracksToAlbumHandler 处理批量上传歌曲到专辑的请求
 func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.Request) {
 	// 获取当前用户ID
-	userID := r.Context().Value("userID").(int64)
+	caller, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	userID := caller.UserID
 
 	// 解析multipart表单
 	err := r.ParseMultipartForm(32 << 20) // 32MB
@@ -184,14 +188,11 @@ func (h *APIHandler) GetUserAlbumsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		logger.Error("Failed to get user ID from context",
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	logger.Debug("Getting albums for user", logger.Int64("userId", userID))
 
@@ -279,14 +280,11 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Debug("Decoded model.Album struct", logger.String("artist", album.Artist), logger.String("name", album.Name))
 	}
 
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		logger.Error("Failed to get user ID from context",
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 	album.UserID = userID
 
 	logger.Debug("Creating new album",
@@ -408,14 +406,11 @@ func (h *APIHandler) UpdateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		logger.Error("Failed to get user ID from context",
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 	album.ID = albumID
 	album.UserID = userID
 

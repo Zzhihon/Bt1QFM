@@ -23,11 +23,11 @@ func NewUserHandler(userRepo repository.UserRepository) *UserHandler {
 // GetUserProfileHandler 获取用户资料
 func (h *UserHandler) GetUserProfileHandler(w http.ResponseWriter, r *http.Request) {
 	// 从上下文中获取用户ID
-	userID, ok := r.Context().Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	// 从数据库获取用户信息
 	user, err := h.userRepo.GetUserByID(userID)
@@ -100,11 +100,11 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 	}
 
 	// 从上下文中获取用户ID
-	userID, ok := r.Context().Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	// 更新用户网易云信息
 	if err := h.userRepo.UpdateNeteaseInfo(userID, req.NeteaseUsername, req.NeteaseUID); err != nil {
@@ -148,11 +148,11 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	}
 
 	// 从上下文中获取用户ID
-	userID, ok := r.Context().Value("userID").(int64)
+	caller, ok := currentUser(w, r)
 	if !ok {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
+	userID := caller.UserID
 
 	// 更新用户基本信息
 	if err := h.userRepo.UpdateUserProfile(userID, req.Username, req.Email, req.Phone); err != nil {

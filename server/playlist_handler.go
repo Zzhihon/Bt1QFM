@@ -30,11 +30,11 @@ func (h *APIHandler) PlaylistHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 获取当前用户ID（从认证中间件中获取）
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	ctx := r.Context()
 
@@ -376,11 +376,11 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 	}
 
 	// 获取当前用户ID（从认证中间件中获取）
-	userID, err := GetUserIDFromContext(r.Context())
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	caller, ok := currentUser(w, r)
+	if !ok {
 		return
 	}
+	userID := caller.UserID
 
 	ctx := r.Context()
 
