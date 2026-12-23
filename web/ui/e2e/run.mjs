@@ -80,6 +80,44 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+// 在测试进程这边轮询，直到 predicate() 为真
+async function until(predicate, label, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(100);
+  }
+  throw new Error(`等待超时（${timeoutMs}ms）：${label}`);
+}
+
+// 房间 123456，当前用户是房主；接口由替身应答，WebSocket 经 preview 代理连到夹具服务器（只记录前端发出的消息）
+const ROOM_ID = '123456';
+const roomResponses = () => {
+  const owner = { userId: user.id, username: user.username, role: 'owner', mode: 'chat', canControl: true, joinedAt: 0 };
+  return [
+    { urlPattern: '*/api/rooms/join', body: { member: { id: 1, roomId: ROOM_ID, userId: user.id, role: 'owner', mode: 'chat', canControl: true, joinedAt: '' } } },
+    { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: [owner] } },
+    { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: ROOM_PLAYLIST },
+    { urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, body: [] },
+    { urlPattern: '*/api/rooms/mode', body: {} },
+    { urlPattern: '*/api/rooms/my', body: [] },
+  ];
+};
+const sentOfType = (messages, type) => messages.filter((m) => m.type === type).map((m) => ({ ...m, data: m.data && JSON.parse(m.data) }));
+
+// 用加入表单进入房间；房主进房后自动切到听歌模式
+async function openOwnedRoom(chrome, app, wsMessages) {
+  const page = await chrome.newPage({ blockedUrls, responses: roomResponses(), initScript: loggedIn() });
+  await page.goto(`${app}${BASE}/room`);
+  const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
+  await page.waitFor(`!!${input}`, '加入房间表单渲染');
+  await page.evaluate(`${input}.focus()`);
+  await page.send('Input.insertText', { text: ROOM_ID });
+  await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+  await until(() => sentOfType(wsMessages, 'mode_sync').some((m) => m.data.mode === 'listen'), '房主自动切到听歌模式');
+  return page;
+}
+
 const tests = [
   {
     name: '登录页首屏不下载 hls.js',
@@ -259,6 +297,30 @@ const tests = [
     },
   },
   {
+    name: '房间模式：房主按事件与每 5 秒上报一次，不随每次 timeupdate 上报',
+    async run({ chrome, app, wsMessages }) {
+      const page = await openOwnedRoom(chrome, app, wsMessages);
+      await page.evaluate(`[...document.querySelectorAll('[draggable]')].find((el) => el.innerText.includes('room-netease')).click()`);
+      await page.waitFor(`${storedPlayer}?.isPlaying && ${storedPlayer}.currentTrack?.title === 'room-netease'`, '房主开始播放房间歌曲');
+      const start = wsMessages.length;
+      await sleep(6000);
+      const reports = sentOfType(wsMessages.slice(start), 'master_report');
+      // 6 秒的持续播放里没有播放、暂停、拖动、切歌事件，只该有一次 5 秒兜底上报
+      assert(reports.length >= 1 && reports.length <= 2, `6 秒内上报 ${reports.length} 次 master_report：${JSON.stringify(reports.map((r) => r.data.position))}`);
+      const last = reports.at(-1).data;
+      assert(last.songId === '2' && last.isPlaying && last.position > 3 && Math.round(last.duration / 1000) === 30, `上报内容：${JSON.stringify(last)}`);
+
+      // 暂停事件触发立即上报，内容为已暂停
+      const beforePause = wsMessages.length;
+      await page.evaluate(`document.querySelector('button[aria-label="暂停"]').click()`);
+      await until(() => sentOfType(wsMessages.slice(beforePause), 'master_report').length > 0, '暂停后上报');
+      const paused = sentOfType(wsMessages.slice(beforePause), 'master_report')[0].data;
+      assert(!paused.isPlaying, `暂停后的第一条上报仍是播放中：${JSON.stringify(paused)}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '歌词页按播放器的进度高亮，播放时不轮询 localStorage',
     async run({ chrome, app, fixtures }) {
       const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', hlsPlaylistUrl: `${fixtures}/streams/netease/2/playlist.m3u8`, position: 0 };
@@ -432,7 +494,11 @@ async function main() {
       cleanup.unshift(() => new Promise((r) => server.httpServer.close(r)));
       return `http://127.0.0.1:${server.httpServer.address().port}`;
     };
-    const app = await serveBuild('app', undefined, { '/streams': { target: fixtureServer.origin } });
+    // 夹具服务器在两条路径上充当后端：/streams 的 HLS 文件与 /ws 的房间 WebSocket
+    const app = await serveBuild('app', undefined, {
+      '/streams': { target: fixtureServer.origin },
+      '/ws': { target: fixtureServer.origin, ws: true },
+    });
     const harness = await serveBuild('harness', join(webDir, 'e2e', 'hls-harness.html'));
 
     const chrome = await launchChrome(join(tmp, 'chrome'));
@@ -441,7 +507,7 @@ async function main() {
 
     const ctx = {
       chrome, app, harness,
-      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests,
+      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, wsMessages: fixtureServer.wsMessages,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of tests) {

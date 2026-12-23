@@ -1,6 +1,7 @@
 // 浏览器端到端测试的基础设施：真实 Chrome（CDP over pipe）、ffmpeg 生成的 HLS 夹具、vite 的 build/preview/dev 服务。
 // 只依赖本机已有的 Chrome、ffmpeg 与仓库已有的 vite，不引入新的 npm 包，也不依赖 Node 的 WebSocket。
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,7 @@ export function makeHlsFixtures(root, tracks) {
 // 带 CORS 的静态文件服务（前端与夹具不同源，hls.js 用 XHR/fetch 拉取）。
 // 查询参数：?delay=<毫秒> 让该请求晚返回，用于构造"先发后到"的竞态；?status=<码> 直接返回该状态码。
 // requests 记录每个请求（含请求头），供测试断言。
+// 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages。
 export function serveStatic(root) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t' };
   const requests = [];
@@ -58,11 +60,56 @@ export function serveStatic(root) {
     res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream', 'Content-Length': body.length });
     res.end(req.method === 'HEAD' ? undefined : body);
   });
+  const wsMessages = [];
+  const sockets = new Set();
+  server.on('upgrade', (req, socket) => acceptWebSocket(req, socket, sockets, (message) => wsMessages.push({ path: req.url, ...message })));
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     origin: `http://127.0.0.1:${server.address().port}`,
     requests,
-    close: () => new Promise((r) => server.close(r)),
+    wsMessages,
+    close: () => {
+      sockets.forEach((s) => s.destroy());
+      return new Promise((r) => server.close(r));
+    },
   })));
+}
+
+// 最小的 WebSocket 服务端（RFC 6455）：握手，按帧解出客户端的文本消息（客户端帧都带掩码），收到关闭帧就断开。
+// 只收不发：用例只需要观察前端发出了什么。
+function acceptWebSocket(req, socket, sockets, onMessage) {
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  socket.on('error', () => socket.destroy());
+  let buffer = Buffer.alloc(0);
+  socket.on('data', (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    for (;;) {
+      if (buffer.length < 2) return;
+      const opcode = buffer[0] & 0x0f;
+      let length = buffer[1] & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      if (buffer.length < offset + 4 + length) return;
+      const mask = buffer.subarray(offset, offset + 4);
+      const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length).map((byte, i) => byte ^ mask[i % 4]));
+      buffer = buffer.subarray(offset + 4 + length);
+      if (opcode === 0x8) {
+        socket.end();
+        return;
+      }
+      if (opcode === 0x1) onMessage(JSON.parse(payload.toString('utf8')));
+    }
+  });
 }
 
 // ---------- Chrome ----------

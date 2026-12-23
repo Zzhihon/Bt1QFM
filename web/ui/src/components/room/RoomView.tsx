@@ -165,20 +165,26 @@ const RoomView: React.FC = () => {
     });
   };
 
-  // 构建同步数据的辅助函数
+  // 房主上报的播放状态，在上报的那一刻读取：进度、时长与是否在播放取自音频元素（上报由它的事件触发），
+  // 歌曲取自最近一次渲染的 playerState。它不依赖随每次 timeupdate 变化的状态，所以下面的上报 effect
+  // 不会因进度变化而重建——重建时会立即上报一次，曾让上报从每 5 秒一次变成每秒十几次
+  const playerStateRef = useRef(playerState);
+  playerStateRef.current = playerState;
   const buildSyncData = useCallback(() => {
-    if (!playerState.currentTrack) return null;
+    const { currentTrack, currentTime, duration, isPlaying } = playerStateRef.current;
+    if (!currentTrack) return null;
+    const audio = audioRef?.current;
     return {
-      songId: String(playerState.currentTrack.id || playerState.currentTrack.neteaseId),
-      songName: playerState.currentTrack.title,
-      artist: playerState.currentTrack.artist || '',
-      cover: playerState.currentTrack.coverArtPath || '',
-      duration: Math.round(playerState.duration * 1000), // 转为毫秒
-      position: playerState.currentTime,
-      isPlaying: playerState.isPlaying,
-      hlsUrl: playerState.currentTrack.hlsPlaylistUrl || '',
+      songId: String(currentTrack.id || currentTrack.neteaseId),
+      songName: currentTrack.title,
+      artist: currentTrack.artist || '',
+      cover: currentTrack.coverArtPath || '',
+      duration: Math.round((audio && Number.isFinite(audio.duration) ? audio.duration : duration) * 1000), // 转为毫秒
+      position: audio ? audio.currentTime : currentTime,
+      isPlaying: audio ? !audio.paused : isPlaying,
+      hlsUrl: currentTrack.hlsPlaylistUrl || '',
     };
-  }, [playerState.currentTrack, playerState.duration, playerState.currentTime, playerState.isPlaying]);
+  }, [audioRef]);
 
   // 房主事件驱动上报 + 兜底定时上报
   useEffect(() => {
@@ -398,7 +404,7 @@ const RoomView: React.FC = () => {
         }
 
         // 同步进度（差异 > 3 秒才同步，提高阈值减少频繁 seek）
-        const positionDiff = Math.abs(playerState.currentTime - syncData.position);
+        const positionDiff = Math.abs(audio.currentTime - syncData.position);
         if (positionDiff > 3) {
           setIsSyncing(true);
           console.log('[听歌模式] 同步进度:', syncData.position);
@@ -413,7 +419,7 @@ const RoomView: React.FC = () => {
       songId: syncData.songId,
       position: syncData.position,
     };
-  }, [isOwner, myMember?.mode, playerState.currentTrack, playerState.currentTime, audioRef, playTrack, seekTo, pauseTrack, resumeTrack]);
+  }, [isOwner, myMember?.mode, playerState.currentTrack, audioRef, playTrack, seekTo, pauseTrack, resumeTrack]);
 
   // 处理切歌同步消息的回调（来自任何有权限用户的切歌）
   const handleSongChange = useCallback((event: CustomEvent<SongChangeData>) => {
