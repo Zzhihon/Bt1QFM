@@ -531,3 +531,47 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 | DOM 中的 `<audio>` | 2 个（音源在一个上，`play()` 调在另一个上） | 0 个 |
 
 未验证：连真实后端的登录后切歌、房间同步（`RoomView` 读 `audioRef.current` 的路径现在拿到的是同一个稳定元素）。
+
+## 批次 21：hls.js 按需加载，HLS 挂载只有一处（2026-12-23）
+
+**问题**（T-WEB-06）：`PlayerContext` 顶层 `import Hls from 'hls.js'`，登录页也要下载 gzip 161.39 kB 的播放器内核。
+HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有致命错误恢复，靠 `MANIFEST_PARSED` 后手动 seek；
+`playTrack` 用调过的缓冲配置并处理 `NETWORK_ERROR`/`MEDIA_ERROR`。两者都没有处理"挂载尚未完成就切歌"。
+
+**改动**：新增 `src/utils/hls.ts`：
+- `HlsAttachment.attach(media, url, startAt)` 是唯一的挂载入口。第一次调用时才 `import('hls.js')`，下载失败不缓存。
+  支持 MSE 的浏览器走 hls.js，从 `startAt` 起播用的是 hls.js 的 `startPosition` 配置（`dist/hls.d.ts` 的 `StreamControllerConfig`）；否则走原生 HLS。
+  两条路径共用同一份缓冲配置与致命错误恢复。
+- 代次计数：等待 hls.js 下载期间若又发生 `attach`/`detach`，先发起的那次返回 `false` 并放弃挂载。`playTrack` 收到 `false` 时直接返回。
+- `PlayerContext` 不再直接接触 hls.js：恢复进度、`playTrack` 和卸载清理都改走 `HlsAttachment`；恢复路径里 3 份相同的 `loadeddata` seek 收敛为 `seekWhenLoaded`。
+- `vite.config.ts` 删除 `hls-vendor` 手动分块，动态导入本身就会独立成块。
+
+行为变化：
+- 恢复进度时不再下载恢复点之前的分片。
+- 恢复路径获得与 `playTrack` 相同的错误恢复。
+- `playTrack` 的 HEAD 探测改在挂载之前做，原生 HLS 路径也会探测；流路由不限 HTTP 方法，HEAD 可用。
+
+**防回归**：`check-conventions.mjs` 新增规则：hls.js 只允许 `import type`，动态导入只能在 `src/utils/hls.ts`。
+探针：改动前的 `PlayerContext.tsx`，以及一个含越界动态导入和 `import { type X }` 的文件，共命中 3 处；`import type` 与 `utils/hls.ts` 本身不误报。
+
+| 首屏 JS（gzip） | 批次 19 之前 | 批次 19 | 批次 21 |
+|---|---|---|---|
+| 主包 `index` | 274.58 kB | 44.43 kB | 44.46 kB |
+| `react-vendor` | 45.29 kB | 45.29 kB | 45.29 kB |
+| hls.js | （在主包内） | 161.39 kB（同步） | 0（首次播放 HLS 时下载 161.77 kB） |
+| 合计 | 约 320 kB | 约 251 kB | 约 90 kB（−72%） |
+
+**验证**（本机，headless Chrome 159 + ffmpeg 生成的真实 AAC HLS 夹具）：
+- `make web-check` 退出码 0；`dist/index.html` 只预加载 `react-vendor`。
+- 生产构建：清空存储后打开 `/1qfm/login`，只请求 `index` 与 `react-vendor`，登录表单正常渲染。
+  批次 20 的"恢复第 7 秒 → 点播放"探针仍然通过（9.43 → 11.43 秒），分片从 `playlist1.ts` 开始拉取。
+- vite dev 下直接驱动 `HlsAttachment`，每个场景开一个全新页面，确保 hls.js 尚未下载：
+
+| 场景 | 结果 | 去掉代次检查（变异） |
+|---|---|---|
+| 从第 5 秒挂载并播放 | 起点 5 秒，1.5 秒后 6.41 秒 | 不变 |
+| 连续挂载 A、B | A 返回 `false`，A 零请求，播放 B（30 秒） | A 返回 `true`，多请求一次 A 的播放列表 |
+| 挂载 A 后立刻 `detach` | 返回 `false`，元素无音源，零媒体请求 | 返回 `true`，A 在 detach 之后仍被挂上（`readyState=4`） |
+
+这些场景是临时的 CDP 脚本，没有进入仓库的自动化测试；前端目前没有行为测试，登记为 T-WEB-08。
+未验证：iOS Safari 的原生 HLS 路径（本机没有该环境）。

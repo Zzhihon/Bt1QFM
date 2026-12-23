@@ -2,10 +2,10 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useCa
 import { Track, PlayMode, PlayerState, RoomPlaylistItem, PlaylistSource, RoomPlaylistPermissions } from '../types';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import Hls from 'hls.js';
 import { authInterceptor } from '../utils/authInterceptor';
 import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
+import { HlsAttachment, seekWhenLoaded } from '../utils/hls';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -56,7 +56,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 因此不会被 React 的 ref 挂载/卸载替换或置空。
   const [audio] = useState(() => new Audio());
   const audioRef = React.useRef(audio);
-  const hlsInstanceRef = React.useRef<Hls | null>(null);
+  const [hlsAttachment] = useState(() => new HlsAttachment());
 
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
   const [showPlaylist, setShowPlaylist] = useState(false);
@@ -152,81 +152,27 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return () => clearInterval(updateInterval);
   }, [playerState.isPlaying, playerState.currentTrack]);
   
-  // 修复音频恢复逻辑 - 恢复播放进度
+  // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-
-    // 设置音频基本属性
     audio.volume = playerState.volume;
     audio.muted = playerState.muted;
 
-    // 如果有当前播放的歌曲，设置音频源并恢复播放进度
-    if (playerState.currentTrack) {
-      console.log('恢复播放器状态，当前歌曲:', playerState.currentTrack);
-      console.log('恢复播放进度:', playerState.currentTime);
-      
-      // 设置音频源
-      let audioUrl = '';
-      if (playerState.currentTrack.hlsPlaylistUrl) {
-        audioUrl = playerState.currentTrack.hlsPlaylistUrl.startsWith('http') 
-          ? playerState.currentTrack.hlsPlaylistUrl 
-          : `${backendUrl}${playerState.currentTrack.hlsPlaylistUrl}`;
-        
-        if (Hls.isSupported()) {
-          // 为HLS流初始化，并在加载完成后设置播放位置
-          const hls = new Hls({ debug: false });
-          hlsInstanceRef.current = hls;
-          
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            console.log('HLS清单解析完成，设置播放位置到:', playerState.currentTime);
-            // 设置播放位置
-            if (playerState.currentTime > 0) {
-              audio.currentTime = playerState.currentTime;
-            }
-          });
-          
-          hls.loadSource(audioUrl);
-          hls.attachMedia(audio);
-        } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
-          audio.src = audioUrl;
-          // 监听音频加载完成事件，然后设置播放位置
-          const handleLoadedData = () => {
-            console.log('音频数据加载完成，设置播放位置到:', playerState.currentTime);
-            if (playerState.currentTime > 0) {
-              audio.currentTime = playerState.currentTime;
-            }
-            audio.removeEventListener('loadeddata', handleLoadedData);
-          };
-          audio.addEventListener('loadeddata', handleLoadedData);
-        }
-      } else if (playerState.currentTrack.url) {
-        audio.src = playerState.currentTrack.url;
-        // 监听音频加载完成事件，然后设置播放位置
-        const handleLoadedData = () => {
-          console.log('音频数据加载完成，设置播放位置到:', playerState.currentTime);
-          if (playerState.currentTime > 0) {
-            audio.currentTime = playerState.currentTime;
-          }
-          audio.removeEventListener('loadeddata', handleLoadedData);
-        };
-        audio.addEventListener('loadeddata', handleLoadedData);
-      } else if (playerState.currentTrack.filePath) {
-        audio.src = playerState.currentTrack.filePath;
-        // 监听音频加载完成事件，然后设置播放位置
-        const handleLoadedData = () => {
-          console.log('音频数据加载完成，设置播放位置到:', playerState.currentTime);
-          if (playerState.currentTime > 0) {
-            audio.currentTime = playerState.currentTime;
-          }
-          audio.removeEventListener('loadeddata', handleLoadedData);
-        };
-        audio.addEventListener('loadeddata', handleLoadedData);
-      }
-      
-      console.log('音频源已设置，等待用户操作');
+    const track = playerState.currentTrack;
+    if (!track) return;
+    const startAt = playerState.currentTime;
+
+    if (track.hlsPlaylistUrl) {
+      const url = track.hlsPlaylistUrl.startsWith('http') ? track.hlsPlaylistUrl : `${backendUrl}${track.hlsPlaylistUrl}`;
+      hlsAttachment.attach(audio, url, startAt).catch((error) => console.warn('恢复播放失败:', error));
+      return;
     }
-  }, [backendUrl]); // 添加 backendUrl 到依赖数组
+    const url = track.url || track.filePath;
+    if (url) {
+      audio.src = url;
+      seekWhenLoaded(audio, startAt);
+    }
+  }, [backendUrl]);
   
   // 获取播放列表
   const fetchPlaylist = async () => {
@@ -328,11 +274,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
 
     try {
-      // 清理之前的HLS实例
-      if (hlsInstanceRef.current) {
-        hlsInstanceRef.current.destroy();
-        hlsInstanceRef.current = null;
-      }
+      // 卸下之前的HLS实例
+      hlsAttachment.detach();
 
       // 停止当前播放
       audioRef.current.pause();
@@ -369,58 +312,17 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       // 检查是否为HLS流
       if (playUrl.includes('.m3u8')) {
-        if (Hls.isSupported()) {
-          const hls = new Hls({
-            debug: false,
-            enableWorker: false,
-            lowLatencyMode: false,
-            backBufferLength: 90,
-            maxBufferLength: 30,
-            maxMaxBufferLength: 600,
-            maxBufferSize: 60 * 1000 * 1000,
-            maxBufferHole: 0.5,
-          });
-
-          hlsInstanceRef.current = hls;
-
-          // HLS 错误监听（仅保留错误处理）
-          hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (data.fatal) {
-              console.error('❌ HLS致命错误:', data.type, data.details);
-              switch (data.type) {
-                case Hls.ErrorTypes.NETWORK_ERROR:
-                  hls.startLoad();
-                  break;
-                case Hls.ErrorTypes.MEDIA_ERROR:
-                  hls.recoverMediaError();
-                  break;
-                default:
-                  hls.destroy();
-                  hlsInstanceRef.current = null;
-                  break;
-              }
-            }
-          });
-
-          // 测试URL是否可访问
-          try {
-            const testResponse = await fetch(playUrl, { method: 'HEAD' });
-
-            if (testResponse.ok) {
-              hls.loadSource(playUrl);
-              hls.attachMedia(audioRef.current);
-            } else {
-              throw new Error(`HLS URL不可访问: ${testResponse.status} ${testResponse.statusText}`);
-            }
-          } catch (fetchError) {
-            throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
-          }
-
-        } else if (audioRef.current.canPlayType('application/vnd.apple.mpegurl')) {
-          audioRef.current.src = playUrl;
-        } else {
-          throw new Error('浏览器不支持HLS播放');
+        let probe: Response;
+        try {
+          probe = await fetch(playUrl, { method: 'HEAD' });
+        } catch (fetchError) {
+          throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
         }
+        if (!probe.ok) {
+          throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
+        }
+        // 等待 hls.js 下载期间若又切了歌，这次播放作废
+        if (!(await hlsAttachment.attach(audioRef.current, playUrl))) return;
       } else {
         audioRef.current.src = playUrl;
       }
@@ -1198,15 +1100,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
   }, [playerState.playMode, playerState.playlist, playerState.currentTrack, isInRoomMode, playTrack]);
   
-  // 组件卸载时清理HLS实例
-  useEffect(() => {
-    return () => {
-      if (hlsInstanceRef.current) {
-        hlsInstanceRef.current.destroy();
-        hlsInstanceRef.current = null;
-      }
-    };
-  }, []);
+  // 组件卸载时卸下HLS实例
+  useEffect(() => () => hlsAttachment.detach(), [hlsAttachment]);
   
   // 更新播放列表
   const updatePlaylist = (newPlaylist: Track[]) => {

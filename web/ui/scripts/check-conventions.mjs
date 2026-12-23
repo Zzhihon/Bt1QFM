@@ -5,6 +5,7 @@
 // 2. 流 URL "/streams/[netease/]<id>/..." 只由 src/utils/stream.ts 拼接（与后端 model.StreamKey 是同一约定）。
 // 3. 不得渲染 <audio>/<video> 元素：唯一的播放元素由 PlayerContext 用 new Audio() 创建并持有。
 //    渲染出来的元素一旦绑上共享的 audioRef，挂载/卸载时 React 会替换或置空 ref，控制与音源就会落在不同元素上。
+// 4. hls.js（gzip 约 160 kB）只能由 src/utils/hls.ts 按需动态导入；其他地方只允许 `import type`，值导入会把它拉回首屏。
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -36,6 +37,7 @@ function leak(node) {
 }
 
 const streamUrlOwner = path.join(root, 'utils', 'stream.ts');
+const hlsOwner = path.join(root, 'utils', 'hls.ts');
 
 // 字符串字面量与模板字符串的各段文本（不含注释）
 function literalText(node) {
@@ -52,6 +54,20 @@ for (const file of files(root)) {
     if (text !== null && text.includes('streams/') && path.resolve(file) !== path.resolve(streamUrlOwner)) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());
       problems.push(`${file}:${line + 1}: 手拼了流 URL，改用 utils/stream.ts 的 streamPlaylistUrl`);
+    }
+    const isHlsSpecifier = (n) => n && ts.isStringLiteral(n) && n.text === 'hls.js';
+    if (ts.isImportDeclaration(node) && isHlsSpecifier(node.moduleSpecifier) && !node.importClause?.isTypeOnly) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+      problems.push(`${file}:${line + 1}: 值导入了 hls.js，改用 utils/hls.ts 的 HlsAttachment（类型可用 import type）`);
+    }
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      isHlsSpecifier(node.arguments[0]) &&
+      path.resolve(file) !== path.resolve(hlsOwner)
+    ) {
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+      problems.push(`${file}:${line + 1}: 动态导入 hls.js 只能在 utils/hls.ts`);
     }
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && /^(audio|video)$/.test(node.tagName.getText())) {
       const { line } = source.getLineAndCharacterOfPosition(node.getStart());

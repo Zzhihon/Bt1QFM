@@ -28,8 +28,6 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks: {
             'react-vendor': ['react', 'react-dom'],
-            // 播放器内核体积最大、版本最稳定：单独成块，业务代码发版时浏览器缓存不失效
-            'hls-vendor': ['hls.js']
           }
         }
       },
