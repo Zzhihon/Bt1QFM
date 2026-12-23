@@ -3,9 +3,9 @@ package db
 import (
 	"database/sql"
 	"fmt"
-	"log"
 
 	"Bt1QFM/config"
+	"Bt1QFM/logger"
 
 	_ "github.com/go-sql-driver/mysql" // MySQL driver
 )
@@ -28,7 +28,7 @@ func ConnectDB(cfg *config.Config) error {
 		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
-	log.Println("Successfully connected to the database.")
+	logger.Info("已连接数据库")
 	return nil
 }
 
@@ -52,7 +52,7 @@ func InitDB() error {
 		return err
 	}
 
-	log.Println("Database initialization and migration completed.")
+	logger.Info("数据库表初始化完成")
 	return nil
 }
 
@@ -73,7 +73,7 @@ func createUsersTable() error {
 	if err != nil {
 		return fmt.Errorf("failed to create users table: %w", err)
 	}
-	log.Println("Users table initialized successfully.")
+	logger.Debug("表已就绪", logger.String("table", "users"))
 	return nil
 }
 
@@ -102,7 +102,7 @@ func createTracksTable() error {
 	if err != nil {
 		return fmt.Errorf("failed to create tracks table: %w", err)
 	}
-	log.Println("Tracks table initialized successfully.")
+	logger.Debug("表已就绪", logger.String("table", "tracks"))
 	return nil
 }
 
@@ -128,7 +128,7 @@ func createAlbumsTable() error {
 	if err != nil {
 		return fmt.Errorf("failed to create albums table: %w", err)
 	}
-	log.Println("Albums table initialized successfully.")
+	logger.Debug("表已就绪", logger.String("table", "albums"))
 	return nil
 }
 
@@ -153,7 +153,7 @@ func createAlbumTracksTable() error {
 	if err != nil {
 		return fmt.Errorf("failed to create album_tracks table: %w", err)
 	}
-	log.Println("Album tracks table initialized successfully.")
+	logger.Debug("表已就绪", logger.String("table", "album_tracks"))
 	return nil
 }
 
@@ -176,6 +176,6 @@ func createNeteaseSongTable() error {
 	if err != nil {
 		return fmt.Errorf("failed to create netease_song table: %w", err)
 	}
-	log.Println("netease_song table initialized successfully.")
+	logger.Debug("表已就绪", logger.String("table", "netease_song"))
 	return nil
 }

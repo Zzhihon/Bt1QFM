@@ -1,17 +1,14 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"strconv"
 
-	// "Bt1QFM/db"
 	"Bt1QFM/cache"
+	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
@@ -75,7 +72,7 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 	// 获取播放列表
 	playlist, err := cache.GetPlaylist(ctx, userID)
 	if err != nil {
-		log.Printf("Error getting playlist for user %d: %v", userID, err)
+		logger.Error("获取播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to get playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -103,14 +100,14 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 
 		// 检查trackRepo是否初始化
 		if h.trackRepo == nil {
-			log.Printf("Error: trackRepo is not initialized")
+			logger.Error("trackRepo 未初始化")
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
 
 		track, err := h.trackRepo.GetTrackByID(item.TrackID)
 		if err != nil {
-			log.Printf("Warning: Failed to get full info for track %d: %v", item.TrackID, err)
+			logger.Warn("获取歌曲完整信息失败，使用播放列表里的信息", logger.Int64("trackId", item.TrackID), logger.ErrorField(err))
 			// 使用现有的播放列表项信息
 			enhancedPlaylist = append(enhancedPlaylist, map[string]interface{}{
 				"trackId":  item.TrackID,
@@ -158,48 +155,30 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 		Album     string `json:"album"`
 	}
 
-	// 读取原始请求体
-	bodyBytes, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Printf("[AddToPlaylistHandler] 读取请求体失败: %v", err)
-		http.Error(w, "Failed to read request body", http.StatusBadRequest)
-		return
-	}
-	log.Printf("[AddToPlaylistHandler] 原始请求体: %s", string(bodyBytes))
-
-	// 重置请求体
-	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
 	if err := json.NewDecoder(r.Body).Decode(&requestData); err != nil {
-		log.Printf("[AddToPlaylistHandler] 解析请求数据失败: %v", err)
+		logger.Warn("解析加入播放列表请求失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 
-	log.Printf("[AddToPlaylistHandler] 开始处理添加歌曲请求 (用户ID: %d)", userID)
-	log.Printf("[AddToPlaylistHandler] 请求数据: {TrackID:%d NeteaseID:%d Title:%s Artist:%s Album:%s}",
-		requestData.TrackID, requestData.NeteaseID, requestData.Title, requestData.Artist, requestData.Album)
-
 	// 检查是否提供了有效的ID
 	if requestData.TrackID == 0 && requestData.NeteaseID == 0 {
-		log.Printf("[AddToPlaylistHandler] 错误: 未提供有效的ID")
 		http.Error(w, "Either trackId or neteaseId must be provided", http.StatusBadRequest)
 		return
 	}
 
 	// 如果是网易云音乐的歌曲
 	if requestData.NeteaseID != 0 {
-		log.Printf("[AddToPlaylistHandler] 验证网易云音乐歌曲信息 (ID: %d)", requestData.NeteaseID)
 		// 验证网易云音乐歌曲信息
 		neteaseRepo := repository.NewNeteaseSongRepository()
 		song, err := neteaseRepo.GetNeteaseSongByID(fmt.Sprintf("%d", requestData.NeteaseID))
 		if err != nil {
-			log.Printf("[AddToPlaylistHandler] 获取网易云音乐歌曲信息失败 (ID: %d): %v", requestData.NeteaseID, err)
+			logger.Error("查询网易云歌曲失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
 			http.Error(w, "Failed to get netease song information", http.StatusInternalServerError)
 			return
 		}
 		if song == nil {
-			log.Printf("[AddToPlaylistHandler] 网易云音乐歌曲不存在，尝试使用请求数据创建记录 (ID: %d)", requestData.NeteaseID)
+			logger.Info("网易云歌曲不在库中，按请求数据建档", logger.Int64("neteaseId", requestData.NeteaseID))
 			// 当数据库中不存在时，尝试插入一条简单记录，保证后续播放功能正常
 			hlsPath := model.NeteaseStream(requestData.NeteaseID).PlaylistURL()
 			newSong := &model.NeteaseSongDB{
@@ -210,33 +189,29 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 				HLSPlaylistPath: hlsPath,
 			}
 			if _, err := neteaseRepo.InsertNeteaseSong(newSong); err != nil {
-				log.Printf("[AddToPlaylistHandler] 创建网易云歌曲记录失败 (ID: %d): %v", requestData.NeteaseID, err)
+				logger.Error("创建网易云歌曲记录失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
 				http.Error(w, "Failed to create netease song", http.StatusInternalServerError)
 				return
 			}
 			song = newSong
 		}
 
-		log.Printf("[AddToPlaylistHandler] 找到/创建网易云歌曲: %s - %s", song.Title, song.Artist)
 		// 使用数据库中的信息更新请求数据
 		requestData.Title = song.Title
 		requestData.Artist = song.Artist
 		requestData.Album = song.Album
 	} else if requestData.TrackID != 0 {
-		log.Printf("[AddToPlaylistHandler] 验证普通歌曲信息 (TrackID: %d)", requestData.TrackID)
 		// 如果是普通歌曲，验证歌曲信息
 		track, err := h.trackRepo.GetTrackByID(requestData.TrackID)
 		if err != nil {
-			log.Printf("[AddToPlaylistHandler] 获取普通歌曲信息失败 (ID: %d): %v", requestData.TrackID, err)
+			logger.Error("查询歌曲失败", logger.Int64("trackId", requestData.TrackID), logger.ErrorField(err))
 			http.Error(w, "Failed to get track information", http.StatusInternalServerError)
 			return
 		}
 		if track == nil {
-			log.Printf("[AddToPlaylistHandler] 普通歌曲不存在 (ID: %d)", requestData.TrackID)
 			http.Error(w, "Track not found", http.StatusNotFound)
 			return
 		}
-		log.Printf("[AddToPlaylistHandler] 找到普通歌曲: %s - %s", track.Title, track.Artist)
 	}
 
 	item := cache.PlaylistItem{
@@ -247,16 +222,12 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 		Album:     requestData.Album,
 	}
 
-	log.Printf("[AddToPlaylistHandler] 准备添加到播放列表: {TrackID:%d NeteaseID:%d Title:%s Artist:%s Album:%s}",
-		item.TrackID, item.NeteaseID, item.Title, item.Artist, item.Album)
-
 	if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
-		log.Printf("[AddToPlaylistHandler] 添加到播放列表失败: %v", err)
+		logger.Error("加入播放列表失败", logger.Int64("userId", userID), logger.Int64("trackId", item.TrackID), logger.Int64("neteaseId", item.NeteaseID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to add track to playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("[AddToPlaylistHandler] 成功添加到播放列表")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"message": "Track added to playlist successfully",
@@ -290,7 +261,7 @@ func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64
 	}
 
 	if err := cache.RemoveTrackFromPlaylist(ctx, userID, trackID); err != nil {
-		log.Printf("Error removing track from playlist: %v", err)
+		logger.Error("从播放列表移除失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to remove track from playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -304,7 +275,7 @@ func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64
 // ClearPlaylistHandler 清空播放列表
 func (h *APIHandler) ClearPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	if err := cache.ClearPlaylist(ctx, userID); err != nil {
-		log.Printf("Error clearing playlist: %v", err)
+		logger.Error("清空播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to clear playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -332,7 +303,7 @@ func (h *APIHandler) UpdatePlaylistOrderHandler(ctx context.Context, userID int6
 	}
 
 	if err := cache.UpdatePlaylistOrder(ctx, userID, requestData.TrackIDs); err != nil {
-		log.Printf("Error updating playlist order: %v", err)
+		logger.Error("更新播放列表顺序失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to update playlist order: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -346,7 +317,7 @@ func (h *APIHandler) UpdatePlaylistOrderHandler(ctx context.Context, userID int6
 // ShufflePlaylistHandler 随机排序播放列表
 func (h *APIHandler) ShufflePlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	if err := cache.ShufflePlaylist(ctx, userID); err != nil {
-		log.Printf("Error shuffling playlist: %v", err)
+		logger.Error("打乱播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to shuffle playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -386,7 +357,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 
 	// 首先清空现有播放列表
 	if err := cache.ClearPlaylist(ctx, userID); err != nil {
-		log.Printf("Error clearing playlist before adding all tracks: %v", err)
+		logger.Error("加入全部歌曲前清空播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to clear existing playlist: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -394,7 +365,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 	// 获取用户的所有歌曲
 	tracks, err := h.trackRepo.GetAllTracksByUserID(userID)
 	if err != nil {
-		log.Printf("Error getting user tracks: %v", err)
+		logger.Error("获取用户歌曲失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to get user tracks: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -410,7 +381,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 		}
 
 		if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
-			log.Printf("Warning: Failed to add track %d to playlist: %v", track.ID, err)
+			logger.Warn("加入播放列表失败，跳过该曲", logger.Int64("userId", userID), logger.Int64("trackId", track.ID), logger.ErrorField(err))
 			continue
 		}
 		addedCount++

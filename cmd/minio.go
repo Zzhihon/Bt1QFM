@@ -1,8 +1,8 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"log"
 
 	"Bt1QFM/config"
 	"Bt1QFM/storage"
@@ -21,7 +21,7 @@ var minioCmd = &cobra.Command{
 	Use:   "minio",
 	Short: "MinIO存储桶管理",
 	Long:  `查看和管理MinIO存储桶中的文件，支持列出文件、查看统计信息、递归显示目录结构、删除目录等功能。`,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		fmt.Println("开始连接MinIO服务器...")
 
 		// 加载配置
@@ -30,7 +30,7 @@ var minioCmd = &cobra.Command{
 
 		// 初始化MinIO客户端
 		if err := storage.InitMinio(cfg); err != nil {
-			log.Fatalf("无法连接到MinIO: %v", err)
+			return fmt.Errorf("无法连接到MinIO: %w", err)
 		}
 		fmt.Println("MinIO连接成功！")
 
@@ -43,40 +43,41 @@ var minioCmd = &cobra.Command{
 			cfg.MinioUseSSL,
 		)
 		if err != nil {
-			log.Fatalf("创建MinIO客户端失败: %v", err)
+			return fmt.Errorf("创建MinIO客户端失败: %w", err)
 		}
 
 		// 根据参数执行不同的操作
 		if minioDelete {
 			// 删除目录
 			if minioPrefix == "" {
-				log.Fatal("删除操作需要指定目录前缀")
+				return errors.New("删除操作需要指定目录前缀")
 			}
 			fmt.Printf("\n删除目录: %s\n", minioPrefix)
 			if err := client.DeleteDirectory(minioPrefix); err != nil {
-				log.Fatalf("删除目录失败: %v", err)
+				return fmt.Errorf("删除目录失败: %w", err)
 			}
 		} else if minioRecursive {
 			// 递归显示目录结构
 			fmt.Printf("\n递归显示目录结构 (前缀: %s)...\n", minioPrefix)
 			if err := client.ListObjectsRecursive(minioPrefix); err != nil {
-				log.Fatalf("显示目录结构失败: %v", err)
+				return fmt.Errorf("显示目录结构失败: %w", err)
 			}
 		} else if minioStats {
 			// 显示存储桶统计信息
 			fmt.Println("\n获取存储桶统计信息...")
 			if err := client.PrintBucketStats(); err != nil {
-				log.Fatalf("获取存储桶统计信息失败: %v", err)
+				return fmt.Errorf("获取存储桶统计信息失败: %w", err)
 			}
 		} else {
 			// 列出文件
 			fmt.Printf("\n列出存储桶中的文件 (前缀: %s)...\n", minioPrefix)
 			if err := client.ListObjects(); err != nil {
-				log.Fatalf("列出文件失败: %v", err)
+				return fmt.Errorf("列出文件失败: %w", err)
 			}
 		}
 
 		fmt.Println("\nMinIO操作完成！")
+		return nil
 	},
 }
 

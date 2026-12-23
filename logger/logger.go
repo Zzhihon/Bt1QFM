@@ -14,9 +14,20 @@ import (
 )
 
 var (
-	globalLogger *zap.Logger
+	// globalLogger 从包初始化起就可用：InitLogger 之前（加载配置期间、CLI 子命令全程）写 stderr，
+	// 消息不会丢，Fatal 照常退出。InitLogger 用正式配置替换它。
+	globalLogger = newFallbackLogger()
 	once         sync.Once
 )
+
+func newFallbackLogger() *zap.Logger {
+	core := zapcore.NewCore(
+		zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()),
+		zapcore.Lock(os.Stderr),
+		zapcore.InfoLevel,
+	)
+	return zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
+}
 
 // LogLevel 定义日志级别
 type LogLevel string
@@ -141,37 +152,27 @@ func InitLogger(config Config) {
 
 // Debug 输出调试级别日志
 func Debug(msg string, fields ...zap.Field) {
-	if globalLogger != nil {
-		globalLogger.Debug(msg, fields...)
-	}
+	globalLogger.Debug(msg, fields...)
 }
 
 // Info 输出信息级别日志
 func Info(msg string, fields ...zap.Field) {
-	if globalLogger != nil {
-		globalLogger.Info(msg, fields...)
-	}
+	globalLogger.Info(msg, fields...)
 }
 
 // Warn 输出警告级别日志
 func Warn(msg string, fields ...zap.Field) {
-	if globalLogger != nil {
-		globalLogger.Warn(msg, fields...)
-	}
+	globalLogger.Warn(msg, fields...)
 }
 
 // Error 输出错误级别日志
 func Error(msg string, fields ...zap.Field) {
-	if globalLogger != nil {
-		globalLogger.Error(msg, fields...)
-	}
+	globalLogger.Error(msg, fields...)
 }
 
 // Fatal 输出致命错误级别日志并退出程序
 func Fatal(msg string, fields ...zap.Field) {
-	if globalLogger != nil {
-		globalLogger.Fatal(msg, fields...)
-	}
+	globalLogger.Fatal(msg, fields...)
 }
 
 // 辅助函数，用于创建字段

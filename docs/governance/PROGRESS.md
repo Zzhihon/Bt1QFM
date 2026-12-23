@@ -673,3 +673,39 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，10/10 通过。
 未验证：生产 nginx 配置不在仓库中，无法确认原来的 `/login` 是否被转发到 `/1qfm/login`；新的跳转地址在两种情况下都正确。
+
+## 批次 25：日志只有一套（2026-12-24）
+
+**问题**（T-LOG-01）：
+1. **两套日志并存。** 约 60 处标准库 `log`（`server/playlist_handler.go` 28 处，另有 `storage`、`db`、`config`、`cmd`）与结构化的 `Bt1QFM/logger` 混用。
+   前者没有级别和字段、不进日志文件，格式也与其余服务端日志不一致。
+   `AddToPlaylistHandler` 每个请求打 8 行逐步跟踪日志，还为了打印原始请求体，先读出整个 body 再重置。
+2. **`logger` 在 `InitLogger` 之前静默丢弃一切。** 加载配置期间和 CLI 子命令全程都处于这个阶段，而且此时 `logger.Fatal` 不退出进程，后面的代码照常往下跑。
+   这正是 `storage`、`db` 不能直接换成 `logger` 的原因：CLI 用户会看不到连接提示。
+3. **GORM 日志级别为 `Info`。** 每条 SQL 连同参数值（用户表的密码哈希、邮箱、聊天内容）都打到 stdout。
+4. **CLI 吞掉列举错误。** `storage/minio_mc.go` 的 5 个循环在 MinIO 列举出错时 `continue`，统计数字会静默变少，`DeleteDirectory` 会按不完整的列表删除。
+   CLI 子命令用 `log.Fatalf` 退出，会跳过 defer。
+
+**改动**：
+- `logger`：包初始化时就建好一个写 stderr、info 级别、人类可读格式的兜底 logger，`InitLogger` 用正式配置替换它，5 个级别函数里的 nil 判断全部删除。
+  新增子进程测试：在 `InitLogger` 之前调用，日志出现在 stderr，且 `Fatal` 以非零退出码结束进程。
+  该测试在改动前的 logger 上失败（`Fatal` 返回后进程以 0 退出）。
+- 标准库 `log` 全部迁移或删除：
+  - `server/playlist_handler.go`：错误改为 `logger.Error`/`Warn` 并带 `userId`/`trackId`/`neteaseId` 字段；逐步跟踪日志删除；去掉为打印请求体而做的读取与重置，直接解码。
+  - `storage/minio.go`：权限自检保留，7 行表情符号进度日志合并为 3 条结构化日志。
+  - `db`：连接与迁移完成记 Info，逐表就绪改为 Debug。
+  - `config`：`.env` 不存在记 Info（容器里的常态）；存在却解析失败记 Warn 并带上错误。原来这两种情况共用一条提示，解析失败会被当成"没有文件"吞掉。
+    为此批准同层依赖 `config -> logger`，已写入 ADR 0002。
+- GORM 日志级别改为 `Warn`（GORM 自己的默认值），只记录错误与慢查询（>200ms）。
+- `storage/minio_mc.go` 列举出错时返回错误。
+- CLI 子命令改为 `RunE` 返回错误；根命令设置 `SilenceUsage`/`SilenceErrors`，由 `Execute` 统一打印一次并以 1 退出。删除根命令里重复的 "Starting 1QFM server..."。
+
+**防回归**：archtest `TestNoStandardLog` 禁止非测试代码导入标准库 `log`。探针：在 `storage/minio.go` 植入 `log` 导入，规则命中。
+
+**验证**（本机，1 分钟负载 4.2）：
+- `make go-check` 退出码 0（含 deadcode 与全部 archtest）。
+- 构建出的二进制：
+  - `netease`（不带关键词）在 stderr 打印 "请输入要搜索的歌曲名称"，以 1 退出；
+  - `minio`（端点不可达）先在 stderr 打印兜底 logger 的两条 Info，再打印一次错误，以 1 退出，不附带用法说明。
+
+未验证：连真实 MySQL 时 GORM `Warn` 级别下的实际输出。

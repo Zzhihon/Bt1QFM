@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"log"
 	"os"
 
 	"Bt1QFM/server"
@@ -13,9 +12,10 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "1qfm_server",
 	Short: "1QFM is a personal FM radio service.",
+	// 子命令的运行期错误由 Execute 统一打印一次：不附带用法说明，也不让 cobra 再打印一遍
+	SilenceUsage:  true,
+	SilenceErrors: true,
 	Run: func(cmd *cobra.Command, args []string) {
-		log.Println("Starting 1QFM server...")
-		// server.Start now handles its own port and logging for startup.
 		server.Start()
 	},
 }

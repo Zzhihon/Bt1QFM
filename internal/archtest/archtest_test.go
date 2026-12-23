@@ -49,6 +49,7 @@ var sameLayerAllowed = map[string]bool{
 	"core/plugin->core/netease": true, // 插件是网易云客户端的适配层
 	"core/agent->core/plugin":   true, // Agent 通过插件接口搜索音乐
 	"core/room->core/netease":   true, // 房间内 /netease 命令搜索
+	"config->logger":            true, // 加载配置时提示 .env 缺失或解析失败（logger 在 InitLogger 之前写 stderr）
 }
 
 func TestPackageLayering(t *testing.T) {
@@ -258,6 +259,21 @@ func TestConfigLoadedOnlyAtEntryPoints(t *testing.T) {
 			}
 			return true
 		})
+	})
+}
+
+// TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
+// 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
+func TestNoStandardLog(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if strings.HasSuffix(rel, "_test.go") {
+			return
+		}
+		for _, imp := range file.Imports {
+			if imp.Path.Value == `"log"` {
+				t.Errorf("%s: imports standard library log; use Bt1QFM/logger, or return the error from a cobra RunE", fset.Position(imp.Pos()))
+			}
+		}
 	})
 }
 

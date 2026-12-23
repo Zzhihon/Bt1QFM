@@ -2,14 +2,14 @@ package db
 
 import (
 	"fmt"
-	"log"
 	"time"
 
 	"Bt1QFM/config"
+	"Bt1QFM/logger"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // GormDB 是 GORM 数据库连接实例
@@ -24,7 +24,8 @@ func ConnectGormDB(cfg *config.Config) error {
 
 	var err error
 	GormDB, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Info),
+		// Warn：只记录错误与慢查询。Info 会把每条 SQL 连同参数值（密码哈希、邮箱、聊天内容）打进日志
+		Logger: gormlogger.Default.LogMode(gormlogger.Warn),
 		// 禁用外键约束
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
@@ -43,7 +44,7 @@ func ConnectGormDB(cfg *config.Config) error {
 	sqlDB.SetMaxOpenConns(100)
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
-	log.Println("Successfully connected to the database with GORM.")
+	logger.Info("已连接数据库（GORM）")
 	return nil
 }
 
@@ -73,6 +74,6 @@ func AutoMigrateModels(models ...interface{}) error {
 		return fmt.Errorf("failed to auto migrate models: %w", err)
 	}
 
-	log.Println("Models migrated successfully with GORM.")
+	logger.Info("GORM 模型迁移完成")
 	return nil
 }

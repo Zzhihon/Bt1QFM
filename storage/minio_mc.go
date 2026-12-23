@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"log"
 	"sort"
 	"strings"
 	"time"
@@ -56,8 +55,7 @@ func (m *MinioClient) ListObjects() error {
 	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
 	for object := range objectCh {
 		if object.Err != nil {
-			log.Printf("列出对象时出错: %v", object.Err)
-			continue
+			return fmt.Errorf("列出对象失败: %w", object.Err)
 		}
 		totalSize += object.Size
 		objectCount++
@@ -77,8 +75,7 @@ func (m *MinioClient) ListObjects() error {
 	objectCh = m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
 	for object := range objectCh {
 		if object.Err != nil {
-			log.Printf("列出对象时出错: %v", object.Err)
-			continue
+			return fmt.Errorf("列出对象失败: %w", object.Err)
 		}
 		fmt.Printf("文件名: %s, 大小: %.2f MB, 最后修改时间: %s\n",
 			object.Key,
@@ -125,7 +122,7 @@ func (m *MinioClient) GetBucketStats() (map[string]interface{}, error) {
 	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
 	for object := range objectCh {
 		if object.Err != nil {
-			continue
+			return nil, fmt.Errorf("列出对象失败: %w", object.Err)
 		}
 		// 获取文件扩展名
 		ext := getFileExtension(object.Key)
@@ -198,8 +195,7 @@ func (m *MinioClient) ListObjectsRecursive(prefix string) error {
 	// 第一次遍历，收集所有对象和目录
 	for object := range objectCh {
 		if object.Err != nil {
-			log.Printf("列出对象时出错: %v", object.Err)
-			continue
+			return fmt.Errorf("列出对象失败: %w", object.Err)
 		}
 
 		// 更新统计信息
@@ -299,8 +295,7 @@ func (m *MinioClient) DeleteDirectory(prefix string) error {
 	var objectsToDelete []minio.ObjectInfo
 	for object := range objectCh {
 		if object.Err != nil {
-			log.Printf("列出对象时出错: %v", object.Err)
-			continue
+			return fmt.Errorf("列出对象失败: %w", object.Err)
 		}
 		objectsToDelete = append(objectsToDelete, object)
 	}

@@ -1,10 +1,13 @@
 package config
 
 import (
-	"log"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+
+	"Bt1QFM/logger"
 
 	"github.com/joho/godotenv"
 )
@@ -87,9 +90,12 @@ func getEnvFloat(key string, fallback float64) float64 {
 // Load loads configuration from environment variables (via .env file) or defaults.
 func Load() *Config {
 	// Attempt to load .env file. godotenv.Load() will not override existing env vars.
-	err := godotenv.Load() // Loads .env file from the current directory
-	if err != nil {
-		log.Println("No .env file found or error loading .env, relying on existing environment variables and defaults.")
+	// .env 不存在是正常情况（容器里靠环境变量）；存在却解析失败说明配置写错了，要显式提示
+	switch err := godotenv.Load(); {
+	case errors.Is(err, fs.ErrNotExist):
+		logger.Info("未找到 .env，使用环境变量与默认值")
+	case err != nil:
+		logger.Warn(".env 解析失败，已忽略，使用环境变量与默认值", logger.ErrorField(err))
 	}
 
 	ffmpegPath := getEnv("FFMPEG_PATH", "ffmpeg")

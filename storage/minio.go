@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log"
 	"time"
 
 	"Bt1QFM/config"
+	"Bt1QFM/logger"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -20,7 +20,7 @@ var (
 // InitMinio 初始化 MinIO 客户端，并验证存储桶的读写删权限
 func InitMinio(cfg *config.Config) error {
 	// 只记录端点与存储桶：密钥的任何片段都不进日志
-	log.Printf("正在连接 MinIO 服务器 %s，存储桶 %s", cfg.MinioEndpoint, cfg.MinioBucket)
+	logger.Info("正在连接 MinIO", logger.String("endpoint", cfg.MinioEndpoint), logger.String("bucket", cfg.MinioBucket))
 
 	// 初始化 MinIO 客户端
 	client, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -50,9 +50,9 @@ func InitMinio(cfg *config.Config) error {
 		if err != nil {
 			return fmt.Errorf("创建存储桶失败: %v", err)
 		}
-		log.Printf("✅ 成功创建存储桶: %s", cfg.MinioBucket)
+		logger.Info("已创建存储桶", logger.String("bucket", cfg.MinioBucket))
 	} else {
-		log.Printf("✅ 存储桶已存在: %s", cfg.MinioBucket)
+		logger.Info("存储桶已存在", logger.String("bucket", cfg.MinioBucket))
 	}
 
 	// 测试上传权限
@@ -72,7 +72,6 @@ func InitMinio(cfg *config.Config) error {
 	if err != nil {
 		return fmt.Errorf("上传测试文件失败: %v", err)
 	}
-	log.Println("✅ 成功上传测试文件")
 
 	// 测试读取权限
 	object, err := client.GetObject(ctx, cfg.MinioBucket, testObjectName, minio.GetObjectOptions{})
@@ -80,20 +79,16 @@ func InitMinio(cfg *config.Config) error {
 		return fmt.Errorf("读取测试文件失败: %v", err)
 	}
 	defer object.Close()
-	log.Println("✅ 成功读取测试文件")
 
 	// 测试删除权限
 	err = client.RemoveObject(ctx, cfg.MinioBucket, testObjectName, minio.RemoveObjectOptions{})
 	if err != nil {
 		return fmt.Errorf("删除测试文件失败: %v", err)
 	}
-	log.Println("✅ 成功删除测试文件")
-
-	log.Println("🎉 所有测试完成！")
 
 	// 保存客户端实例
 	minioClient = client
-	log.Println("✅ MinIO 客户端初始化成功！")
+	logger.Info("MinIO 读写删权限验证通过", logger.String("bucket", cfg.MinioBucket))
 	return nil
 }
 

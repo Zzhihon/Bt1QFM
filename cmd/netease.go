@@ -1,9 +1,8 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
-	"log"
-	"os"
 	"strings"
 
 	"Bt1QFM/core/netease"
@@ -21,10 +20,9 @@ var neteaseCmd = &cobra.Command{
 	Use:   "netease",
 	Short: "网易云音乐命令行工具",
 	Long:  `一个简单的网易云音乐命令行工具，可以搜索歌曲并获取播放地址`,
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if searchKeyword == "" {
-			fmt.Println("请输入要搜索的歌曲名称")
-			os.Exit(1)
+			return errors.New("请输入要搜索的歌曲名称")
 		}
 
 		client := netease.NewClient()
@@ -33,12 +31,12 @@ var neteaseCmd = &cobra.Command{
 		fmt.Printf("正在搜索: %s\n", searchKeyword)
 		result, err := client.SearchSongs(searchKeyword, 5, 0)
 		if err != nil {
-			log.Fatalf("搜索失败: %v", err)
+			return fmt.Errorf("搜索失败: %w", err)
 		}
 
 		if len(result.Songs) == 0 {
 			fmt.Println("未找到相关歌曲")
-			return
+			return nil
 		}
 
 		// 显示搜索结果
@@ -62,14 +60,14 @@ var neteaseCmd = &cobra.Command{
 
 		if choice < 1 || choice > len(result.Songs) {
 			fmt.Println("无效的选择")
-			return
+			return nil
 		}
 
 		// 获取选中歌曲的播放地址
 		selectedSong := result.Songs[choice-1]
 		url, err := client.GetSongURL(fmt.Sprintf("%d", selectedSong.ID))
 		if err != nil {
-			log.Fatalf("获取播放地址失败: %v", err)
+			return fmt.Errorf("获取播放地址失败: %w", err)
 		}
 
 		// 获取选中歌曲的艺术家名称
@@ -82,6 +80,7 @@ var neteaseCmd = &cobra.Command{
 		fmt.Printf("艺术家: %s\n", strings.Join(selectedArtistNames, ", "))
 		fmt.Printf("专辑: %s\n", selectedSong.Album.Name)
 		fmt.Printf("播放地址: %s\n", url)
+		return nil
 	},
 }
 
