@@ -106,6 +106,21 @@ func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.Str
 	return err
 }
 
+// MovePlaylistItem 把 stream 指定的歌移到第 to 首（从 0 起），其余歌的先后不变。按来源与 ID 找歌，
+// 期间列表被别的请求改过也不会移错歌；to 超出列表时移到最后
+func MovePlaylistItem(ctx context.Context, userID int64, stream model.StreamKey, to int) error {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
+		if i < 0 {
+			return nil, fmt.Errorf("track not found in playlist")
+		}
+		item := items[i]
+		items = slices.Delete(items, i, i+1)
+		return slices.Insert(items, min(to, len(items)), item), nil
+	})
+	return err
+}
+
 // GetPlaylist 获取用户的整个播放列表，按播放顺序
 func GetPlaylist(ctx context.Context, userID int64) ([]PlaylistItem, error) {
 	return personalPlaylist(userID).read(ctx)

@@ -3,7 +3,7 @@ import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
-import { fromSavedTrack, parseRoomSongId, roomItemToTrack, roomSongIdOf, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
+import { fromSavedTrack, parseRoomSongId, playlistStreamQuery, roomItemToTrack, roomSongIdOf, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
@@ -31,7 +31,7 @@ interface PlayerContextType {
   /** 从服务端取回个人播放列表；返回取回的列表，失败时为 null。听歌模式下写进进房前的快照（退出时恢复），不替换播放器显示的房间状态 */
   fetchPlaylist: () => Promise<Track[] | null>;
   addAllTracksToPlaylist: () => Promise<void>;
-  updatePlaylist: (newPlaylist: Track[]) => void;
+  movePlaylistItem: (from: number, to: number) => Promise<void>; // 拖拽排序：把第 from 首移到第 to 首
   audioRef: React.RefObject<HTMLAudioElement>;
   isLoadingPlaylist: boolean;
   showPlaylist: boolean;
@@ -333,26 +333,20 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   }, [hlsAttachment, progress, cancelLoad, addToast]);
   
-  // 随机选择一首歌
+  // 当前歌在个人播放列表里的下标，不在列表里为 -1。按来源与 ID 找：拖动、删歌、打乱后列表重新编号，
+  // 当前歌记下的 position 是它开始播放时的位置，已经过时
+  const currentPersonalIndex = () => playerState.playlist.findIndex(track => sameStream(track, playerState.currentTrack));
+
+  // 随机选一首不是当前歌的；列表只有一首时就是它
   const getRandomTrack = () => {
-    if (playerState.playlist.length === 0) return null;
-    
-    // 获取当前播放歌曲的position
-    const currentPosition = playerState.currentTrack?.position ?? -1;
-    let randomPosition;
-    
-    // 如果播放列表只有一首歌，直接返回
-    if (playerState.playlist.length === 1) {
-      return playerState.playlist[0];
-    }
-    
-    // 随机选择一个不同于当前播放歌曲的位置
+    const { playlist } = playerState;
+    if (playlist.length <= 1) return playlist[0] ?? null;
+    const current = currentPersonalIndex();
+    let index;
     do {
-      randomPosition = Math.floor(Math.random() * playerState.playlist.length);
-    } while (randomPosition === currentPosition);
-    
-    // 根据position找到对应的歌曲
-    return playerState.playlist.find(track => track.position === randomPosition) || null;
+      index = Math.floor(Math.random() * playlist.length);
+    } while (index === current);
+    return playlist[index];
   };
 
   // ==================== 播放列表策略函数 ====================
@@ -405,7 +399,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     dispatchSongChangeEvent(item);
   };
 
-  // 个人播放列表 - 下一首
+// 个人播放列表 - 下一首
   const handlePersonalNext = (): boolean => {
     if (playerState.playlist.length === 0) return false;
 
@@ -419,28 +413,19 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       return false;
     }
 
-    // 其他播放模式
-    const currentPosition = playerState.currentTrack?.position ?? -1;
-    let nextPosition = 0;
-
-    if (currentPosition !== -1) {
-      // 顺序播放模式，播放完最后一首后停止
-      if (playerState.playMode === PlayMode.SEQUENTIAL && currentPosition === playerState.playlist.length - 1) {
-        if (audioRef.current) {
-          audioRef.current.pause();
-          setPlayerState(prev => ({ ...prev, isPlaying: false }));
-        }
-        return false;
+    // 其他播放模式；当前歌不在列表里时从第一首开始
+    const { playlist } = playerState;
+    const current = currentPersonalIndex();
+    // 顺序播放模式，播放完最后一首后停止
+    if (playerState.playMode === PlayMode.SEQUENTIAL && current === playlist.length - 1) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        setPlayerState(prev => ({ ...prev, isPlaying: false }));
       }
-      nextPosition = (currentPosition + 1) % playerState.playlist.length;
+      return false;
     }
-
-    const nextTrack = playerState.playlist.find(track => track.position === nextPosition);
-    if (nextTrack) {
-      playTrack(nextTrack);
-      return true;
-    }
-    return false;
+    playTrack(playlist[(current + 1) % playlist.length]);
+    return true;
   };
 
   // 个人播放列表 - 上一首
@@ -457,20 +442,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       return false;
     }
 
-    // 其他播放模式
-    const currentPosition = playerState.currentTrack?.position ?? -1;
-    let prevPosition = playerState.playlist.length - 1;
-
-    if (currentPosition !== -1) {
-      prevPosition = (currentPosition - 1 + playerState.playlist.length) % playerState.playlist.length;
-    }
-
-    const prevTrack = playerState.playlist.find(track => track.position === prevPosition);
-    if (prevTrack) {
-      playTrack(prevTrack);
-      return true;
-    }
-    return false;
+    // 其他播放模式；当前歌不在列表里时从最后一首开始
+    const { playlist } = playerState;
+    const current = currentPersonalIndex();
+    playTrack(playlist[current === -1 ? playlist.length - 1 : (current - 1 + playlist.length) % playlist.length]);
+    return true;
   };
 
   // ==================== 主控制函数 ====================
@@ -670,10 +646,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       addToast({ message: '无效的歌曲ID', type: 'error', duration: 3000 });
       return;
     }
-    const queryParam = stream.source === 'netease' ? 'neteaseId' : 'trackId';
-
     try {
-      const response = await fetch(`${backendUrl}/api/playlist?${queryParam}=${encodeURIComponent(stream.id)}`, {
+      const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}`, {
         method: 'DELETE',
         headers: {
           ...(authToken && { 'Authorization': `Bearer ${authToken}` })
@@ -837,50 +811,21 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
     
     const handleEnded = () => {
-      // 房间模式下，只有房主才自动播放下一首
-      if (isInRoomMode() && roomDataRef.current.permissions.isOwner) {
-        handleRoomStep(1);
+      // 听歌模式下只有房主在歌结束时切到房间歌单的下一首，其余人等房主的切歌消息
+      // （有切歌权限的成员也切的话，房主与他各切一次，房间跳过一首）
+      if (isInRoomMode()) {
+        if (roomDataRef.current.permissions.isOwner) handleRoomStep(1);
         return;
       }
 
-      // 个人模式：根据播放模式处理歌曲结束后的行为
-      switch (playerState.playMode) {
-        case PlayMode.SEQUENTIAL:
-          // 顺序播放：检查是否是最后一首
-          const currentPosition = playerState.currentTrack?.position ?? -1;
-          if (currentPosition === playerState.playlist.length - 1) {
-            // 如果是最后一首，停止播放
-            console.log('Reached end of playlist in sequential mode, stopping playback');
-            setPlayerState(prev => ({ ...prev, isPlaying: false }));
-          } else {
-            // 不是最后一首，播放下一首
-            handleNext();
-          }
-          break;
-        case PlayMode.REPEAT_ALL:
-          const currentPos = playerState.currentTrack?.position ?? -1;
-          if (currentPos === playerState.playlist.length - 1) {
-            // 如果是最后一首，从头开始播放
-            const firstTrack = playerState.playlist.find(track => track.position === 0);
-            if (firstTrack) {
-              playTrack(firstTrack);
-            }
-          } else {
-            handleNext();
-          }
-          break;
-        case PlayMode.REPEAT_ONE:
-          audio.currentTime = 0;
-          audio.play().catch(error => console.error('Error replaying track:', error));
-          break;
-        case PlayMode.SHUFFLE:
-          // 随机播放下一首
-          const randomTrack = getRandomTrack();
-          if (randomTrack) {
-            console.log('Playing random track after ended:', randomTrack);
-            playTrack(randomTrack);
-          }
-          break;
+      if (playerState.playMode === PlayMode.REPEAT_ONE) {
+        audio.currentTime = 0;
+        audio.play().catch(error => console.error('Error replaying track:', error));
+        return;
+      }
+      // 顺序播放到最后一首停下、列表循环回到第一首、随机播放另选一首：与点"下一首"相同；没有下一首时停下
+      if (!handlePersonalNext()) {
+        setPlayerState(prev => ({ ...prev, isPlaying: false }));
       }
     };
     
@@ -936,14 +881,51 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   useEffect(() => () => hlsAttachment.detach(), [hlsAttachment]);
   
   // 更新播放列表
-  const updatePlaylist = (newPlaylist: Track[]) => {
-    setPlayerState(prev => ({
-      ...prev,
-      playlist: newPlaylist.map((track, index) => ({
-        ...track,
-        position: index
-      }))
-    }));
+  // 排序请求依次发出：每次带的是绝对位置，两次移动交换先后结果不同，并发发出时服务端的顺序可能与界面不一致
+  const playlistMoveQueueRef = React.useRef<Promise<void>>(Promise.resolve());
+  const queuePlaylistMove = (request: () => Promise<void>) => {
+    playlistMoveQueueRef.current = playlistMoveQueueRef.current.then(request);
+  };
+
+  // 拖拽排序：先在本地调整，再让服务端按来源与 ID 把这首歌移到第 to 首。
+  // 失败时提示，并在已排队的排序请求之后重新取服务端的列表（马上取的话，后面那些请求生效后界面又会对不上）。
+  // 听歌模式下不动：此时面板若显示个人列表（重新加入仍在听歌模式的房间），退出时会恢复进房前的快照，与打乱相同
+  const movePlaylistItem = async (from: number, to: number) => {
+    const track = playerStateRef.current.playlist[from];
+    if (!track || from === to || isInRoomMode()) return;
+
+    setPlayerState(prev => {
+      const index = prev.playlist.findIndex(item => sameStream(item, track));
+      if (index === -1) return prev;
+      const playlist = [...prev.playlist];
+      playlist.splice(index, 1);
+      playlist.splice(Math.min(to, playlist.length), 0, track);
+      return { ...prev, playlist: playlist.map((item, position) => ({ ...item, position })) };
+    });
+
+    const stream = trackStream(track);
+    if (!currentUser || !stream) return;
+    queuePlaylistMove(async () => {
+      try {
+        const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}&position=${to}`, {
+          method: 'PUT',
+          headers: {
+            ...(authToken && { 'Authorization': `Bearer ${authToken}` })
+          }
+        });
+        if (response.status === 401) {
+          authInterceptor.triggerUnauthorized();
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(`HTTP error ${response.status}`);
+        }
+      } catch (error) {
+        console.error('调整播放列表顺序失败:', error);
+        addToast({ message: '调整播放列表顺序失败', type: 'error', duration: 3000 });
+        queuePlaylistMove(async () => { await fetchPlaylist(); });
+      }
+    });
   };
 
   // ==================== 房间听歌模式 ====================
@@ -1031,7 +1013,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         shufflePlaylist: handleShuffleNext,
         fetchPlaylist,
         addAllTracksToPlaylist,
-        updatePlaylist,
+        movePlaylistItem,
         audioRef,
         isLoadingPlaylist,
         showPlaylist,

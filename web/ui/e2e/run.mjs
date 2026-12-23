@@ -16,6 +16,8 @@
 //   听歌模式切歌按切歌者的进度与播放状态加载，加载期间房主改变播放状态以最新的为准，退出听歌模式后不出声（批次 44）
 // - 播放列表与 Bot 页按来源与 ID 判断同一首歌，加入与移除都经过服务端（批次 45）
 // - 打乱播放列表后按服务端打乱后的顺序播放下一首；听歌模式下取回的个人播放列表只写进进房前的快照（批次 46）
+// - 房间歌单以服务端发来的完整歌单为准，删歌带 songId；旧版后端的增量消息让前端重新取歌单（批次 48）
+// - 拖拽排序经过服务端，请求依次发出；下一首按来源与 ID 找当前歌；听歌模式下只有房主在歌结束时切歌（批次 49）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -59,11 +61,13 @@ const LOCAL_SHORT = { id: '1', title: 'room-local', artist: 'e2e', source: 'loca
 const LOCAL_LONG = { id: '3', title: 'personal-long', artist: 'e2e', source: 'local' };
 
 // 以 tracks 为个人播放列表（顺序播放）打开曲库页，展开播放列表并点第一首；记录派发的 player-song-change
-async function openPlaylistAndClickFirst(chrome, app, tracks) {
+// responses：替身接口，默认没有（播放列表接口被拦下，播放器沿用 localStorage 里的列表）
+async function openPlaylistAndClickFirst(chrome, app, tracks, { responses = [] } = {}) {
   const playlist = tracks.map((track, position) => ({ ...track, position }));
   const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
   const page = await chrome.newPage({
     blockedUrls,
+    responses,
     initScript: `window.__songChanges = []; window.addEventListener('player-song-change', (e) => window.__songChanges.push(e.detail.songId));`
       + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
   });
@@ -75,10 +79,24 @@ async function openPlaylistAndClickFirst(chrome, app, tracks) {
   return page;
 }
 
-async function openPlayingLocalTrack(chrome, app, tracks) {
-  const page = await openPlaylistAndClickFirst(chrome, app, tracks);
+async function openPlayingLocalTrack(chrome, app, tracks, options) {
+  const page = await openPlaylistAndClickFirst(chrome, app, tracks, options);
   await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${tracks[0].title}'`, '开始播放第一首');
   return page;
+}
+
+// 在播放列表面板里把第 from 首拖到第 to 首。每个事件之间让出一帧：与真实拖动一样，
+// React 先提交 dragstart 记下的被拖动项，drop 才读得到它
+function dragPlaylistRow(page, from, to) {
+  return page.evaluate(`(async () => {
+    const rows = [...document.querySelectorAll('[data-playlist-item]')];
+    const dataTransfer = new DataTransfer();
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    for (const [row, type] of [[rows[${from}], 'dragstart'], [rows[${to}], 'dragover'], [rows[${to}], 'drop'], [rows[${from}], 'dragend']]) {
+      row.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+      await nextFrame();
+    }
+  })()`);
 }
 
 // 模拟 RoomContext 派发的房间状态（RoomPlaylistUpdate）
@@ -349,6 +367,29 @@ const tests = [
       assert(JSON.stringify(changes) === '["2"]', `应只派发一次切歌事件（songId 2），实际：${JSON.stringify(changes)}`);
       const heads = backendLog.slice(since).filter((r) => r.method === 'HEAD' && r.path === '/streams/netease/2/playlist.m3u8');
       assert(heads.length === 1, `下一首只应发起一次播放（HEAD 一次），实际 ${heads.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间模式：有切歌权限的成员的歌结束后不自己切歌，等房主的切歌消息',
+    async run({ chrome, app }) {
+      // 个人列表里本地歌 1 后面还有一首：按个人列表的规则会去"切下一首"，而听歌模式下切的是房间的歌
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_SHORT, LOCAL_LONG]);
+      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: false, isListenMode: true, canControl: true });
+      await page.waitFor(`!document.querySelector('button[aria-label="下一首"]').disabled`, '有切歌权限的成员在听歌模式下可以切歌');
+      // 面板里仍是个人列表（重新加入仍在听歌模式的房间时就是这样）：拖不动，退出时恢复的是进房前的快照
+      await dragPlaylistRow(page, 1, 0);
+      // 本地歌 1 只有 3 秒；房主那边同时放完，会由房主切歌
+      await sleep(5000);
+      const puts = page.requests.filter((r) => r.method === 'PUT');
+      assert(puts.length === 0, `听歌模式下拖动不应发出排序请求，实际：${puts.map((r) => r.url).join(', ')}`);
+      const order = await page.evaluate(`[...document.querySelectorAll('[data-playlist-item]')].map((row) => row.innerText.includes('room-local') ? 'room-local' : 'personal-long').join(',')`);
+      assert(order === 'room-local,personal-long', `听歌模式下拖动不应改变个人列表，实际：${order}`);
+      const changes = await page.evaluate('window.__songChanges');
+      assert(JSON.stringify(changes) === '[]', `成员不应自己切歌（房主与他各切一次，房间跳过一首），实际派发：${JSON.stringify(changes)}`);
+      const title = await page.evaluate(`${storedPlayer}.currentTrack?.title`);
+      assert(title === 'room-local', `当前歌应仍是本地歌 1，实际：${title}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -949,6 +990,129 @@ const tests = [
       const deletes = page.requests.filter((r) => r.method === 'DELETE').map((r) => r.url);
       assert(deletes.length === 1 && deletes[0].endsWith('/api/playlist?neteaseId=2'), `应只删除网易云歌曲 2，实际请求：${deletes.join(', ')}`);
       await page.waitFor(`${storedPlayer}.currentTrack?.title === 'local-2'`, '删的是当前歌，切到下一首');
+      await page.close();
+    },
+  },
+  {
+    name: '播放列表：拖动排序后让服务端按来源与 ID 移这首歌；服务端失败时提示，并恢复成服务端的顺序',
+    async run({ chrome, app }) {
+      const long = { trackId: 3, title: 'personal-long', artist: 'e2e' };
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e' };
+      const numbered = (tracks) => tracks.map((track, position) => ({ ...track, position }));
+      const openPanel = async (moveStatus) => {
+        const moves = [];
+        const calls = []; // 播放列表接口依次收到的请求方法（不含预检）
+        const playlistStub = {
+          urlPattern: '*/api/playlist*',
+          status: (url, method) => (method === 'PUT' ? moveStatus : 200),
+          body: (url, method) => {
+            if (method !== 'OPTIONS') calls.push(method);
+            if (method === 'PUT') moves.push(url.search);
+            return method === 'GET' ? { playlist: numbered([long, netease2, netease4]) } : {};
+          },
+        };
+        const saved = { currentTrack: long, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: numbered([long, netease2, netease4]) };
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [playlistStub],
+          initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+        });
+        await page.goto(`${app}${BASE}/music-library`);
+        await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+        await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+        await page.waitFor(`document.querySelectorAll('[data-playlist-item]').length === 3`, '播放列表展开');
+        await until(() => calls.includes('GET'), '登录后取回播放列表');
+        await sleep(300);
+        // 把第 3 首（网易云歌曲 4）拖到第 1 首的位置
+        await dragPlaylistRow(page, 2, 0);
+        return { page, moves, calls };
+      };
+      // 读面板里的顺序：localStorage 里的播放器状态每秒才保存一次，会落后于界面
+      const titles = ['personal-long', 'room-netease', 'short-netease'];
+      const order = `[...document.querySelectorAll('[data-playlist-item]')].map((row) => ${JSON.stringify(titles)}.find((t) => row.innerText.includes(t))).join(',')`;
+
+      const ok = await openPanel(200);
+      await until(() => ok.moves.length > 0, '发出排序请求');
+      assert(JSON.stringify(ok.moves) === JSON.stringify(['?neteaseId=4&position=0']), `应请求把网易云歌曲 4 移到位置 0，实际：${JSON.stringify(ok.moves)}`);
+      await ok.page.waitFor(`${order} === 'short-netease,personal-long,room-netease'`, '面板里的列表按拖动后的顺序');
+      await sleep(500);
+      assert(await ok.page.evaluate(order) === 'short-netease,personal-long,room-netease', '成功后不应改回原来的顺序');
+      assert(ok.page.exceptions.length === 0, `页面异常：${ok.page.exceptions.join('\n')}`);
+      await ok.page.close();
+
+      const failed = await openPanel(500);
+      await failed.page.waitFor(`document.body.innerText.includes('调整播放列表顺序失败')`, '提示排序失败');
+      await failed.page.waitFor(`${order} === 'personal-long,room-netease,short-netease'`, '恢复成服务端的顺序');
+      const afterMove = failed.calls.slice(failed.calls.indexOf('PUT') + 1);
+      assert(afterMove.includes('GET'), `排序失败后应重新取一次播放列表，实际请求：${failed.calls.join(', ')}`);
+      assert(failed.page.exceptions.length === 0, `页面异常：${failed.page.exceptions.join('\n')}`);
+      await failed.page.close();
+    },
+  },
+  {
+    name: '播放列表：连续拖动两次，第二次的请求等第一次应答后才发出',
+    async run({ chrome, app }) {
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e', source: 'netease' };
+      const tracks = [LOCAL_LONG, netease2, netease4];
+      const arrivals = []; // 排序请求到达替身的时刻
+      const playlistStub = {
+        urlPattern: '*/api/playlist*',
+        // 第一次排序请求晚 1.5 秒应答
+        delay: (url, method) => {
+          if (method !== 'PUT') return 0;
+          arrivals.push({ search: url.search, at: Date.now() });
+          return arrivals.length === 1 ? 1500 : 0;
+        },
+        body: (url, method) => (method === 'GET' ? { playlist: tracks.map((track, position) => ({ ...track, position })) } : {}),
+      };
+      const page = await openPlaylistAndClickFirst(chrome, app, tracks, { responses: [playlistStub] });
+      // 两次移动交换先后结果不同：[网易云 4, 本地 3, 网易云 2] 再把网易云 2 移到最前，得到 [网易云 2, 网易云 4, 本地 3]
+      await dragPlaylistRow(page, 2, 0);
+      await dragPlaylistRow(page, 2, 0);
+      await until(() => arrivals.length === 2, '两次排序请求都已到达', 5000);
+      assert(
+        JSON.stringify(arrivals.map((a) => a.search)) === JSON.stringify(['?neteaseId=4&position=0', '?neteaseId=2&position=0']),
+        `应依次请求移动网易云 4、网易云 2，实际：${JSON.stringify(arrivals.map((a) => a.search))}`,
+      );
+      const gap = arrivals[1].at - arrivals[0].at;
+      assert(gap >= 1400, `第二次排序请求应等第一次应答后再发（间隔至少 1.5 秒），实际间隔 ${gap}ms`);
+      const titles = ['personal-long', 'room-netease', 'short-netease'];
+      const order = await page.evaluate(`[...document.querySelectorAll('[data-playlist-item]')].map((row) => ${JSON.stringify(titles)}.find((t) => row.innerText.includes(t))).join(',')`);
+      assert(order === 'room-netease,short-netease,personal-long', `面板里的顺序：${order}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '播放列表：拖动后当前歌放完，按拖动后的顺序接下一首，不重放当前歌',
+    async run({ chrome, app, backendLog }) {
+      const since = backendLog.length;
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e', source: 'netease' };
+      const tracks = [LOCAL_SHORT, LOCAL_LONG, netease4];
+      let fetched = false;
+      const playlistStub = {
+        urlPattern: '*/api/playlist*',
+        body: (url, method) => {
+          if (method !== 'GET') return {};
+          fetched = true;
+          return { playlist: tracks.map((track, position) => ({ ...track, position })) };
+        },
+      };
+      const page = await openPlayingLocalTrack(chrome, app, tracks, { responses: [playlistStub] });
+      await until(() => fetched, '登录后取回播放列表');
+      // 正在放第 1 首（本地歌 1，3 秒）；把第 3 首拖到最前：[short-netease, room-local, personal-long]
+      await dragPlaylistRow(page, 2, 0);
+      // 当前歌开始播放时记下的位置是 0；按它找下一首会找到重新编号后位置 1 的自己，重放一遍
+      await page.waitFor(`${storedPlayer}.currentTrack?.title === 'personal-long'`, '本地歌 1 放完后接拖动后排在它后面的本地歌 3', 10000)
+        .catch(async (error) => {
+          const s = await page.evaluate(storedPlayer);
+          throw new Error(`${error.message}\n实际：${JSON.stringify({ title: s.currentTrack?.title, isPlaying: s.isPlaying, order: s.playlist.map((t) => t.title) })}`);
+        });
+      const loads = backendLog.slice(since).filter((r) => r.method === 'HEAD' && r.path === '/streams/1/playlist.m3u8');
+      assert(loads.length === 1, `本地歌 1 只应加载一次（放完后不重放），实际 ${loads.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
   },

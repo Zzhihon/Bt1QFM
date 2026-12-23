@@ -49,12 +49,15 @@ func (h *APIHandler) PlaylistHandler(w http.ResponseWriter, r *http.Request) {
 			h.RemoveFromPlaylistHandler(ctx, userID, w, r)
 		}
 	case http.MethodPut:
-		// 目前只支持打乱
-		if r.URL.Query().Get("shuffle") != "true" {
-			http.Error(w, "Only PUT ?shuffle=true is supported", http.StatusBadRequest)
-			return
+		// ?shuffle=true 打乱；?trackId= 或 ?neteaseId= 加 &position= 把这首歌移到该位置（拖拽排序）
+		switch {
+		case r.URL.Query().Get("shuffle") == "true":
+			h.ShufflePlaylistHandler(ctx, userID, w, r)
+		case r.URL.Query().Has("position"):
+			h.MovePlaylistItemHandler(ctx, userID, w, r)
+		default:
+			http.Error(w, "PUT supports ?shuffle=true or ?trackId=|neteaseId= with &position=", http.StatusBadRequest)
 		}
-		h.ShufflePlaylistHandler(ctx, userID, w, r)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -228,30 +231,59 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 	})
 }
 
-// RemoveFromPlaylistHandler 从播放列表中删除歌曲
-func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
-	// trackId 指本地曲目，neteaseId 指网易云歌曲
-	trackIDStr := r.URL.Query().Get("trackId")
-	neteaseIDStr := r.URL.Query().Get("neteaseId")
-
-	var stream model.StreamKey
+// streamFromQuery 读出请求指定的歌：?trackId= 是本地曲目，?neteaseId= 是网易云歌曲。
+// 失败时已应答 400，返回 false
+func streamFromQuery(w http.ResponseWriter, r *http.Request) (model.StreamKey, bool) {
+	query := r.URL.Query()
 	switch {
-	case trackIDStr != "":
-		trackID, err := strconv.ParseInt(trackIDStr, 10, 64)
+	case query.Get("trackId") != "":
+		trackID, err := strconv.ParseInt(query.Get("trackId"), 10, 64)
 		if err != nil {
 			http.Error(w, "Invalid track ID format", http.StatusBadRequest)
-			return
+			return model.StreamKey{}, false
 		}
-		stream = model.LocalStream(trackID)
-	case neteaseIDStr != "":
-		neteaseID, err := strconv.ParseInt(neteaseIDStr, 10, 64)
+		return model.LocalStream(trackID), true
+	case query.Get("neteaseId") != "":
+		neteaseID, err := strconv.ParseInt(query.Get("neteaseId"), 10, 64)
 		if err != nil {
 			http.Error(w, "Invalid netease ID format", http.StatusBadRequest)
-			return
+			return model.StreamKey{}, false
 		}
-		stream = model.NeteaseStream(neteaseID)
+		return model.NeteaseStream(neteaseID), true
 	default:
 		http.Error(w, "Either trackId or neteaseId is required", http.StatusBadRequest)
+		return model.StreamKey{}, false
+	}
+}
+
+// MovePlaylistItemHandler 把一首歌移到 ?position= 指定的位置（从 0 起），见 cache.MovePlaylistItem
+func (h *APIHandler) MovePlaylistItemHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
+	stream, ok := streamFromQuery(w, r)
+	if !ok {
+		return
+	}
+	position, err := strconv.Atoi(r.URL.Query().Get("position"))
+	if err != nil || position < 0 {
+		http.Error(w, "Invalid position", http.StatusBadRequest)
+		return
+	}
+
+	if err := cache.MovePlaylistItem(ctx, userID, stream, position); err != nil {
+		logger.Error("调整播放列表顺序失败", logger.Int64("userId", userID), logger.ErrorField(err))
+		http.Error(w, fmt.Sprintf("Failed to move track in playlist: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"message": "Track moved successfully",
+	})
+}
+
+// RemoveFromPlaylistHandler 从播放列表中删除歌曲
+func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
+	stream, ok := streamFromQuery(w, r)
+	if !ok {
 		return
 	}
 

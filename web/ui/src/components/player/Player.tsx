@@ -28,7 +28,7 @@ const Player: React.FC = () => {
     isLoadingPlaylist,
     showPlaylist,
     setShowPlaylist,
-    updatePlaylist
+    movePlaylistItem
   } = usePlayer();
   
   // 拖拽排序相关状态
@@ -79,16 +79,11 @@ const Player: React.FC = () => {
       return;
     }
 
-    const newPlaylist = [...playerState.playlist];
-    const [draggedItem] = newPlaylist.splice(draggedIndex, 1);
-    newPlaylist.splice(dropIndex, 0, draggedItem);
-
-    // 更新播放列表
-    updatePlaylist(newPlaylist);
+    movePlaylistItem(draggedIndex, dropIndex);
 
     setDraggedIndex(null);
     setDragOverIndex(null);
-  }, [draggedIndex, playerState.playlist, updatePlaylist]);
+  }, [draggedIndex, movePlaylistItem]);
 
   // 移动端触摸开始
   const handleTouchDragStart = useCallback((e: React.TouchEvent<HTMLDivElement>, index: number) => {
@@ -130,16 +125,11 @@ const Player: React.FC = () => {
       return;
     }
 
-    const newPlaylist = [...playerState.playlist];
-    const [draggedItem] = newPlaylist.splice(touchDragIndex, 1);
-    newPlaylist.splice(dragOverIndex, 0, draggedItem);
-
-    // 更新播放列表
-    updatePlaylist(newPlaylist);
+    movePlaylistItem(touchDragIndex, dragOverIndex);
 
     setTouchDragIndex(null);
     setDragOverIndex(null);
-  }, [touchDragIndex, dragOverIndex, playerState.playlist, updatePlaylist]);
+  }, [touchDragIndex, dragOverIndex, movePlaylistItem]);
 
   // ============ 拖拽排序处理函数结束 ============
 

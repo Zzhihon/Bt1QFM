@@ -194,3 +194,47 @@ func TestUpdatePlaylistGivesUpWhenPlaylistKeepsChanging(t *testing.T) {
 		t.Fatalf("清空列表的重写都不应提交，应剩 %d 首加进来的歌，实际 %v", playlistUpdateAttempts, got)
 	}
 }
+
+// 拖拽排序：按来源与 ID 找到要移的歌（ID 相同的本地曲目与网易云歌曲不会认错），其余歌先后不变；位置超出列表时移到最后
+func TestMovePlaylistItemMatchesSourceAndID(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	userID := time.Now().UnixNano()
+	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
+
+	for _, item := range []PlaylistItem{
+		{TrackID: 5, Title: "local-5"},
+		{NeteaseID: 5, Title: "netease-5"},
+		{TrackID: 7, Title: "local-7"},
+	} {
+		if err := AddTrackToPlaylist(ctx, userID, item); err != nil {
+			t.Fatalf("AddTrackToPlaylist(%s): %v", item.Title, err)
+		}
+	}
+
+	if err := MovePlaylistItem(ctx, userID, model.NeteaseStream(5), 0); err != nil {
+		t.Fatalf("把网易云歌曲 5 移到最前: %v", err)
+	}
+	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); got != "[netease-5 local-5 local-7]" {
+		t.Fatalf("把网易云歌曲 5 移到最前后应为 [netease-5 local-5 local-7]，实际 %s", got)
+	}
+
+	if err := MovePlaylistItem(ctx, userID, model.LocalStream(5), 99); err != nil {
+		t.Fatalf("把本地曲目 5 移到位置 99: %v", err)
+	}
+	items, err := GetPlaylist(ctx, userID)
+	if err != nil {
+		t.Fatalf("GetPlaylist: %v", err)
+	}
+	got := make([]string, 0, len(items))
+	for _, item := range items {
+		got = append(got, fmt.Sprintf("%s@%d", item.Title, item.Position))
+	}
+	if fmt.Sprint(got) != "[netease-5@0 local-7@1 local-5@2]" {
+		t.Fatalf("位置超出列表时应移到最后并重新编号 [netease-5@0 local-7@1 local-5@2]，实际 %v", got)
+	}
+
+	if err := MovePlaylistItem(ctx, userID, model.NeteaseStream(7), 0); err == nil {
+		t.Fatal("网易云歌曲 7 不在列表里，应报错，而不是移动本地曲目 7")
+	}
+}
