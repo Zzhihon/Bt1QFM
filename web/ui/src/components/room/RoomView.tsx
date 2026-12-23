@@ -309,19 +309,6 @@ const RoomView: React.FC = () => {
     };
   }, [myMember?.mode, isOwner, changeMode, addToast]);
 
-  // 监听房间解散事件
-  useEffect(() => {
-    const handleRoomDisbanded = () => {
-      console.log('[房间] 房间被解散');
-      exitRoomMode();
-      addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
-    };
-
-    window.addEventListener('room-disbanded', handleRoomDisbanded);
-    return () => {
-      window.removeEventListener('room-disbanded', handleRoomDisbanded);
-    };
-  }, [exitRoomMode, addToast]);
 
   // 监听房主请求事件（房主收到后立即上报）
   useEffect(() => {

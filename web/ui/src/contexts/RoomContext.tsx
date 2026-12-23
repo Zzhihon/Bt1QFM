@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
+import { useToast } from './ToastContext';
 import {
   Room,
   RoomMember,
@@ -81,6 +82,7 @@ const RoomContext = createContext<RoomContextType | undefined>(undefined);
 
 export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();
+  const { addToast } = useToast();
 
   // 状态
   const [currentRoom, setCurrentRoom] = useState<RoomInfo | null>(null);
@@ -141,6 +143,22 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     currentRoomIdRef.current = null;
     isManualDisconnectRef.current = false;
   }, []);
+
+  // 不在房间了（自己离开或解散、房间被房主解散、登出）：断开连接、清空房间状态。
+  // PlayerContext 随后收到"不在房间"的 room-playlist-update，退出听歌模式（不论当前在哪个页面）
+  const resetRoom = useCallback(() => {
+    cleanup();
+    setCurrentRoom(null);
+    setMembers([]);
+    setPlaylist([]);
+    setMyMember(null);
+  }, [cleanup]);
+
+  // 登出（含 401 被动登出）时离开房间：令牌已清除，不再通知服务端，只断开连接（服务端随连接断开把我标为离线）。
+  // 否则连接仍以上一个账号的身份留在房间里，播放器也停在听歌模式、拿着上一个账号的个人播放快照
+  useEffect(() => {
+    if (!currentUser && currentRoom) resetRoom();
+  }, [currentUser, currentRoom, resetRoom]);
 
   // 发送 WebSocket 消息
   const sendWSMessage = useCallback((type: RoomWSMessageType, data?: unknown) => {
@@ -383,15 +401,18 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
           break;
 
-        case 'room_disband':
-          // 房间被解散 - 通知所有用户
-          window.dispatchEvent(new CustomEvent('room-disbanded'));
+        case 'room_disband': {
+          // 房间被解散：自己解散时 disbandRoom 已标记手动断开，不再提示
+          const disbandedByMe = isManualDisconnectRef.current;
+          resetRoom();
+          if (!disbandedByMe) addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
           break;
+        }
       }
     } catch (err) {
       console.error('解析 WebSocket 消息失败:', err);
     }
-  }, []);
+  }, [resetRoom, addToast]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {
@@ -703,13 +724,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err) {
       console.error('离开房间失败:', err);
     } finally {
-      cleanup();
-      setCurrentRoom(null);
-      setMembers([]);
-      setPlaylist([]);
-      setMyMember(null);
+      resetRoom();
     }
-  }, [authToken, currentRoom, cleanup]);
+  }, [authToken, currentRoom, resetRoom]);
 
   // 解散房间（仅房主可操作，房间将被关闭）
   const disbandRoom = useCallback(async (): Promise<void> => {
@@ -738,13 +755,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       console.error('解散房间失败:', err);
       throw err;
     } finally {
-      cleanup();
-      setCurrentRoom(null);
-      setMembers([]);
-      setPlaylist([]);
-      setMyMember(null);
+      resetRoom();
     }
-  }, [authToken, currentRoom, cleanup]);
+  }, [authToken, currentRoom, resetRoom]);
 
   // 切换模式
   const switchMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {

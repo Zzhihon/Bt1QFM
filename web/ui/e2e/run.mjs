@@ -11,6 +11,7 @@
 // - 播放时只有进度条随进度渲染，进度至多每秒保存一次，移动端进度条与键盘能跳转（批次 37）
 // - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）；手动滚动后暂停自动滚动（批次 40）
 // - 播放地址只由歌曲的来源与 ID 派生：专辑页不用后端存的路径，房间切歌消息按 hlsUrl 区分本地歌（批次 41）
+// - 房间被解散或登出时，不论在哪个页面都断开房间连接并退出听歌模式（批次 43）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -137,9 +138,11 @@ const sentOfType = (messages, type) => messages.filter((m) => m.type === type).m
 
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
 // 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
-async function openListeningRoom(chrome, app, wsMessages, { asOwner = true } = {}) {
+// saved：进房前的个人播放状态（localStorage 里的 playerState）
+async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved } = {}) {
   const since = wsMessages.length;
-  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner }), initScript: loggedIn() });
+  const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
+  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner }), initScript: loggedIn(seed) });
   await page.goto(`${app}${BASE}/room`);
   const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
   await page.waitFor(`!!${input}`, '加入房间表单渲染');
@@ -671,6 +674,54 @@ const tests = [
     },
   },
   {
+    name: '房间被房主解散：不在房间页时也退出听歌模式、断开房间连接并提示',
+    async run({ chrome, app, wsMessages, wsSend, openSockets }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false, saved });
+      const inRoom = () => openSockets().some((path) => path.startsWith(`/ws/room/${ROOM_ID}`));
+      assert(inRoom(), '进房后应连着房间的 WebSocket');
+      // 离开房间页（单页内跳转，房间状态仍在）
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Library').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/music-library'`, '跳到曲库页');
+
+      wsSend({ type: 'room_disband', data: { roomId: ROOM_ID } });
+      await page.waitFor(`document.body.innerText.includes('房间已被房主解散')`, '提示房间已解散');
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s.currentTrack?.title === 'personal-long' && s.playlist.length === 1; })()`,
+        '退出听歌模式，恢复个人播放列表',
+      );
+      await until(() => !inRoom(), '断开房间的 WebSocket', 5000);
+      await sleep(3000); // 断线重连的首次延迟内不应重新连上
+      assert(!inRoom(), `解散后又连回了房间：${openSockets().join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '在房间里登出：断开房间连接，播放器恢复个人播放列表',
+    async run({ chrome, app, wsMessages, openSockets }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved });
+      const inRoom = () => openSockets().some((path) => path.startsWith(`/ws/room/${ROOM_ID}`));
+      assert(inRoom(), '进房后应连着房间的 WebSocket');
+
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Logout').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/login'`, '登出并跳到登录页');
+      await until(() => !inRoom(), '断开房间的 WebSocket', 5000);
+      // 下一个在这个标签页登录的账号拿到的是本账号进房前的个人状态，而不是房间的歌单或残留的听歌模式
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return !s.isPlaying && s.currentTrack?.title === 'personal-long' && s.playlist.length === 1; })()`,
+        '恢复进房前的个人播放状态',
+      );
+      await sleep(3000);
+      assert(!inRoom(), `登出后又连回了房间：${openSockets().join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '流不存在的歌：提示无法播放，不留下未处理的异常',
     async run({ chrome, app, backendLog }) {
       const since = backendLog.length;
@@ -823,7 +874,7 @@ async function main() {
     const ctx = {
       chrome, app, harness,
       fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays,
-      wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send,
+      wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send, openSockets: fixtureServer.openSockets,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of selected) {

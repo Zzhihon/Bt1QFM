@@ -31,7 +31,7 @@ export function makeHlsFixtures(root, tracks) {
 // 应用按歌曲 ID 拼流地址、不带查询参数，要延迟它的请求就在 delays 里按路径登记毫秒数（用完删除）。
 // requests 记录每个请求（含请求头），供测试断言。
 // 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages；
-// send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）。
+// send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）；openSockets() 列出仍连着的 WebSocket 的请求路径。
 export function serveStatic(root) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t' };
   const requests = [];
@@ -65,13 +65,17 @@ export function serveStatic(root) {
   });
   const wsMessages = [];
   const sockets = new Set();
-  server.on('upgrade', (req, socket) => acceptWebSocket(req, socket, sockets, (message) => wsMessages.push({ path: req.url, ...message })));
+  server.on('upgrade', (req, socket) => {
+    socket.wsPath = req.url;
+    acceptWebSocket(req, socket, sockets, (message) => wsMessages.push({ path: req.url, ...message }));
+  });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     origin: `http://127.0.0.1:${server.address().port}`,
     requests,
     delays,
     wsMessages,
     send: (message) => sockets.forEach((socket) => socket.write(textFrame(JSON.stringify(message)))),
+    openSockets: () => [...sockets].map((socket) => socket.wsPath),
     close: () => {
       sockets.forEach((s) => s.destroy());
       return new Promise((r) => server.close(r));
