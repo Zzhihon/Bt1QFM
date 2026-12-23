@@ -228,3 +228,23 @@
 **验证**：`go build ./...`、`go vet ./...`、`go test -race -count=1 ./...` 退出码 0；音频集成测试改为直接把配置传给 `InitMinio`。
 
 **行为变化**：进程启动后、第一次取播放地址之前的网易云请求超时从 10 s 变为 30 s；歌单接口获得 30 s 超时（原先无超时）。
+
+## 批次 6：`MP3Processor` 收敛为 `ProcessingLocks`；分层豁免清零（2026-12-23）
+
+**问题**：`MP3Processor` 名不副实——它不处理 MP3。真实职责只有"哪些歌正在下载转码"的锁表，外加一个 ffmpeg 路径；
+其余（2 个常驻 worker 协程、`PreprocessSong`、`ProcessToHLS`、`OptimizeMP3`、`GetAudioDuration`、5 个状态方法）没有调用方。
+`NeteaseHandler` 还自建了一个实例，只为传给 `SearchSongs` 里一段整块注释掉的预处理代码——这也是 `core/netease -> core/audio`
+分层违规的唯一来源。
+
+**改动**
+
+- 新增 `core/audio/processing_locks.go`（约 90 行）：`TryLock`/`Release`/`IsProcessing`/`CleanupExpired`；删除 `mp3_processor.go`（592 行）。
+  进程内唯一实例由 `server` 创建，注入 `StreamHandler` 与 `PreheatService`；`StreamProcessor` 直接从配置取 ffmpeg 路径。
+- `SearchSongs` 删除两个无用参数与 115 行注释代码；删除 `NeteaseHandler.checkAndUpdateHLS`、`netease.downloadFile`，
+  以及随之失去调用方的 `core/utils` 整个包（唯一函数 `DownloadFile`）。deadcode 28 → 26。
+- `core/netease -> core/audio` 违规消失，`knownViolations` 清空；豁免机制随之删除，分层规则零容忍（ADR 0002 已更新）。
+- archtest 新增检查：`layers` 里登记的包必须真实存在，防止分层表与代码漂移（已做变异验证）。
+
+**验证**：`go build ./...`、`go vet ./...`、`go test -race -count=1 ./...` 退出码 0。
+
+**遗留**：T-REL-07——"正在处理"仍有 `ProcessingLocks` 与 `StreamProcessor.processing` 两张表，网易云"下载 + 转码"编排有两份。

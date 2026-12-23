@@ -1,8 +1,7 @@
 // Package archtest 把架构约束写成可执行的测试。
 //
 // 规则来源：docs/adr/0002-package-layering.md。
-// 修改规则前先更新 ADR；新增违规不允许"顺手加进 knownViolations"，
-// knownViolations 只能缩小（棘轮）。
+// 修改规则前先更新 ADR。治理开始时的分层违规已全部消除，现在零容忍：不设豁免名单。
 package archtest
 
 import (
@@ -26,10 +25,9 @@ var layers = map[string]int{
 	"logger": 0,
 	"model":  0,
 
-	"db":         1,
-	"cache":      1,
-	"storage":    1,
-	"core/utils": 1,
+	"db":      1,
+	"cache":   1,
+	"storage": 1,
 
 	"repository": 2,
 
@@ -53,16 +51,10 @@ var sameLayerAllowed = map[string]bool{
 	"core/room->core/netease":   true, // 房间内 /netease 命令搜索
 }
 
-// knownViolations 是治理开始时就存在、尚未消除的违规。只能删除，不能新增。
-var knownViolations = map[string]bool{
-	"core/netease->core/audio": true, // NeteaseHandler 持有 MP3Processor，T-AUD-02
-}
-
 func TestPackageLayering(t *testing.T) {
 	root := moduleRoot(t)
 	imports := collectImports(t, root)
 
-	seen := map[string]bool{}
 	var problems []string
 
 	for pkg, deps := range imports {
@@ -82,17 +74,13 @@ func TestPackageLayering(t *testing.T) {
 			if !violation {
 				continue
 			}
-			if knownViolations[edge] {
-				seen[edge] = true
-				continue
-			}
 			problems = append(problems, "forbidden import "+edge+" (layer "+strconv.Itoa(fromLayer)+" -> "+strconv.Itoa(toLayer)+")")
 		}
 	}
 
-	for edge, active := range knownViolations {
-		if active && !seen[edge] {
-			problems = append(problems, "known violation "+edge+" no longer exists: delete it from knownViolations (ratchet)")
+	for pkg := range layers {
+		if _, exists := imports[pkg]; !exists {
+			problems = append(problems, "layers lists "+display(pkg)+" but no such package exists; remove it from layers and ADR 0002")
 		}
 	}
 

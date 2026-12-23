@@ -10,19 +10,16 @@ import (
 	"strconv"
 
 	"Bt1QFM/config"
-	"Bt1QFM/core/audio"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
-	"Bt1QFM/repository"
 	// "Bt1QFM/storage"
 	// "github.com/minio/minio-go/v7"
 )
 
 // NeteaseHandler 处理网易云音乐相关的请求
 type NeteaseHandler struct {
-	client       *Client
-	mp3Processor *audio.MP3Processor
-	config       *config.Config
+	client *Client
+	config *config.Config
 }
 
 // NewNeteaseHandler 创建新的网易云音乐处理器
@@ -30,9 +27,8 @@ func NewNeteaseHandler(baseURL string, cfg *config.Config) *NeteaseHandler {
 	client := NewClient()
 	client.SetBaseURL(baseURL)
 	return &NeteaseHandler{
-		client:       client,
-		mp3Processor: audio.NewMP3Processor(cfg.FFmpegPath),
-		config:       cfg,
+		client: client,
+		config: cfg,
 	}
 }
 
@@ -85,7 +81,7 @@ func (h *NeteaseHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	logger.Info("[HandleSearch] 开始搜索歌曲", logger.String("query", query), logger.Int("limit", limit))
 
 	// 使用已实现的SearchSongs函数
-	result, err := h.client.SearchSongs(query, limit, 0, h.mp3Processor, h.config.StaticDir)
+	result, err := h.client.SearchSongs(query, limit, 0)
 	if err != nil {
 		logger.Error("[HandleSearch] 搜索失败", logger.ErrorField(err))
 		json.NewEncoder(w).Encode(SearchResponse{
@@ -135,78 +131,6 @@ func (h *NeteaseHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(response)
 	logger.Info("[HandleSearch] 搜索请求处理完成")
-}
-
-// checkAndUpdateHLS 异步检查并更新HLS路径
-func (h *NeteaseHandler) checkAndUpdateHLS(songID string) {
-	logger.Info("[checkAndUpdateHLS] 开始检查歌曲HLS路径", logger.String("song_id", songID))
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Error("[checkAndUpdateHLS] 发生panic", logger.String("song_id", songID), logger.Any("panic", r))
-			}
-		}()
-
-		if songID == "" {
-			logger.Error("[checkAndUpdateHLS] 歌曲ID为空")
-			return
-		}
-
-		logger.Debug("[checkAndUpdateHLS] 创建仓库实例", logger.String("song_id", songID))
-		repo := repository.NewNeteaseSongRepository()
-		if repo == nil {
-			logger.Error("[checkAndUpdateHLS] 创建仓库失败", logger.String("song_id", songID))
-			return
-		}
-
-		// 检查数据库中是否存在该歌曲
-		logger.Debug("[checkAndUpdateHLS] 查询数据库中的歌曲信息", logger.String("song_id", songID))
-		song, err := repo.GetNeteaseSongByID(songID)
-		if err != nil {
-			logger.Error("[checkAndUpdateHLS] 获取歌曲信息失败", logger.String("song_id", songID), logger.ErrorField(err))
-			return
-		}
-
-		if song == nil {
-			logger.Info("[checkAndUpdateHLS] 数据库中不存在该歌曲，需要创建新记录", logger.String("song_id", songID))
-		} else {
-			logger.Debug("[checkAndUpdateHLS] 数据库中的歌曲信息",
-				logger.Int64("id", song.ID),
-				logger.String("title", song.Title),
-				logger.String("hls_path", song.HLSPlaylistPath))
-		}
-
-		// 如果歌曲不存在或HLS路径为空，则调用GetSongURL更新
-		if song == nil || song.HLSPlaylistPath == "" {
-			logger.Info("[checkAndUpdateHLS] 开始调用GetSongURL更新歌曲信息", logger.String("song_id", songID))
-			url, err := h.client.GetSongURL(songID)
-			if err != nil {
-				logger.Error("[checkAndUpdateHLS] 更新歌曲信息失败", logger.String("song_id", songID), logger.ErrorField(err))
-				return
-			}
-			logger.Debug("[checkAndUpdateHLS] GetSongURL返回URL", logger.String("song_id", songID), logger.String("url", url))
-
-			// 再次检查数据库更新情况
-			updatedSong, err := repo.GetNeteaseSongByID(songID)
-			if err != nil {
-				logger.Error("[checkAndUpdateHLS] 更新后查询歌曲信息失败", logger.String("song_id", songID), logger.ErrorField(err))
-				return
-			}
-			if updatedSong != nil {
-				logger.Info("[checkAndUpdateHLS] 更新后的歌曲信息",
-					logger.Int64("id", updatedSong.ID),
-					logger.String("title", updatedSong.Title),
-					logger.String("hls_path", updatedSong.HLSPlaylistPath))
-			} else {
-				logger.Warn("[checkAndUpdateHLS] 更新后未找到歌曲信息", logger.String("song_id", songID))
-			}
-		} else {
-			logger.Info("[checkAndUpdateHLS] 歌曲HLS路径已存在，无需更新",
-				logger.String("song_id", songID),
-				logger.String("hls_path", song.HLSPlaylistPath))
-		}
-	}()
 }
 
 // HandleCommand 处理命令请求

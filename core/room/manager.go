@@ -626,7 +626,7 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		logger.String("keyword", keyword))
 
 	// 搜索歌曲，限制返回 3 首
-	result, err := m.neteaseClient.SearchSongs(keyword, 3, 0, nil, "")
+	result, err := m.neteaseClient.SearchSongs(keyword, 3, 0)
 	if err != nil {
 		logger.Warn("网易云搜索失败",
 			logger.String("keyword", keyword),

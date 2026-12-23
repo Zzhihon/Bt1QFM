@@ -23,7 +23,6 @@ import (
 
 // StreamProcessor 流处理器
 type StreamProcessor struct {
-	mp3Processor      *MP3Processor
 	pipelineProcessor *PipelineProcessor
 	cfg               *config.Config
 	processingMu      sync.RWMutex
@@ -41,14 +40,12 @@ type ProcessingState struct {
 }
 
 // NewStreamProcessor 创建流处理器
-func NewStreamProcessor(mp3Processor *MP3Processor, cfg *config.Config) *StreamProcessor {
-	// 创建 FFmpeg 处理器用于流水线
-	ffmpegProc := NewFFmpegProcessor(mp3Processor.GetFFmpegPath())
+func NewStreamProcessor(cfg *config.Config) *StreamProcessor {
+	ffmpegProc := NewFFmpegProcessor(cfg.FFmpegPath)
 	// 创建流水线处理器（默认使用 CPU 核心数的 worker）
 	pipelineProc := NewPipelineProcessor(ffmpegProc, cfg, 0)
 
 	return &StreamProcessor{
-		mp3Processor:      mp3Processor,
 		pipelineProcessor: pipelineProc,
 		cfg:               cfg,
 		processing:        make(map[string]*ProcessingState),

@@ -22,7 +22,7 @@ type SongURLProvider func(songID string) (string, error)
 // 监控当前歌曲播放进度，在即将结束时预处理下一首歌曲
 type PreheatService struct {
 	streamProcessor *StreamProcessor
-	mp3Processor    *MP3Processor
+	locks           *ProcessingLocks
 	roomCache       *cache.RoomCache
 	cfg             *config.Config
 
@@ -62,14 +62,14 @@ var DefaultPreheatConfig = PreheatConfig{
 // NewPreheatService 创建预热服务
 func NewPreheatService(
 	streamProcessor *StreamProcessor,
-	mp3Processor *MP3Processor,
+	locks *ProcessingLocks,
 	roomCache *cache.RoomCache,
 	cfg *config.Config,
 	getSongURL SongURLProvider,
 ) *PreheatService {
 	return &PreheatService{
 		streamProcessor: streamProcessor,
-		mp3Processor:    mp3Processor,
+		locks:           locks,
 		roomCache:       roomCache,
 		cfg:             cfg,
 		getSongURL:      getSongURL,
@@ -259,7 +259,7 @@ func (ps *PreheatService) preheatSong(ctx context.Context, song *cache.PlaylistI
 	}
 
 	// 检查是否正在处理中
-	if ps.mp3Processor.IsProcessing(songID) {
+	if ps.locks.IsProcessing(songID) {
 		ps.clearPreheatProgress(songID)
 		return
 	}
@@ -291,14 +291,14 @@ func (ps *PreheatService) doPreheat(songID string, isNetease bool, title string)
 // preheatNeteaseSong 预热网易云歌曲
 func (ps *PreheatService) preheatNeteaseSong(ctx context.Context, songID, title string) {
 	// 尝试获取处理锁
-	_, acquired := ps.mp3Processor.TryLockProcessing(songID, true)
+	acquired := ps.locks.TryLock(songID, true)
 	if !acquired {
 		logger.Debug("预热歌曲已被其他进程处理",
 			logger.String("songId", songID))
 		return
 	}
 
-	defer ps.mp3Processor.ReleaseProcessing(songID)
+	defer ps.locks.Release(songID)
 
 	// 检查是否有 URL 获取函数
 	if ps.getSongURL == nil {
@@ -512,7 +512,7 @@ func (ps *PreheatService) preheatUserSong(ctx context.Context, song *cache.Playl
 	}
 
 	// 检查是否正在处理中
-	if ps.mp3Processor.IsProcessing(songID) {
+	if ps.locks.IsProcessing(songID) {
 		ps.clearPreheatProgress(songID)
 		return
 	}

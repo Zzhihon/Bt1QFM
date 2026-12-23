@@ -89,8 +89,8 @@ func Start() {
 	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
 	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
 
-	mp3Processor := audio.NewMP3Processor(cfg.FFmpegPath)
-	streamProcessor := audio.NewStreamProcessor(mp3Processor, cfg) // 创建单例 StreamProcessor
+	processingLocks := audio.NewProcessingLocks()
+	streamProcessor := audio.NewStreamProcessor(cfg)
 	trackRepo := repository.NewMySQLTrackRepository()
 	userRepo := repository.NewMySQLUserRepository(db.DB)
 	albumRepo := repository.NewMySQLAlbumRepository(db.DB)
@@ -146,7 +146,7 @@ func Start() {
 	getSongURLFunc := func(songID string) (string, error) {
 		return neteaseClient.GetSongURL(songID)
 	}
-	preheatService := audio.NewPreheatService(streamProcessor, mp3Processor, roomCache, cfg, getSongURLFunc)
+	preheatService := audio.NewPreheatService(streamProcessor, processingLocks, roomCache, cfg, getSongURLFunc)
 	preheatService.Start()
 	logger.Info("预热服务初始化完成")
 
@@ -230,7 +230,7 @@ func Start() {
 	RegisterRoomRoutes(router, roomHandler, requireAuth)
 
 	// 🎵 流媒体服务路由
-	streamHandler := NewStreamHandler(streamProcessor, mp3Processor, cfg)
+	streamHandler := NewStreamHandler(streamProcessor, processingLocks, cfg)
 	router.PathPrefix("/streams/").Handler(streamHandler)
 
 	// 📦 MinIO 静态文件服务路由
@@ -276,7 +276,7 @@ func Start() {
 		for {
 			select {
 			case <-ticker.C:
-				mp3Processor.CleanupExpiredProcessing(15 * time.Minute)
+				processingLocks.CleanupExpired(15 * time.Minute)
 			case <-stop:
 				return
 			}

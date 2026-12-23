@@ -18,15 +18,15 @@ import (
 // StreamHandler 处理 HLS 流媒体请求
 type StreamHandler struct {
 	streamProcessor *audio.StreamProcessor
-	mp3Processor    *audio.MP3Processor
+	locks           *audio.ProcessingLocks
 	cfg             *config.Config
 }
 
 // NewStreamHandler 创建 StreamHandler 实例
-func NewStreamHandler(streamProcessor *audio.StreamProcessor, mp3Processor *audio.MP3Processor, cfg *config.Config) *StreamHandler {
+func NewStreamHandler(streamProcessor *audio.StreamProcessor, locks *audio.ProcessingLocks, cfg *config.Config) *StreamHandler {
 	return &StreamHandler{
 		streamProcessor: streamProcessor,
-		mp3Processor:    mp3Processor,
+		locks:           locks,
 		cfg:             cfg,
 	}
 }
@@ -71,7 +71,7 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 正在处理中的歌曲
-	if h.mp3Processor.IsProcessing(req.streamID) {
+	if h.locks.IsProcessing(req.streamID) {
 		h.handleProcessingStream(w, req)
 		return
 	}
@@ -174,7 +174,7 @@ func (h *StreamHandler) handleNeteaseReprocess(w http.ResponseWriter, req *strea
 	logger.Info("网易云歌曲资源未找到，触发重新处理",
 		logger.String("streamId", req.streamID))
 
-	_, acquired := h.mp3Processor.TryLockProcessing(req.streamID, req.isNetease)
+	acquired := h.locks.TryLock(req.streamID, req.isNetease)
 	if acquired {
 		h.processWithLock(w, req)
 		return
@@ -204,7 +204,7 @@ func (h *StreamHandler) processWithLock(w http.ResponseWriter, req *streamReques
 func (h *StreamHandler) asyncReprocess(streamID string) {
 	defer func() {
 		logger.Info("释放处理锁", logger.String("streamId", streamID))
-		h.mp3Processor.ReleaseProcessing(streamID)
+		h.locks.Release(streamID)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -248,7 +248,7 @@ func (h *StreamHandler) waitAndServeProgressivePlaylist(w http.ResponseWriter, r
 		}
 
 		// 处理已完成，尝试直接获取文件
-		if !h.mp3Processor.IsProcessing(req.streamID) {
+		if !h.locks.IsProcessing(req.streamID) {
 			logger.Info("处理已完成，尝试直接获取文件",
 				logger.String("streamId", req.streamID))
 			data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
@@ -292,7 +292,7 @@ func (h *StreamHandler) waitForExternalProcessing(w http.ResponseWriter, req *st
 			return
 		}
 
-		if !h.mp3Processor.IsProcessing(req.streamID) {
+		if !h.locks.IsProcessing(req.streamID) {
 			data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
 			if err == nil {
 				h.writeStreamResponse(w, data, contentType, false)

@@ -44,7 +44,7 @@ func (p *NeteasePlugin) Search(query string, limit int) ([]PluginSong, error) {
 		logger.Int("limit", limit))
 
 	// 调用网易云客户端搜索
-	result, err := p.client.SearchSongs(query, limit, 0, nil, "")
+	result, err := p.client.SearchSongs(query, limit, 0)
 	if err != nil {
 		logger.Error("[NeteasePlugin] 搜索失败", logger.ErrorField(err))
 		return nil, fmt.Errorf("搜索失败: %w", err)

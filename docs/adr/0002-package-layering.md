@@ -19,7 +19,7 @@
 | 层 | 包 | 职责 |
 |---|---|---|
 | 0 | `config` `logger` `model` | 配置、日志、纯数据结构，不依赖任何内部包 |
-| 1 | `db` `cache` `storage` `core/utils` | 外部系统连接（MySQL / Redis / MinIO）与无状态工具 |
+| 1 | `db` `cache` `storage` | 外部系统连接（MySQL / Redis / MinIO） |
 | 2 | `repository` | 数据访问 |
 | 3 | `core/*` | 领域服务：音频、房间、网易云、Agent、认证 |
 | 4 | `server` | HTTP / WebSocket 传输层 |
@@ -32,12 +32,10 @@
 - `core/agent -> core/plugin`：Agent 通过插件接口搜索音乐。
 - `core/room -> core/netease`：房间内 `/netease` 命令搜索。
 
-## 棘轮规则
+## 棘轮规则（已完成使命）
 
-`knownViolations` 记录治理开始时已存在的违规。测试同时检查两件事：
-
-- 出现不在名单里的新违规 → 失败。
-- 名单里的违规已经消失但没删名单 → 失败（逼迫名单只缩不涨）。
+治理开始时用 `knownViolations` 记录已存在的违规（`db -> core/auth`、`core/netease -> core/audio`），
+名单只能缩小。批次 1 与批次 6 分别消除了这两条，名单清空后整个豁免机制随之删除：现在任何违规都直接失败。
 
 ## 后果
 
