@@ -124,7 +124,8 @@ const countRenders = `window.__renders = { commits: 0, components: 0 };
 // 房间 123456，当前用户默认是房主（asOwner 为 false 时是没有切歌权限的成员，房主是用户 2）；
 // 接口由替身应答，WebSocket 经 preview 代理连到夹具服务器（记录前端发出的消息，wsSend 可以向前端推送）
 const ROOM_ID = '123456';
-const roomResponses = ({ asOwner = true } = {}) => {
+// roomPlaylist：房间歌单接口的应答（默认 ROOM_PLAYLIST），可以是随请求变化的函数
+const roomResponses = ({ asOwner = true, roomPlaylist = ROOM_PLAYLIST } = {}) => {
   const role = asOwner ? 'owner' : 'member';
   const me = { userId: user.id, username: user.username, role, mode: 'chat', canControl: asOwner, joinedAt: 0 };
   const members = asOwner ? [me] : [{ userId: 2, username: 'owner', role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 }, me];
@@ -132,7 +133,7 @@ const roomResponses = ({ asOwner = true } = {}) => {
   return [
     { urlPattern: '*/api/rooms/join', body: { member: { id: 1, roomId: ROOM_ID, userId: user.id, role, mode: 'chat', canControl: asOwner, joinedAt: '' } } },
     { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId, ownerName: asOwner ? user.username : 'owner', maxMembers: 10, status: 'active', members } },
-    { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: ROOM_PLAYLIST },
+    { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: roomPlaylist },
     { urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, body: [] },
     { urlPattern: '*/api/rooms/mode', body: {} },
     { urlPattern: '*/api/rooms/my', body: [] },
@@ -143,10 +144,10 @@ const sentOfType = (messages, type) => messages.filter((m) => m.type === type).m
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
 // 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
 // saved：进房前的个人播放状态（localStorage 里的 playerState）
-async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved } = {}) {
+async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist } = {}) {
   const since = wsMessages.length;
   const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
-  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner }), initScript: loggedIn(seed) });
+  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner, roomPlaylist }), initScript: loggedIn(seed) });
   await page.goto(`${app}${BASE}/room`);
   const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
   await page.waitFor(`!!${input}`, '加入房间表单渲染');
@@ -641,6 +642,40 @@ const tests = [
       const staticRequests = page.requests.filter((r) => r.url.includes('/static/'));
       assert(staticRequests.length === 0, `不应请求数据库里存的路径：${staticRequests.map((r) => r.url).join(', ')}`);
       assert(backendLog.slice(since).some((r) => r.method === 'HEAD' && r.path === '/streams/3/playlist.m3u8'), '应探测 /streams/3/playlist.m3u8');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间歌单：按服务端发来的完整歌单显示，删除时发送这首歌的位置与 songId；旧版后端的增量消息让前端重新取歌单',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const added = { songId: 'netease_4', name: 'room-added', artist: 'e2e', cover: '', duration: 5, position: 2 };
+      let served = ROOM_PLAYLIST;
+      let fetches = 0;
+      const page = await openListeningRoom(chrome, app, wsMessages, { roomPlaylist: () => { fetches++; return served; } });
+      const since = wsMessages.length;
+      const rows = `[...document.querySelectorAll('button[aria-label="从房间歌单移除"]')].map((b) => b.closest('[draggable]').innerText)`;
+      await page.waitFor(`${rows}.length === 2`, '显示进房时取到的 2 首歌');
+
+      // 新版后端：有人加了一首歌，发来写入后的完整歌单
+      wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, added] });
+      await page.waitFor(`${rows}.length === 3 && ${rows}[2].includes('room-added')`, '显示服务端歌单里新加的第 3 首');
+      await page.evaluate(`[...document.querySelectorAll('button[aria-label="从房间歌单移除"]')].find((b) => b.closest('[draggable]').innerText.includes('room-added')).click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'song_del').length > 0, '发出删歌消息');
+      const sent = sentOfType(wsMessages.slice(since), 'song_del').map((m) => m.data);
+      assert(JSON.stringify(sent) === JSON.stringify([{ position: 2, songId: 'netease_4' }]), `应按位置 2 与 songId netease_4 删除，实际：${JSON.stringify(sent)}`);
+      wsSend({ type: 'playlist', roomId: ROOM_ID, data: ROOM_PLAYLIST });
+      await page.waitFor(`${rows}.length === 2 && !${rows}.some((r) => r.includes('room-added'))`, '删除后显示服务端的 2 首歌');
+
+      // 旧版后端只发增量消息：前端按服务端歌单重新取一次
+      const fetchesBefore = fetches;
+      served = [...ROOM_PLAYLIST, added];
+      wsSend({ type: 'song_add', roomId: ROOM_ID, userId: 2, data: { songId: 'netease_4', name: 'room-added', artist: 'e2e' } });
+      await page.waitFor(`${rows}.length === 3 && ${rows}[2].includes('room-added')`, '收到旧版 song_add 后按重新取到的歌单显示 3 首');
+      served = ROOM_PLAYLIST;
+      wsSend({ type: 'song_del', roomId: ROOM_ID, data: { position: 2 } });
+      await page.waitFor(`${rows}.length === 2`, '收到旧版 song_del 后按重新取到的歌单显示 2 首');
+      assert(fetches - fetchesBefore === 2, `两条增量消息应各重新取一次歌单，实际 ${fetches - fetchesBefore} 次`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

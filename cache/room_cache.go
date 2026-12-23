@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 
 const (
 	roomMembersKey  = "room:%s:members"  // Hash: userID -> MemberOnline JSON
-	roomPlaylistKey = "room:%s:playlist" // Sorted Set (复用 PlaylistItem)
+	roomPlaylistKey = "room:%s:playlist" // Sorted Set，读写见 roomPlaylist
 	roomPlaybackKey = "room:%s:playback" // Hash: 播放状态
 	roomTTL         = 24 * time.Hour
 )
@@ -239,123 +240,53 @@ func GetRoomPlaylistKey(roomID string) string {
 	return fmt.Sprintf(roomPlaylistKey, roomID)
 }
 
-// AddToRoomPlaylist 添加歌曲到房间歌单
-func (c *RoomCache) AddToRoomPlaylist(ctx context.Context, roomID string, item *PlaylistItem) error {
-	if c.client == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
+// roomPlaylist 是房间歌单；每次整体重写都把过期时间重设为 roomTTL
+func (c *RoomCache) roomPlaylist(roomID string) playlistStore {
+	return playlistStore{client: c.client, key: GetRoomPlaylistKey(roomID), ttl: roomTTL}
+}
 
-	key := GetRoomPlaylistKey(roomID)
-
-	// 获取当前歌单长度作为 position
-	count, _ := c.client.ZCard(ctx, key).Result()
-	item.Position = int(count)
-
-	data, err := json.Marshal(item)
-	if err != nil {
-		return fmt.Errorf("failed to marshal playlist item: %w", err)
-	}
-
-	pipe := c.client.Pipeline()
-	pipe.ZAdd(ctx, key, &redis.Z{
-		Score:  float64(item.Position),
-		Member: data,
+// AddToRoomPlaylist 把歌加到房间歌单末尾，返回加入后的歌单
+func (c *RoomCache) AddToRoomPlaylist(ctx context.Context, roomID string, item PlaylistItem) ([]PlaylistItem, error) {
+	return c.roomPlaylist(roomID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		return append(items, item), nil
 	})
-	pipe.Expire(ctx, key, roomTTL)
-	_, err = pipe.Exec(ctx)
-	return err
 }
 
-// GetRoomPlaylist 获取房间歌单
+// GetRoomPlaylist 获取房间歌单，按播放顺序
 func (c *RoomCache) GetRoomPlaylist(ctx context.Context, roomID string) ([]PlaylistItem, error) {
-	if c.client == nil {
-		return nil, fmt.Errorf("Redis client not initialized")
-	}
-
-	key := GetRoomPlaylistKey(roomID)
-	result, err := c.client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
-		Min: "-inf",
-		Max: "+inf",
-	}).Result()
-	if err != nil {
-		return nil, err
-	}
-
-	items := make([]PlaylistItem, 0, len(result))
-	for _, data := range result {
-		var item PlaylistItem
-		if err := json.Unmarshal([]byte(data), &item); err == nil {
-			items = append(items, item)
-		}
-	}
-	return items, nil
+	return c.roomPlaylist(roomID).read(ctx)
 }
 
-// RemoveFromRoomPlaylist 从房间歌单移除歌曲
-func (c *RoomCache) RemoveFromRoomPlaylist(ctx context.Context, roomID string, position int) error {
-	if c.client == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := GetRoomPlaylistKey(roomID)
-
-	// 获取指定位置的歌曲
-	result, err := c.client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
-		Min: fmt.Sprintf("%d", position),
-		Max: fmt.Sprintf("%d", position),
-	}).Result()
-	if err != nil {
-		return err
-	}
-	if len(result) == 0 {
-		return fmt.Errorf("item not found at position %d", position)
-	}
-
-	// 移除
-	return c.client.ZRem(ctx, key, result[0]).Err()
+// RemoveFromRoomPlaylist 删掉房间歌单里位置为 position 的歌，返回删除后的歌单。
+// 按存下的位置找（改动前写入的歌单删歌后位置不连续，不能当下标用）。每次删歌都会重新编号：
+// 发起者看到的歌单若已被别人改过，同一个位置上可能已是另一首，所以 songID 对不上时不删。
+// songID 为空是旧版前端，只按位置找。
+func (c *RoomCache) RemoveFromRoomPlaylist(ctx context.Context, roomID string, position int, songID string) ([]PlaylistItem, error) {
+	return c.roomPlaylist(roomID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return item.Position == position })
+		if i < 0 {
+			return nil, fmt.Errorf("item not found at position %d", position)
+		}
+		if songID != "" && items[i].SongID != songID {
+			return nil, fmt.Errorf("playlist changed: position %d is %s, not %s", position, items[i].SongID, songID)
+		}
+		return slices.Delete(items, i, i+1), nil
+	})
 }
 
-// ReorderRoomPlaylist 重新排序房间歌单
-func (c *RoomCache) ReorderRoomPlaylist(ctx context.Context, roomID string, fromIndex, toIndex int) error {
-	if c.client == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	// 获取当前歌单
-	items, err := c.GetRoomPlaylist(ctx, roomID)
-	if err != nil {
-		return err
-	}
-
-	if fromIndex < 0 || fromIndex >= len(items) || toIndex < 0 || toIndex >= len(items) {
-		return fmt.Errorf("invalid index: fromIndex=%d, toIndex=%d, len=%d", fromIndex, toIndex, len(items))
-	}
-
-	// 执行重排序
-	item := items[fromIndex]
-	items = append(items[:fromIndex], items[fromIndex+1:]...)
-	items = append(items[:toIndex], append([]PlaylistItem{item}, items[toIndex:]...)...)
-
-	// 更新 position 并重新存储
-	key := GetRoomPlaylistKey(roomID)
-	pipe := c.client.Pipeline()
-	pipe.Del(ctx, key)
-
-	for i, item := range items {
-		item.Position = i
-		data, err := json.Marshal(item)
-		if err != nil {
-			continue
+// ReorderRoomPlaylist 把第 fromIndex 首移到第 toIndex 首的位置（与前端拖拽的 splice 相同），返回调整后的歌单。
+// 与删歌一样，songID 对不上第 fromIndex 首时不动；为空是旧版前端
+func (c *RoomCache) ReorderRoomPlaylist(ctx context.Context, roomID string, fromIndex, toIndex int, songID string) ([]PlaylistItem, error) {
+	return c.roomPlaylist(roomID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		if fromIndex < 0 || fromIndex >= len(items) || toIndex < 0 || toIndex >= len(items) {
+			return nil, fmt.Errorf("invalid index: fromIndex=%d, toIndex=%d, len=%d", fromIndex, toIndex, len(items))
 		}
-		pipe.ZAdd(ctx, key, &redis.Z{
-			Score:  float64(i),
-			Member: data,
-		})
-	}
-	pipe.Expire(ctx, key, roomTTL)
-
-	_, err = pipe.Exec(ctx)
-	return err
+		if songID != "" && items[fromIndex].SongID != songID {
+			return nil, fmt.Errorf("playlist changed: index %d is %s, not %s", fromIndex, items[fromIndex].SongID, songID)
+		}
+		item := items[fromIndex]
+		return slices.Insert(slices.Delete(items, fromIndex, fromIndex+1), toIndex, item), nil
+	})
 }
 
 // ========== 清理 ==========

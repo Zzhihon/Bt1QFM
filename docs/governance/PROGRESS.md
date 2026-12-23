@@ -1690,3 +1690,86 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 补上错误前缀后，`go test -race -count=1 -run Playlist ./cache` 退出码 0。
 
 **未验证**：真实后端上同一用户多个标签页的并发操作；CI 上共用 Redis 的运行。
+
+## 批次 48：房间歌单与个人播放列表共用一份存储，改动后广播完整歌单（2026-12-24）
+
+**问题**（T-ROOM-02，另有一处同源问题在本批发现）：
+- 房间歌单删歌后位置不压缩，加歌以 `ZCARD` 作分数。删后再加会出现同分，Redis 同分时按成员 JSON 字典序排。
+  - 旧代码实测：[a, b, c] 删 b 后加 d（songId `netease_1`），服务端是 `[a@0 d@2 c@2]`，前端按追加顺序显示 [a, c, d]。
+  - 后果：预热的下一首与前端切到的不同。
+- 增量广播 `song_add` 发的是 `SongData`，位置为 0 时 `omitempty` 省掉。前端追加的这首歌 `position` 为空，点删除发出的是 `{"position": undefined}`，序列化后为 `{}`。服务端按位置 0 删掉第一首，再广播 `song_del` 位置 0，所有人都删掉第一首。点的那首还留着，直到刷新。
+- 房间歌单的排序用非事务的管道"先读、再清空、再逐条写入"，中途读到的是空的或残缺的歌单。
+- 个人播放列表（批次 47）与房间歌单是同一种数据结构（`PlaylistItem` JSON 的有序集合，分数为位置），读写却各写一套，规则也不同：房间读取时跳过解析失败的成员，个人则报错。
+
+**改动**：
+- 新文件 `cache/playlist_store.go`：`playlistStore{client, key, ttl}`，两种歌单共用。
+  - `read`：按播放顺序读出，空歌单是空数组。
+  - `update(change)`：批次 47 的带 `WATCH` 的整体重写，位置从 0 编号，返回写入的歌单。`ttl` 非 0 时在同一事务里重设过期时间。
+- 个人播放列表：`personalPlaylist(userID)`，`ttl` 为 0，行为与批次 47 相同。
+- 房间歌单：`roomPlaylist(roomID)`，`ttl` 为 `roomTTL`（24 小时）。
+  - `AddToRoomPlaylist`：追加到末尾。
+  - `RemoveFromRoomPlaylist`：按存下的位置找。改动前写入的歌单位置可能不连续，不能当下标用。删歌也会重设过期时间，以前不会。
+  - `ReorderRoomPlaylist`：与前端拖拽的 `splice` 相同。
+  - 三个函数都返回写入后的歌单。
+  - 读取时成员解析失败改为报错，与个人播放列表一致。成员都由同一个结构体序列化写入。
+- `RoomManager` 的 `AddSong`、`RemoveSong`、`ReorderPlaylist` 经过 `changePlaylist`：在 `playlistMu` 下完成改动，成功后把写入的完整歌单作为 `playlist` 消息发给全房间。
+  - 这个消息类型以前定义了但从未发送，前端一直有处理。
+  - 它替代 `song_add`、`song_del`、`playlist_reorder` 三种增量广播。
+  - `broadcastSongAdd`、`broadcastSongRemove`、`broadcastPlaylistReorder` 删除。
+- 前端 `RoomContext` 以服务端发来的歌单为准。
+  - 收到 `song_add`、`song_del`、`playlist_reorder` 时不再自己推算，改为重新取一次房间歌单（`fetchRoomPlaylist`，与进房时共用）。这只为前端先于后端上线的那段时间，后端上线后删除（T-ROOM-04）。
+  - 删歌与拖拽排序的消息加上这首歌的 `songId`：`song_del {position, songId}`、`playlist_reorder {fromIndex, toIndex, songId}`。
+  - 拖拽排序仍先在本地调整，随后被服务端歌单覆盖。
+- 删歌与排序的 `songId` 校验（`cache/room_cache.go`）：每次删歌都重新编号，发起者看到的歌单若已被别人改过，同一个位置上可能已是另一首。`songId` 对不上就报错、不动。旧版前端不带 `songId`，只按位置找。
+- `song_play` 直接用 `AddSong` 返回的歌单取刚加的歌。以前加完另读一次歌单、取最后一首，期间别人加的歌会被当成这首（改动前就有）。
+- `GetPlaylistHandler` 里 `playlist == nil` 的判断删除，`read` 不再返回 nil。
+- 房间歌单的删除按钮加上 `title`、`aria-label`（"从房间歌单移除"）。
+
+**混合版本**：前端合并后用 scp 直接发布，后端要先构建镜像，所以前端几乎一定先上线。
+- 新前端配旧后端：旧后端只发增量消息，前端收到就重新取歌单，与服务端一致。e2e 覆盖。
+- 旧前端配新后端：旧前端本来就处理 `playlist`（只是以前从没收到过）。已用第 1 轮审查前的版本验证（当时只发完整歌单）。旧前端发的 `song_del` 不带 `songId`，服务端只按位置删，与以前相同。
+
+**测试**（Go 测试都用真实 Redis）：
+- `TestPlaylistChangesBroadcastFullPlaylist`（`core/room`）：真实的 `RoomHub`、`RoomCache` 与 `RoomManager`，房主依次加 3 首、删位置 1、加 d、把第 2 首移到最前。
+  - 每一步都要收到 `playlist` 广播，内容依次为 `[a@0 b@1 c@2]`、`[a@0 c@1]`、`[a@0 c@1 d@2]`、`[d@0 a@1 c@2]`；
+  - 存下的歌单与最后一次广播相同。
+  - 删歌时 `songId` 与位置上的歌不同，要报错且不广播。
+- `TestConcurrentAddSongBroadcastsInCommitOrder`（`core/room`）：20 个协程同时加歌，每首都要加进去；收到的 20 条广播一条比一条多一首；最后一条与存下的歌单相同。
+- `TestRemoveFromRoomPlaylistMatchesStoredPositionAndSong`（`cache`）：写入位置为 0、2、3 的旧歌单。
+  - 删位置 1 要报错，不能按下标删掉位置 2 的歌；
+  - 位置 3 配不上的 `songId` 要报错；
+  - 删位置 2 后为 `[x@0 z@1]`，过期时间重设为 24 小时；
+  - 不带 `songId` 时只按位置删。
+- `TestReorderRoomPlaylistChecksMovedSong`（`cache`）：`songId` 对不上第 `fromIndex` 首时报错；对上时得到 `[b@0 c@1 a@2]`。
+- 旧代码复现：用 `go test -overlay` 换回旧的 `room_cache.go`，删后再加得到 `[a@0 d@2 c@2]`。
+- e2e 新增"房间歌单：按服务端发来的完整歌单显示，删除时发送这首歌的位置与 songId；旧版后端的增量消息让前端重新取歌单"。
+  - 推送 3 首的 `playlist` 后显示 3 首；点新加那首的删除，发出 `song_del {position: 2, songId: "netease_4"}`；推送 2 首后显示 2 首。
+  - 推送旧版 `song_add`、`song_del` 后，各重新取一次歌单，按取到的显示。
+  - HEAD 与第 1 轮的前端都失败：发出的是 `{"position":2}`。最终代码去掉重新取歌单后失败：收到 `song_add` 后等不到 3 首。
+
+**变异**，都被抓住：
+- 删歌后不广播：等不到广播；
+- 删歌按下标而不是存下的位置：位置 1 被当成下标删掉了 y；
+- 房间歌单不设过期时间：过期时间为 -1；
+- 排序插到错误位置：得到 `[a@0 d@1 c@2]`；
+- 改动后仍发增量 `song_add`：收到的类型不是 `playlist`；
+- 去掉 `playlistMu`：并发用例 5 次都失败，有一首加歌试满 3 次 `WATCH` 后报错；
+- 删歌不校验 `songId`：两个测试失败；排序不校验：排序测试失败；
+- 不带 `songId` 时也要求匹配：旧版前端按位置删除失败。
+
+**独立审查**（general-purpose，只读）：审查者跑了 `go test -race -count=1 -run Playlist -v ./cache ./core/room` 与新 e2e，都通过。确认空歌单在 HTTP 与 WS 里都是 `[]`；预热与前端切歌按 `songId` 找歌，不受影响。提出的问题与处理：
+1. 中，部署顺序：前端用 scp 发布，几乎一定先于后端镜像上线；新前端配旧后端时，歌单停在进房时那份。已修复：收到旧的增量消息就重新取歌单，后端上线后删除（T-ROOM-04）。
+2. 中低，并发删错歌：每次删歌都重新编号，别人刚删过时，按位置删会删到另一首。改动前不重新编号，不会这样。已修复：删歌与排序带上 `songId` 校验。
+3. 低，广播乱序：两次改动从提交到写进广播通道之间没有串行，后提交的那份可能先到。已修复：`RoomManager` 的 `playlistMu` 把改动与广播串在一起。hub 是进程内单实例，所以一把锁就够。
+4. 低，同时写入超过 3 个时加歌失败，WS 加歌忽略错误、前端照样提示已添加。同一进程内已由 `playlistMu` 串行，不再在 `WATCH` 上冲突。并发测试去掉锁时就复现了这个失败。
+5. nit，发起拖拽的人界面会闪回：连续两次拖拽时，第一份回显会短暂打回。保留，下一份到达即恢复。
+6. 改动前就有，`song_play` 播错歌：已修复，见上。
+7. nit，e2e 在 HEAD 上也会通过：已扩展，见上，HEAD 与第 1 轮都失败。
+8. nit：`playlist == nil` 判断已删除；读房间歌单遇到坏成员改为报错，成员都由 Go 序列化写入，风险可以忽略。
+
+**未处理**：
+- 多个后端进程时 `playlistMu` 只管本进程。目前部署是单实例（hub 也是进程内的）。
+- 拖拽排序的闪回（见审查第 5 条）。
+
+**验证**（本机 macOS，负载约 4）：`make check` 退出码 0，e2e 37/37 通过；`cache`、`core/room` 包的 Redis 测试用本机启动的 `redis-server` 实际运行。
+**未验证**：真实后端上多人同时改房间歌单；前端先于后端上线的真实部署过程（只用替身后端推送旧版增量消息验证）；CI 上共用 Redis 的运行。

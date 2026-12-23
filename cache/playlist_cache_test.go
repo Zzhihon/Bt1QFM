@@ -148,7 +148,7 @@ func TestUpdatePlaylistRetriesWhenPlaylistChangesConcurrently(t *testing.T) {
 	}
 
 	calls := 0
-	err := updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		calls++
 		if calls == 1 {
 			if err := AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: 3, Title: "added-meanwhile"}); err != nil {
@@ -159,7 +159,7 @@ func TestUpdatePlaylistRetriesWhenPlaylistChangesConcurrently(t *testing.T) {
 		return items, nil
 	})
 	if err != nil {
-		t.Fatalf("updatePlaylist: %v", err)
+		t.Fatalf("update: %v", err)
 	}
 	if calls != 2 {
 		t.Fatalf("读到写之间列表变了，应重读一次（change 调用 2 次），实际调用 %d 次", calls)
@@ -177,7 +177,7 @@ func TestUpdatePlaylistGivesUpWhenPlaylistKeepsChanging(t *testing.T) {
 	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
 
 	calls := 0
-	err := updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		calls++
 		if err := AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: int64(calls), Title: fmt.Sprintf("added-%d", calls)}); err != nil {
 			t.Errorf("AddTrackToPlaylist: %v", err)

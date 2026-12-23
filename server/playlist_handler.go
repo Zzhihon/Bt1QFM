@@ -76,11 +76,6 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 		return
 	}
 
-	// 如果播放列表为空，返回空数组
-	if playlist == nil {
-		playlist = []cache.PlaylistItem{}
-	}
-
 	// 为每首歌添加完整信息（如果需要）
 	enhancedPlaylist := make([]map[string]interface{}, 0, len(playlist))
 	for _, item := range playlist {

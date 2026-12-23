@@ -3,7 +3,6 @@ package cache
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -34,6 +33,11 @@ type PlaylistItem struct {
 // GetPlaylistKey 根据用户ID生成播放列表的Redis键
 func GetPlaylistKey(userID int64) string {
 	return fmt.Sprintf("playlist:%d", userID)
+}
+
+// personalPlaylist 是用户的个人播放列表；整体重写时不设过期时间（与改动前一致，见 T-DB-03）
+func personalPlaylist(userID int64) playlistStore {
+	return playlistStore{client: RedisClient, key: GetPlaylistKey(userID)}
 }
 
 // AddTrackToPlaylist 将歌曲添加到用户的播放列表中
@@ -92,39 +96,19 @@ func playlistItemStream(item PlaylistItem) model.StreamKey {
 // RemoveTrackFromPlaylist 从用户的播放列表中删除 stream 指定的歌曲：来源与 ID 都要相同，
 // 本地曲目与网易云歌曲的 ID 可能相同
 func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
-	return updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
 		if i < 0 {
 			return nil, fmt.Errorf("track not found in playlist")
 		}
 		return slices.Delete(items, i, i+1), nil
 	})
+	return err
 }
 
 // GetPlaylist 获取用户的整个播放列表，按播放顺序
 func GetPlaylist(ctx context.Context, userID int64) ([]PlaylistItem, error) {
-	if RedisClient == nil {
-		return nil, fmt.Errorf("Redis client not initialized")
-	}
-	return readPlaylist(ctx, RedisClient, GetPlaylistKey(userID))
-}
-
-// readPlaylist 按分数升序（即播放顺序）读出 key 里的播放列表
-func readPlaylist(ctx context.Context, c redis.Cmdable, key string) ([]PlaylistItem, error) {
-	members, err := c.ZRangeByScore(ctx, key, &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get playlist: %w", err)
-	}
-
-	var playlist []PlaylistItem
-	for _, member := range members {
-		var item PlaylistItem
-		if err := json.Unmarshal([]byte(member), &item); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal playlist item: %w", err)
-		}
-		playlist = append(playlist, item)
-	}
-	return playlist, nil
+	return personalPlaylist(userID).read(ctx)
 }
 
 // ClearPlaylist 清空用户的播放列表
@@ -145,63 +129,9 @@ func ClearPlaylist(ctx context.Context, userID int64) error {
 // ShufflePlaylist 随机打乱用户的播放列表。打乱的是播放列表项本身：
 // 本地曲目与网易云歌曲的 ID 可能相同，不能按 ID 找回原来的项
 func ShufflePlaylist(ctx context.Context, userID int64) error {
-	return updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
 		return items, nil
 	})
-}
-
-// playlistUpdateAttempts 是整体重写遇到并发写入时最多尝试的次数
-const playlistUpdateAttempts = 3
-
-// updatePlaylist 读出播放列表交给 change，再按它返回的顺序整体重写，位置从 0 编号。
-// 读到写之间 WATCH 着这个键：期间别的请求改了列表（例如加了歌），这次写入不会提交，
-// 从头再读一遍，不会把别人刚加的歌清掉。清空与写入在一个事务里，读播放列表的请求
-// 不会看到清空了一半的列表。（与改动前一样不设过期时间，见 T-DB-03）
-func updatePlaylist(ctx context.Context, userID int64, change func([]PlaylistItem) ([]PlaylistItem, error)) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := GetPlaylistKey(userID)
-	rewrite := func(tx *redis.Tx) error {
-		items, err := readPlaylist(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		items, err = change(items)
-		if err != nil {
-			return err
-		}
-
-		members := make([]*redis.Z, 0, len(items))
-		for i, item := range items {
-			item.Position = i
-			member, err := json.Marshal(item)
-			if err != nil {
-				return fmt.Errorf("failed to marshal playlist item: %w", err)
-			}
-			members = append(members, &redis.Z{Score: float64(i), Member: member})
-		}
-		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			pipe.Del(ctx, key)
-			if len(members) > 0 {
-				pipe.ZAdd(ctx, key, members...)
-			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("failed to rewrite playlist: %w", err)
-		}
-		return nil
-	}
-
-	var err error
-	for attempt := 0; attempt < playlistUpdateAttempts; attempt++ {
-		err = RedisClient.Watch(ctx, rewrite, key)
-		if !errors.Is(err, redis.TxFailedErr) {
-			return err
-		}
-	}
-	return fmt.Errorf("playlist kept changing during %d rewrite attempts: %w", playlistUpdateAttempts, err)
+	return err
 }

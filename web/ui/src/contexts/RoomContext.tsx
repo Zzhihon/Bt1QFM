@@ -60,7 +60,7 @@ interface RoomContextType {
   // 歌单操作
   addSong: (song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => void;
   addSongToRoom: (roomId: string, song: AddSongToRoomParams) => Promise<boolean>; // HTTP API 添加歌曲到指定房间
-  removeSong: (position: number) => void;
+  removeSong: (item: RoomPlaylistItem) => void;
   reorderPlaylist: (fromIndex: number, toIndex: number) => void; // 拖拽排序歌单
 
   // 聊天
@@ -175,6 +175,19 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [currentRoom?.id, currentUser]);
 
+  // 取服务端的房间歌单（位置从 0 连续编号），以它为准
+  const fetchRoomPlaylist = useCallback(async (roomId: string) => {
+    const response = await fetch(`/api/rooms/${roomId}/playlist`, {
+      headers: {
+        'Authorization': `Bearer ${authToken}`,
+      },
+    });
+    if (response.ok) {
+      const playlistData = await response.json();
+      setPlaylist(playlistData || []);
+    }
+  }, [authToken]);
+
   // 处理 WebSocket 消息
   const handleWSMessage = useCallback((event: MessageEvent) => {
     try {
@@ -231,7 +244,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           break;
 
         case 'playlist':
-          // 歌单更新
+          // 歌单每次增删、排序后，服务端发来写入的完整歌单（位置从 0 连续编号），以它为准
           if (message.data) {
             const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
             setPlaylist(data as RoomPlaylistItem[]);
@@ -239,33 +252,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           break;
 
         case 'song_add':
-          // 添加歌曲
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            setPlaylist(prev => [...prev, data as RoomPlaylistItem]);
-          }
-          break;
-
         case 'song_del':
-          // 删除歌曲
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const position = (data as { position: number }).position;
-            setPlaylist(prev => prev.filter(item => item.position !== position));
-          }
-          break;
-
         case 'playlist_reorder':
-          // 歌单重排序（来自其他用户）
-          if (message.data && message.userId !== currentUser?.id) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const { fromIndex, toIndex } = data as { fromIndex: number; toIndex: number };
-            setPlaylist(prev => {
-              const newList = [...prev];
-              const [removed] = newList.splice(fromIndex, 1);
-              newList.splice(toIndex, 0, removed);
-              return newList.map((item, index) => ({ ...item, position: index }));
-            });
+          // 旧版后端只广播这三种增量消息、不发完整歌单（前端先于后端上线的这段时间）：按服务端歌单重新取一次。
+          // 新版后端不再发送它们，后端上线后可删除（T-ROOM-04）
+          if (message.roomId) {
+            fetchRoomPlaylist(message.roomId).catch(err => console.error('[RoomContext] 重新获取房间歌单失败:', err));
           }
           break;
 
@@ -412,7 +404,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err) {
       console.error('解析 WebSocket 消息失败:', err);
     }
-  }, [resetRoom, addToast]);
+  }, [resetRoom, addToast, fetchRoomPlaylist]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {
@@ -679,17 +671,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setMembers(roomData.members || []);
       }
 
-      // 获取歌单
-      const playlistResponse = await fetch(`/api/rooms/${roomId}/playlist`, {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
-
-      if (playlistResponse.ok) {
-        const playlistData = await playlistResponse.json();
-        setPlaylist(playlistData || []);
-      }
+      await fetchRoomPlaylist(roomId);
 
       // 连接 WebSocket
       connectWebSocket(roomId);
@@ -701,7 +683,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } finally {
       setIsLoading(false);
     }
-  }, [authToken, connectWebSocket]);
+  }, [authToken, connectWebSocket, fetchRoomPlaylist]);
 
   // 离开房间（暂时离开，房间仍然存在）
   const leaveRoom = useCallback(async (): Promise<void> => {
@@ -790,13 +772,15 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     sendWSMessage('song_add', song);
   }, [sendWSMessage]);
 
-  const removeSong = useCallback((position: number) => {
-    sendWSMessage('song_del', { position });
+  // 删歌与拖拽排序都带上这首歌的 songId：发出时看到的歌单若已被别人改过、这个位置上已是另一首，服务端不动
+  const removeSong = useCallback((item: RoomPlaylistItem) => {
+    sendWSMessage('song_del', { position: item.position, songId: item.songId });
   }, [sendWSMessage]);
 
-  // 歌单拖拽排序
+  // 歌单拖拽排序：先在本地调整，服务端随后发来写入后的歌单
   const reorderPlaylist = useCallback((fromIndex: number, toIndex: number) => {
-    if (fromIndex === toIndex) return;
+    const moved = playlist[fromIndex];
+    if (fromIndex === toIndex || !moved) return;
 
     // 先在本地更新 UI
     setPlaylist(prev => {
@@ -807,9 +791,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return newList.map((item, index) => ({ ...item, position: index }));
     });
 
-    // 发送 WebSocket 消息同步给其他用户
-    sendWSMessage('playlist_reorder', { fromIndex, toIndex });
-  }, [sendWSMessage]);
+    sendWSMessage('playlist_reorder', { fromIndex, toIndex, songId: moved.songId });
+  }, [playlist, sendWSMessage]);
 
   // HTTP API 添加歌曲到指定房间（不需要 WebSocket 连接）
   const addSongToRoom = useCallback(async (roomId: string, song: AddSongToRoomParams): Promise<boolean> => {

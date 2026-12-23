@@ -271,7 +271,7 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 		Source:   req.Source,
 	}
 
-	if err := h.manager.AddSong(ctx, roomID, userID, songData); err != nil {
+	if _, err := h.manager.AddSong(ctx, roomID, userID, songData); err != nil {
 		logger.Error("添加歌曲失败", logger.ErrorField(err))
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

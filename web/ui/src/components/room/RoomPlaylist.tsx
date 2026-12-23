@@ -124,7 +124,7 @@ const RoomPlaylist: React.FC = () => {
 
   // 删除歌曲
   const handleRemoveSong = (item: RoomPlaylistItem) => {
-    removeSong(item.position);
+    removeSong(item);
     addToast({ type: 'info', message: `已移除 "${item.name}"`, duration: 2000 });
   };
 
@@ -331,6 +331,8 @@ const RoomPlaylist: React.FC = () => {
                         e.stopPropagation();
                         handleRemoveSong(item);
                       }}
+                      title="从房间歌单移除"
+                      aria-label="从房间歌单移除"
                       className="p-2 rounded-lg hover:bg-red-500/10 text-cyber-secondary/50 hover:text-red-400 transition-colors"
                     >
                       <Trash2 className="w-4 h-4" />

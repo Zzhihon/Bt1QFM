@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"Bt1QFM/cache"
@@ -24,6 +25,10 @@ type RoomManager struct {
 	neteaseClient *netease.Client
 	preheater     *preheater
 	maxMembers    int
+
+	// playlistMu 把歌单的每次改动与随后的广播串在一起：广播按提交顺序发出，后提交的那份不会先到、
+	// 让各端停在较早的歌单上；本进程内的并发改动也不会在 WATCH 上互相冲突到重试用尽
+	playlistMu sync.Mutex
 }
 
 // NewRoomManager 创建房间管理器；streams 用于在房主的歌快放完时预热下一首，neteaseClient 用于房间内的 /netease 搜歌
@@ -515,9 +520,9 @@ func (m *RoomManager) GetPlayback(ctx context.Context, roomID string) (*model.Ro
 
 // ========== 歌单管理 ==========
 
-// AddSong 添加歌曲到歌单
-func (m *RoomManager) AddSong(ctx context.Context, roomID string, userID int64, song *SongData) error {
-	item := &cache.PlaylistItem{
+// AddSong 把歌加到歌单末尾，返回加入后的歌单
+func (m *RoomManager) AddSong(ctx context.Context, roomID string, userID int64, song *SongData) ([]cache.PlaylistItem, error) {
+	item := cache.PlaylistItem{
 		SongID:   song.SongID,
 		Name:     song.Name,
 		Artist:   song.Artist,
@@ -528,18 +533,17 @@ func (m *RoomManager) AddSong(ctx context.Context, roomID string, userID int64, 
 		AddedAt:  time.Now().UnixMilli(),
 	}
 
-	if err := m.cache.AddToRoomPlaylist(ctx, roomID, item); err != nil {
-		return fmt.Errorf("添加歌曲失败: %w", err)
+	playlist, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
+		return m.cache.AddToRoomPlaylist(ctx, roomID, item)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("添加歌曲失败: %w", err)
 	}
-
-	// 广播歌曲添加
-	m.broadcastSongAdd(roomID, userID, song)
-
-	return nil
+	return playlist, nil
 }
 
-// RemoveSong 从歌单移除歌曲
-func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int64, position int) error {
+// RemoveSong 删掉歌单里位置为 position 的歌；songID 是发起者看到的这首歌，见 cache.RemoveFromRoomPlaylist
+func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int64, position int, songID string) error {
 	// 验证权限
 	member, err := m.cache.GetMemberOnline(ctx, roomID, userID)
 	if err != nil || member == nil {
@@ -549,18 +553,18 @@ func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int6
 		return fmt.Errorf("没有删除权限")
 	}
 
-	if err := m.cache.RemoveFromRoomPlaylist(ctx, roomID, position); err != nil {
+	_, err = m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
+		return m.cache.RemoveFromRoomPlaylist(ctx, roomID, position, songID)
+	})
+	if err != nil {
 		return fmt.Errorf("移除歌曲失败: %w", err)
 	}
-
-	// 广播歌曲删除
-	m.broadcastSongRemove(roomID, position)
 
 	return nil
 }
 
-// ReorderPlaylist 重排序歌单
-func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID int64, fromIndex, toIndex int) error {
+// ReorderPlaylist 把第 fromIndex 首移到第 toIndex 首；songID 是发起者拖动的这首歌，见 cache.ReorderRoomPlaylist
+func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID int64, fromIndex, toIndex int, songID string) error {
 	// 验证权限
 	member, err := m.cache.GetMemberOnline(ctx, roomID, userID)
 	if err != nil || member == nil {
@@ -570,14 +574,27 @@ func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID
 		return fmt.Errorf("没有排序权限")
 	}
 
-	if err := m.cache.ReorderRoomPlaylist(ctx, roomID, fromIndex, toIndex); err != nil {
+	_, err = m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
+		return m.cache.ReorderRoomPlaylist(ctx, roomID, fromIndex, toIndex, songID)
+	})
+	if err != nil {
 		return fmt.Errorf("重排序歌单失败: %w", err)
 	}
 
-	// 广播歌单重排序
-	m.broadcastPlaylistReorder(roomID, userID, fromIndex, toIndex)
-
 	return nil
+}
+
+// changePlaylist 在 playlistMu 下执行一次歌单改动，成功后把写入的歌单广播给全房间
+func (m *RoomManager) changePlaylist(roomID string, change func() ([]cache.PlaylistItem, error)) ([]cache.PlaylistItem, error) {
+	m.playlistMu.Lock()
+	defer m.playlistMu.Unlock()
+
+	playlist, err := change()
+	if err != nil {
+		return nil, err
+	}
+	m.broadcastPlaylist(roomID, playlist)
+	return playlist, nil
 }
 
 // GetPlaylist 获取歌单
@@ -811,33 +828,13 @@ func (m *RoomManager) broadcastPlayback(roomID string, state *model.RoomPlayback
 	m.hub.BroadcastWSMessage(roomID, msg, excludeUserID, model.RoomModeListen)
 }
 
-func (m *RoomManager) broadcastSongAdd(roomID string, userID int64, song *SongData) {
-	data, _ := json.Marshal(song)
+// broadcastPlaylist 歌单每次改动后，把写入的完整歌单发给房间里所有人：歌单与位置以服务端为准，
+// 前端不再自己推算增删、排序后的列表
+func (m *RoomManager) broadcastPlaylist(roomID string, playlist []cache.PlaylistItem) {
+	data, _ := json.Marshal(playlist)
 	msg := &WSMessage{
-		Type:   MsgTypeSongAdd,
+		Type:   MsgTypePlaylist,
 		RoomID: roomID,
-		UserID: userID,
-		Data:   data,
-	}
-	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
-}
-
-func (m *RoomManager) broadcastSongRemove(roomID string, position int) {
-	data, _ := json.Marshal(map[string]int{"position": position})
-	msg := &WSMessage{
-		Type:   MsgTypeSongDel,
-		RoomID: roomID,
-		Data:   data,
-	}
-	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
-}
-
-func (m *RoomManager) broadcastPlaylistReorder(roomID string, userID int64, fromIndex, toIndex int) {
-	data, _ := json.Marshal(map[string]int{"fromIndex": fromIndex, "toIndex": toIndex})
-	msg := &WSMessage{
-		Type:   MsgTypePlaylistReorder,
-		RoomID: roomID,
-		UserID: userID,
 		Data:   data,
 	}
 	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
@@ -938,44 +935,47 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 	case MsgTypeSongPlay:
 		// 播放歌曲：添加到歌单并立即播放（仅房主可触发播放）
 		var songData SongData
-		if err := json.Unmarshal(data, &songData); err == nil {
-			// 添加到歌单
-			m.AddSong(ctx, client.RoomID, client.UserID, &songData)
+		if err := json.Unmarshal(data, &songData); err != nil {
+			break
+		}
+		// 添加到歌单；刚加的歌是写入后歌单的最后一首（另读一次歌单的话，期间别人加的歌会被当成这首）
+		playlist, err := m.AddSong(ctx, client.RoomID, client.UserID, &songData)
+		if err != nil {
+			break
+		}
 
-			// 如果是房主且在听歌模式，更新当前播放为这首歌
-			room, _ := m.GetRoom(ctx, client.RoomID)
-			subMgr := GetSubscriptionManager()
-			if room != nil && room.OwnerID == client.UserID && subMgr.IsMasterInListenMode(client.RoomID) {
-				playlist, _ := m.GetPlaylist(ctx, client.RoomID)
-				if len(playlist) > 0 {
-					newIndex := len(playlist) - 1
-					state := &model.RoomPlaybackState{
-						CurrentIndex: newIndex,
-						CurrentSong:  playlist[newIndex],
-						Position:     0,
-						IsPlaying:    true,
-					}
-					m.UpdatePlayback(ctx, client.RoomID, client.UserID, state)
-				}
+		// 如果是房主且在听歌模式，更新当前播放为这首歌
+		room, _ := m.GetRoom(ctx, client.RoomID)
+		subMgr := GetSubscriptionManager()
+		if room != nil && room.OwnerID == client.UserID && subMgr.IsMasterInListenMode(client.RoomID) {
+			newIndex := len(playlist) - 1
+			state := &model.RoomPlaybackState{
+				CurrentIndex: newIndex,
+				CurrentSong:  playlist[newIndex],
+				Position:     0,
+				IsPlaying:    true,
 			}
+			m.UpdatePlayback(ctx, client.RoomID, client.UserID, state)
 		}
 
 	case MsgTypeSongDel:
 		var delData struct {
-			Position int `json:"position"`
+			Position int    `json:"position"`
+			SongID   string `json:"songId"` // 旧版前端不带
 		}
 		if err := json.Unmarshal(data, &delData); err == nil {
-			m.RemoveSong(ctx, client.RoomID, client.UserID, delData.Position)
+			m.RemoveSong(ctx, client.RoomID, client.UserID, delData.Position, delData.SongID)
 		}
 
 	case MsgTypePlaylistReorder:
 		// 歌单重排序
 		var reorderData struct {
-			FromIndex int `json:"fromIndex"`
-			ToIndex   int `json:"toIndex"`
+			FromIndex int    `json:"fromIndex"`
+			ToIndex   int    `json:"toIndex"`
+			SongID    string `json:"songId"` // 旧版前端不带
 		}
 		if err := json.Unmarshal(data, &reorderData); err == nil {
-			m.ReorderPlaylist(ctx, client.RoomID, client.UserID, reorderData.FromIndex, reorderData.ToIndex)
+			m.ReorderPlaylist(ctx, client.RoomID, client.UserID, reorderData.FromIndex, reorderData.ToIndex, reorderData.SongID)
 		}
 
 	case MsgTypeModeSync:
