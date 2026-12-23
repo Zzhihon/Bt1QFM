@@ -3,8 +3,10 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"Bt1QFM/model"
@@ -42,24 +44,15 @@ func AddTrackToPlaylist(ctx context.Context, userID int64, item PlaylistItem) er
 
 	playlistKey := GetPlaylistKey(userID)
 
-	// 获取当前播放列表以确定新项目的位置
 	items, err := GetPlaylist(ctx, userID)
-	if err != nil && err != redis.Nil {
+	if err != nil {
 		return fmt.Errorf("failed to get current playlist: %w", err)
 	}
 
-	// 如果播放列表为空或发生错误，则重置位置为0
-	if len(items) == 0 || err == redis.Nil {
-		item.Position = 0
-	} else {
-		// 找到最大位置值并加1
-		maxPos := 0
-		for _, existingItem := range items {
-			if existingItem.Position > maxPos {
-				maxPos = existingItem.Position
-			}
-		}
-		item.Position = maxPos + 1
+	// 新歌排在最后：位置是现有最大位置加 1，空列表从 0 开始
+	item.Position = 0
+	for _, existing := range items {
+		item.Position = max(item.Position, existing.Position+1)
 	}
 
 	// 将项目转换为JSON
@@ -99,77 +92,38 @@ func playlistItemStream(item PlaylistItem) model.StreamKey {
 // RemoveTrackFromPlaylist 从用户的播放列表中删除 stream 指定的歌曲：来源与 ID 都要相同，
 // 本地曲目与网易云歌曲的 ID 可能相同
 func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	playlistKey := GetPlaylistKey(userID)
-
-	// 按 Redis 里原样的成员删除：把解析出的项重新序列化，字节可能与存的不同（旧数据带已删除的字段），删不到
-	members, err := RedisClient.ZRangeByScore(ctx, playlistKey, &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()
-	if err != nil {
-		return fmt.Errorf("failed to get playlist: %w", err)
-	}
-
-	for i, member := range members {
-		var item PlaylistItem
-		if err := json.Unmarshal([]byte(member), &item); err != nil {
-			return fmt.Errorf("failed to unmarshal playlist item: %w", err)
+	return updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
+		if i < 0 {
+			return nil, fmt.Errorf("track not found in playlist")
 		}
-		if playlistItemStream(item) == stream {
-			removed, err := RedisClient.ZRem(ctx, playlistKey, member).Result()
-			if err != nil {
-				return fmt.Errorf("failed to remove track from playlist: %w", err)
-			}
-			if removed == 0 {
-				return fmt.Errorf("track was removed concurrently")
-			}
-
-			// 如果存在后续项目，需要重新排序
-			if i < len(members)-1 {
-				err = reorderPlaylist(ctx, userID)
-				if err != nil {
-					return fmt.Errorf("failed to reorder playlist: %w", err)
-				}
-			}
-
-			return nil
-		}
-	}
-
-	return fmt.Errorf("track not found in playlist")
+		return slices.Delete(items, i, i+1), nil
+	})
 }
 
-// GetPlaylist 获取用户的整个播放列表
+// GetPlaylist 获取用户的整个播放列表，按播放顺序
 func GetPlaylist(ctx context.Context, userID int64) ([]PlaylistItem, error) {
 	if RedisClient == nil {
 		return nil, fmt.Errorf("Redis client not initialized")
 	}
+	return readPlaylist(ctx, RedisClient, GetPlaylistKey(userID))
+}
 
-	playlistKey := GetPlaylistKey(userID)
-
-	// 从有序集合中获取所有项目，按分数升序（即播放顺序）
-	result, err := RedisClient.ZRangeByScore(ctx, playlistKey, &redis.ZRangeBy{
-		Min: "-inf",
-		Max: "+inf",
-	}).Result()
-
+// readPlaylist 按分数升序（即播放顺序）读出 key 里的播放列表
+func readPlaylist(ctx context.Context, c redis.Cmdable, key string) ([]PlaylistItem, error) {
+	members, err := c.ZRangeByScore(ctx, key, &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()
 	if err != nil {
-		if err == redis.Nil {
-			return []PlaylistItem{}, nil
-		}
 		return nil, fmt.Errorf("failed to get playlist: %w", err)
 	}
 
 	var playlist []PlaylistItem
-	for _, itemJSON := range result {
+	for _, member := range members {
 		var item PlaylistItem
-		if err := json.Unmarshal([]byte(itemJSON), &item); err != nil {
+		if err := json.Unmarshal([]byte(member), &item); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal playlist item: %w", err)
 		}
 		playlist = append(playlist, item)
 	}
-
 	return playlist, nil
 }
 
@@ -188,56 +142,66 @@ func ClearPlaylist(ctx context.Context, userID int64) error {
 	return nil
 }
 
-// ShufflePlaylist 随机打乱用户的播放列表，位置重新从 0 编号。打乱的是播放列表项本身：
+// ShufflePlaylist 随机打乱用户的播放列表。打乱的是播放列表项本身：
 // 本地曲目与网易云歌曲的 ID 可能相同，不能按 ID 找回原来的项
 func ShufflePlaylist(ctx context.Context, userID int64) error {
+	return updatePlaylist(ctx, userID, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+		return items, nil
+	})
+}
+
+// playlistUpdateAttempts 是整体重写遇到并发写入时最多尝试的次数
+const playlistUpdateAttempts = 3
+
+// updatePlaylist 读出播放列表交给 change，再按它返回的顺序整体重写，位置从 0 编号。
+// 读到写之间 WATCH 着这个键：期间别的请求改了列表（例如加了歌），这次写入不会提交，
+// 从头再读一遍，不会把别人刚加的歌清掉。清空与写入在一个事务里，读播放列表的请求
+// 不会看到清空了一半的列表。（与改动前一样不设过期时间，见 T-DB-03）
+func updatePlaylist(ctx context.Context, userID int64, change func([]PlaylistItem) ([]PlaylistItem, error)) error {
 	if RedisClient == nil {
 		return fmt.Errorf("Redis client not initialized")
 	}
 
-	items, err := GetPlaylist(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get playlist: %w", err)
-	}
-	if len(items) <= 1 {
-		return nil
-	}
-
-	rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
-	return writePlaylist(ctx, userID, items)
-}
-
-// reorderPlaylist 删歌后把位置重新从 0 编号
-func reorderPlaylist(ctx context.Context, userID int64) error {
-	items, err := GetPlaylist(ctx, userID)
-	if err != nil {
-		return err
-	}
-	return writePlaylist(ctx, userID, items)
-}
-
-// writePlaylist 按 items 的顺序整体重写播放列表，位置从 0 编号。清空与写入在一个事务里，
-// 期间读播放列表的请求不会看到清空了一半的列表。（与改动前一样不设过期时间，见 T-DB-03）
-func writePlaylist(ctx context.Context, userID int64, items []PlaylistItem) error {
 	key := GetPlaylistKey(userID)
-	members := make([]*redis.Z, 0, len(items))
-	for i, item := range items {
-		item.Position = i
-		member, err := json.Marshal(item)
+	rewrite := func(tx *redis.Tx) error {
+		items, err := readPlaylist(ctx, tx, key)
 		if err != nil {
-			return fmt.Errorf("failed to marshal playlist item: %w", err)
+			return err
 		}
-		members = append(members, &redis.Z{Score: float64(i), Member: member})
-	}
-	_, err := RedisClient.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Del(ctx, key)
-		if len(members) > 0 {
-			pipe.ZAdd(ctx, key, members...)
+		items, err = change(items)
+		if err != nil {
+			return err
+		}
+
+		members := make([]*redis.Z, 0, len(items))
+		for i, item := range items {
+			item.Position = i
+			member, err := json.Marshal(item)
+			if err != nil {
+				return fmt.Errorf("failed to marshal playlist item: %w", err)
+			}
+			members = append(members, &redis.Z{Score: float64(i), Member: member})
+		}
+		_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.Del(ctx, key)
+			if len(members) > 0 {
+				pipe.ZAdd(ctx, key, members...)
+			}
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("failed to rewrite playlist: %w", err)
 		}
 		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("failed to rewrite playlist: %w", err)
 	}
-	return nil
+
+	var err error
+	for attempt := 0; attempt < playlistUpdateAttempts; attempt++ {
+		err = RedisClient.Watch(ctx, rewrite, key)
+		if !errors.Is(err, redis.TxFailedErr) {
+			return err
+		}
+	}
+	return fmt.Errorf("playlist kept changing during %d rewrite attempts: %w", playlistUpdateAttempts, err)
 }

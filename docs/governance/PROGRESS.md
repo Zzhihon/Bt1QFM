@@ -1633,3 +1633,60 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS，负载 4.0–4.2）：`make check` 退出码 0，e2e 36/36 通过。`cache`、`server` 包的 4 个 Redis 测试用本机启动的 `redis-server` 实际运行。
 **未验证**：真实后端上的打乱（只在测试路由与真实 Redis 上验证）；CI 上共用 Redis 的运行（`TEST_REDIS_ADDR` 分支本机没有跑）。
+
+## 批次 47：删歌与打乱经过同一个带 WATCH 的整体重写（2026-12-24）
+
+**问题**（T-REL-10，批次 46 审查指出）：
+- 删歌后的重新编号和打乱都是先读列表、再在事务里整体重写。读到提交之间另一个请求加的歌会被清掉，加歌请求却返回成功。
+- 快速连删两首时，第一次删除后的重新编号可能把第二首写回去。
+- 删歌本身有三个特殊情况：
+  - 按 Redis 里原样的成员 `ZREM`（旧数据带已删除字段，重新序列化后字节不同）；
+  - 删除条数为 0 时报"被并发删除"；
+  - 只有删的不是最后一首才重新编号。
+
+**改动**（`cache/playlist_cache.go`）：
+- 新增 `updatePlaylist(ctx, userID, change)`：
+  - 在 `WATCH playlist:<userID>` 下读出列表，交给 `change`，按返回的顺序在一个 `MULTI/EXEC` 里 `DEL` 加 `ZADD`，位置从 0 编号；
+  - 读到提交之间列表被改过，`EXEC` 不执行，go-redis 返回 `redis.TxFailedErr`。这时从头重读，最多试 3 次（`playlistUpdateAttempts`），仍失败就返回错误，处理函数回 500。
+- `RemoveTrackFromPlaylist`：在列表里按来源与 ID 找到第一首匹配的歌，去掉后整体重写；找不到时报错，不写入。上面三个特殊情况连同 `reorderPlaylist`、`writePlaylist` 一并删除。
+- `ShufflePlaylist`：在 `change` 里 `rand.Shuffle`。
+- `GetPlaylist` 与 `updatePlaylist` 共用 `readPlaylist(ctx, redis.Cmdable, key)`。
+- `AddTrackToPlaylist` 去掉了永远不成立的 `redis.Nil` 判断（`ZRANGEBYSCORE` 对不存在的键返回空数组），新歌位置写成"现有最大位置加 1"的一个循环。
+
+**行为变化**：
+- 删的是最后一首、打乱只有一首的列表时，也会整体重写，过期时间被去掉（以前保留）。已并入 T-DB-03 待确认。
+- 删歌会把列表里其余的旧成员重写成当前结构，丢掉结构体里已经没有的字段。打乱从批次 46 起就是这样；返回播放列表时不读这些字段。
+
+**未处理**：两首歌同时加入仍可能拿到相同位置。两首都在，相对顺序不定。
+
+**测试**（真实 Redis）：
+- `TestUpdatePlaylistRetriesWhenPlaylistChangesConcurrently`：`change` 第一次被调用时用另一条连接加一首歌，要求 `change` 被调用 2 次，最终倒序结果包含新歌。
+- `TestUpdatePlaylistGivesUpWhenPlaylistKeepsChanging`：每次 `change` 都加一首歌并返回空列表，要求返回 `redis.TxFailedErr`、尝试 3 次，且清空列表的重写一次也没有提交（剩 3 首）。
+- 原有的删歌、旧成员删除、打乱 3 个测试不改断言，继续通过。
+
+**变异**，都被抓住：
+- 不 `WATCH` 键：两个新测试失败（`change` 只调用 1 次；列表一直变也不报错）；
+- 不重试：两个新测试失败；
+- 不重新编号（按旧位置作分数）：打乱测试与重试测试失败；
+- 删歌只比 ID 不比来源：删歌测试失败。
+- 包装重写错误时误用 `%v`（重试判断失效）：两个新测试失败。
+
+**独立审查**（general-purpose，只读）：没有发现这次改动引入的正确性问题。审查者对照 go-redis v8.11.5 源码确认：
+- `EXEC` 返回 nil 时，`TxFailedErr` 不经包装从 `Client.Watch` 返回，`errors.Is` 能匹配；
+- `Watch` 期间占用一条固定连接，连接坏掉时不会换一条没有 `WATCH` 的连接去执行 `EXEC`；
+- 每次尝试都重新分配切片，`slices.Delete`、`rand.Shuffle` 原地修改不会串到下一次；
+- 旧代码的 `redis.Nil` 分支本来就走不到，空列表时新旧代码都返回 nil，处理函数转成空数组。
+
+审查者还在本机跑了 `go test -race -count=1 -run Playlist -v ./cache`（退出码 0），并用 `go test -overlay` 复现了去掉 `WATCH`、只试 1 次两个变异，都被抓住。
+
+提出的问题与处理：
+1. 小回退：删最后一首、打乱只有一首的列表时，过期时间被去掉。已写进上面的"行为变化"，并入 T-DB-03。
+2. 小问题：重写失败的错误少了 `failed to rewrite playlist` 前缀。已用 `%w` 补上，变异确认包装后重试判断仍然有效。
+3. 新的失败方式："添加全部"逐首加歌期间，同一用户的打乱或删歌可能试满 3 次后返回 500。以前返回成功但丢歌。记为 T-PERF-09："添加全部"改为一次整体写入，等 T-DB-03 定下过期时间再做。
+4. 改动前就有：两首歌同时加入可能拿到相同位置。已写进上面的"未处理"。
+
+**验证**（本机 macOS，负载 3.6–4.0）：
+- `make check` 退出码 0，e2e 36/36 通过，`cache` 包的 5 个 Redis 测试用本机启动的 `redis-server` 实际运行；
+- 补上错误前缀后，`go test -race -count=1 -run Playlist ./cache` 退出码 0。
+
+**未验证**：真实后端上同一用户多个标签页的并发操作；CI 上共用 Redis 的运行。
