@@ -575,3 +575,33 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 这些场景是临时的 CDP 脚本，没有进入仓库的自动化测试；前端目前没有行为测试，登记为 T-WEB-08。
 未验证：iOS Safari 的原生 HLS 路径（本机没有该环境）。
+
+## 批次 22：前端浏览器端到端测试进入闸门（2026-12-23）
+
+**问题**（T-WEB-08）：前端只有类型检查和构建，没有任何行为测试。批次 19–21 修的问题（首屏体积、刷新后无法播放、过期挂载）
+都是用临时 CDP 脚本验证的，下次回归只能靠人工发现。
+
+**改动**：新增 `web/ui/e2e/`，以 `make web-e2e` 运行，并纳入 `make check` 与 CI 的 web job（CI 额外安装 ffmpeg，使用 ubuntu-latest 预装的 Google Chrome）：
+- `harness.mjs`：
+  - 用 `--remote-debugging-pipe` 启动 headless Chrome，CDP 消息走 fd 3/4，以 NUL 分隔。这样不依赖 Node 的 `WebSocket`（CI 用 Node 20，没有内置 WebSocket），也不占端口。
+  - 每个页面一个独立的浏览器上下文。
+  - ffmpeg 生成 AAC HLS 夹具（4 秒分片），由带 CORS 的静态服务提供。
+- `run.mjs`：用 vite 的 `build`/`preview` API 产出两份生产构建：
+  - 应用本身；
+  - 只暴露 `HlsAttachment` 的 `e2e/hls-harness.html`。vite dev 的 `listen` 把 `port: 0` 当成未设置、回退到 5173，所以不用 dev server。
+- 浏览器里拦截 `*/api/*`，测试只验证前端自身的行为，不依赖后端。
+- `Player` 的播放/暂停按钮加上 `aria-label`（`播放`/`暂停`），作为无障碍标签，也是测试的稳定选择器。
+
+| 测试 | 防的回归 | 变异验证（逐个植入） |
+|---|---|---|
+| 登录页首屏不下载 hls.js | 批次 21 | `PlayerContext` 静态导入 hls.js → 失败（按脚本内容里的 `hlsManifestParsed` 判断，不看块名） |
+| 懒加载路由按需拉取视图代码并渲染 | 批次 19 | 设置页改回静态导入 → 失败 |
+| 刷新后恢复进度，点播放从原进度继续 | 批次 20 | `Player` 重新渲染共享 ref 的 `<audio>` → 失败 |
+| HlsAttachment：从指定秒数起播 | 批次 21 | — |
+| HlsAttachment：下载 hls.js 期间再次挂载，先发起的作废 | 批次 21 | 去掉代次检查 → 失败 |
+| HlsAttachment：挂载完成前 detach，挂载作废 | 批次 21 | 去掉代次检查 → 失败 |
+
+第一版断言"登录页没有请求 `hls-*.js` 块"，被静态导入变异绕过：静态导入会把 hls.js 并进主包，块名就不存在了。现已改为检查脚本内容。
+
+**验证**（本机 macOS，Node 24.9，Chrome 159）：`make web-e2e` 退出码 0，6/6 通过，总耗时约 7 秒。
+未验证：CI（GitHub Actions 上的 Node 20 + Ubuntu Chrome）尚未实际运行过；harness 只用了 Node 18+ 的 API（`fetch`、私有字段）。

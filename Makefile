@@ -7,9 +7,9 @@
 GO_PACKAGES := ./...
 WEB_DIR     := web/ui
 
-.PHONY: check go-check go-fmt go-build go-vet go-test go-dead arch-check web-check web-install
+.PHONY: check go-check go-fmt go-build go-vet go-test go-dead arch-check web-check web-install web-e2e
 
-check: go-check web-check
+check: go-check web-check web-e2e
 
 go-check: go-fmt go-build go-vet go-test go-dead
 
@@ -43,3 +43,8 @@ web-install:
 # check-conventions：console.* 不得输出凭据；流 URL 只由 utils/stream.ts 拼接（均按 AST 判断）。
 web-check:
 	cd $(WEB_DIR) && node scripts/check-conventions.mjs src && yarn typecheck && yarn build
+
+# 浏览器端到端测试（web/ui/e2e）：真实 Chrome + ffmpeg 生成的 HLS 夹具，自带两份生产构建，后端接口全部拦截。
+# 需要本机有 Google Chrome（或用 CHROME_BIN 指定可执行文件）与 ffmpeg。
+web-e2e:
+	cd $(WEB_DIR) && node e2e/run.mjs

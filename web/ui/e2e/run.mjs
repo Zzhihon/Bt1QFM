@@ -1,0 +1,208 @@
+// 浏览器端到端测试，由 make web-e2e 运行。用法：node e2e/run.mjs（在 web/ui 下）
+//
+// 覆盖播放这条核心链路上真实出过的回归：
+// - 首屏不带 hls.js，懒加载路由按需拉取（批次 19、21）
+// - 刷新后恢复上次的歌曲与进度，点播放能出声并从原进度继续（批次 20）
+// - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
+//
+// 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
+import { build, preview } from 'vite';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launchChrome, makeHlsFixtures, makeTempDir, removeDir, serveStatic, sleep } from './harness.mjs';
+
+const webDir = fileURLToPath(new URL('..', import.meta.url));
+const BASE = '/1qfm';
+const blockedUrls = ['*/api/*'];
+
+const user = { id: 1, username: 'e2e', email: 'e2e@example.invalid' };
+const loggedIn = (extra = '') => `
+  if (!sessionStorage.getItem('e2e-seeded')) {
+    sessionStorage.setItem('e2e-seeded', '1');
+    localStorage.setItem('currentUser', ${JSON.stringify(JSON.stringify(user))});
+    localStorage.setItem('authToken', 'e2e-token');
+    ${extra}
+  }`;
+
+// hls.js 动态导入后的块：hls-<8 位哈希>.js（不含 harness 入口 hls-harness-<哈希>.js）
+const isHlsChunk = (url) => /\/assets\/hls-[\w-]{8}\.js$/.test(url);
+// 判断脚本里是否含有 hls.js 的代码（不看块名：静态导入会把它并进主包，块名就不存在了）。
+// 'hlsManifestParsed' 是 Hls.Events.MANIFEST_PARSED 的取值，只出现在 hls.js 内部。
+async function scriptsContainingHls(urls) {
+  const bodies = await Promise.all(urls.map(async (url) => [url, await (await fetch(url)).text()]));
+  return bodies.filter(([, body]) => body.includes('hlsManifestParsed')).map(([url]) => url);
+}
+
+const storedPlayer = `JSON.parse(localStorage.getItem('playerState') || 'null')`;
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+const tests = [
+  {
+    name: '登录页首屏不下载 hls.js',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({ blockedUrls });
+      await page.goto(`${app}${BASE}/login`);
+      await page.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
+      await sleep(500);
+      const hls = await scriptsContainingHls(page.scripts().filter((u) => u.startsWith(app)));
+      assert(hls.length === 0, `登录页加载的脚本里含有 hls.js：${hls.join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '懒加载路由按需拉取视图代码并渲染',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({ blockedUrls, initScript: loggedIn() });
+      await page.goto(`${app}${BASE}/settings`);
+      await page.waitFor(`document.body.innerText.includes('个人档案')`, '设置页渲染');
+      const chunks = page.scripts().filter((u) => /\/assets\/SettingsView-[^/]*\.js$/.test(u));
+      assert(chunks.length === 1, `应恰好请求一次 SettingsView 块，实际：${JSON.stringify(page.scripts())}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '刷新后恢复进度，点播放从原进度继续',
+    async run({ chrome, app, fixtures }) {
+      const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 20, playMode: 'sequential', playlist: [track] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '播放按钮出现');
+      // 等恢复路径把音源挂好（时长被写回即表示元数据已就绪），再像用户一样点播放
+      await page.waitFor(`${storedPlayer}?.duration > 19`, '恢复的音源加载出元数据');
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      const progressed = await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTime > 8 ? s.currentTime : 0; })()`,
+        '点播放后进度越过第 8 秒',
+        8000,
+      );
+      assert(progressed < 15, `进度应从第 7 秒继续，实际 ${progressed}`);
+      const rendered = await page.evaluate(`document.querySelectorAll('audio, video').length`);
+      assert(rendered === 0, `DOM 中不应渲染媒体元素，实际 ${rendered} 个`);
+      const firstSegment = page.requests.find((r) => r.url.startsWith(`${fixtures}/a/`) && r.url.endsWith('.ts'));
+      assert(firstSegment && !firstSegment.url.endsWith('/playlist0.ts'), `应从第 7 秒所在分片起拉，实际首个分片：${firstSegment?.url}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: 'HlsAttachment：从指定秒数起播',
+    async run({ chrome, harness, fixtures }) {
+      const result = await attachScenario({ chrome, harness, fixtures }, `
+        const ok = await h.attach(audio, '${fixtures}/a/playlist.m3u8', 5);
+        await new Promise((r) => audio.addEventListener('canplay', r, { once: true }));
+        const startedAt = audio.currentTime;
+        await audio.play();
+        await new Promise((r) => setTimeout(r, 1000));
+        return { ok, startedAt, now: audio.currentTime, duration: audio.duration };`);
+      assert(result.ok === true, `attach 应返回 true：${JSON.stringify(result)}`);
+      assert(Math.abs(result.startedAt - 5) < 0.5, `应从第 5 秒起播：${JSON.stringify(result)}`);
+      assert(result.now > result.startedAt, `播放后进度应前进：${JSON.stringify(result)}`);
+      assert(Math.round(result.duration) === 20, `应是 20 秒的夹具 A：${JSON.stringify(result)}`);
+    },
+  },
+  {
+    name: 'HlsAttachment：下载 hls.js 期间再次挂载，先发起的作废',
+    async run({ chrome, harness, fixtures }) {
+      const result = await attachScenario({ chrome, harness, fixtures }, `
+        const [first, second] = await Promise.all([
+          h.attach(audio, '${fixtures}/a/playlist.m3u8'),
+          h.attach(audio, '${fixtures}/b/playlist.m3u8'),
+        ]);
+        await new Promise((r) => audio.addEventListener('loadedmetadata', r, { once: true }));
+        return { first, second, duration: audio.duration };`);
+      assert(result.first === false && result.second === true, `先发起的应作废：${JSON.stringify(result)}`);
+      assert(Math.round(result.duration) === 30, `应播放 30 秒的夹具 B：${JSON.stringify(result)}`);
+      assert(!result.requested.some((u) => u.includes('/a/')), `作废的 A 不应产生请求：${result.requested.join(', ')}`);
+    },
+  },
+  {
+    name: 'HlsAttachment：挂载完成前 detach，挂载作废',
+    async run({ chrome, harness, fixtures }) {
+      const result = await attachScenario({ chrome, harness, fixtures }, `
+        const pending = h.attach(audio, '${fixtures}/a/playlist.m3u8');
+        h.detach();
+        const attached = await pending;
+        await new Promise((r) => setTimeout(r, 1000));
+        return { attached, readyState: audio.readyState };`);
+      assert(result.attached === false, `detach 之后挂载应作废：${JSON.stringify(result)}`);
+      assert(result.readyState === 0 && result.requested.length === 0, `元素不应加载任何音源：${JSON.stringify(result)}`);
+    },
+  },
+];
+
+// 在全新页面（hls.js 尚未下载）里驱动生产构建的 HlsAttachment；body 内可用 audio 与 h。
+async function attachScenario({ chrome, harness, fixtures }, body) {
+  const page = await chrome.newPage({ blockedUrls });
+  await page.goto(`${harness}${BASE}/e2e/hls-harness.html`);
+  await page.waitFor(`typeof window.HlsAttachment === 'function'`, 'harness 就绪');
+  assert(!page.scripts().some(isHlsChunk), '场景开始前 hls.js 不应已下载');
+  const value = await page.evaluate(`(async () => {
+    const { HlsAttachment } = window;
+    const audio = new Audio();
+    const h = new HlsAttachment();
+    ${body}
+  })()`);
+  assert(page.scripts().some(isHlsChunk), `场景应按需下载 hls.js，实际脚本：${page.scripts().join(', ')}`);
+  value.requested = page.requests.filter((r) => r.url.startsWith(fixtures)).map((r) => r.url);
+  assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+  await page.close();
+  return value;
+}
+
+async function main() {
+  const tmp = makeTempDir();
+  const cleanup = [() => removeDir(tmp)];
+  let failed = 0;
+  try {
+    makeHlsFixtures(join(tmp, 'fixtures'), [
+      { name: 'a', seconds: 20, frequency: 440 },
+      { name: 'b', seconds: 30, frequency: 880 },
+    ]);
+    const fixtureServer = await serveStatic(join(tmp, 'fixtures'));
+    cleanup.unshift(fixtureServer.close);
+
+    // 两份生产构建：应用本身（验证分块与首屏行为），以及只暴露 HlsAttachment 的 harness 入口
+    const serveBuild = async (name, input) => {
+      const outDir = join(tmp, name);
+      // harness 入口不含 React，vite.config 里的 react-vendor 手动分块会是空块
+      const onwarn = (warning, warn) => warning.message.includes('empty chunk') || warn(warning);
+      await build({ root: webDir, logLevel: 'error', build: { outDir, emptyOutDir: true, rollupOptions: { onwarn, ...(input && { input }) } } });
+      const server = await preview({ root: webDir, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+      cleanup.unshift(() => new Promise((r) => server.httpServer.close(r)));
+      return `http://127.0.0.1:${server.httpServer.address().port}`;
+    };
+    const app = await serveBuild('app');
+    const harness = await serveBuild('harness', join(webDir, 'e2e', 'hls-harness.html'));
+
+    const chrome = await launchChrome(join(tmp, 'chrome'));
+    cleanup.unshift(chrome.close);
+    console.log(`Chrome ${chrome.product}`);
+
+    const ctx = { chrome, app, harness, fixtures: fixtureServer.origin };
+    for (const test of tests) {
+      const started = Date.now();
+      try {
+        await test.run(ctx);
+        console.log(`PASS  ${test.name}  (${Date.now() - started}ms)`);
+      } catch (error) {
+        failed++;
+        console.log(`FAIL  ${test.name}\n      ${error.message.replaceAll('\n', '\n      ')}`);
+      }
+    }
+  } finally {
+    for (const step of cleanup) await step();
+  }
+  console.log(failed ? `\n${failed}/${tests.length} 个测试失败` : `\n全部 ${tests.length} 个测试通过`);
+  process.exit(failed ? 1 : 0);
+}
+
+await main();

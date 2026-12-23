@@ -1,0 +1,11 @@
+<!doctype html>
+<html>
+  <head><meta charset="UTF-8" /><title>HlsAttachment harness</title></head>
+  <body>
+    <!-- e2e 专用入口：与应用分开构建，只暴露 HlsAttachment，hls.js 仍按需动态导入 -->
+    <script type="module">
+      import { HlsAttachment } from '../src/utils/hls';
+      window.HlsAttachment = HlsAttachment;
+    </script>
+  </body>
+</html>

@@ -689,8 +689,9 @@ const Player: React.FC = () => {
                 <SkipBack className="h-6 w-6 md:h-5 md:w-5" />
               </button>
               
-              <button 
+              <button
                 onClick={togglePlayPause}
+                aria-label={playerState.isPlaying ? '暂停' : '播放'}
                 className="bg-cyber-primary rounded-full p-3 md:p-1.5 text-cyber-bg-darker hover:bg-cyber-hover-primary transition-colors"
               >
                 {playerState.isPlaying ? (
