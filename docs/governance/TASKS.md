@@ -59,6 +59,6 @@
 | ID | P | 状态 | 问题 | 方案 |
 |---|---|---|---|---|
 | T-TOOL-01 | P1 | DONE | 无 CI 质量闸门；`go build ./...` 失败；无测试 | 批次 0 |
-| T-TOOL-02 | P3 | TODO | `frontend-deploy.yml` 仍用非 immutable 安装 | 改为 `make web-install` |
-| T-TOOL-03 | P3 | TODO | `.air.toml`（Windows 专用路径）与 `reflex.conf` 两套热重载配置 | 保留一套 |
+| T-TOOL-02 | P3 | DONE | `frontend-deploy.yml` 仍用非 immutable 安装（`YARN_ENABLE_IMMUTABLE_INSTALLS: false`） | 改为 `make web-install` / `make web-check`，与 CI 同一入口 |
+| T-TOOL-03 | P3 | DONE | `.air.toml`（Windows 专用路径）与 `reflex.conf` 两套热重载配置 | 删除 `.air.toml`（`go.exe`、`tmp\\` 路径，自 2025-05 未改动），保留跨平台的 `reflex.conf` |
 | T-WEB-01 | P1 | TODO | 前端 `tsc --noEmit` 基线 90 个错误，构建不做类型检查 | 清零后在 `web-check` 加上 typecheck |

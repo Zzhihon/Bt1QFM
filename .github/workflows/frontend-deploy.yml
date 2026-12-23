@@ -30,15 +30,12 @@ jobs:
     - name: Enable Corepack (for Yarn 4)
       run: corepack enable
 
+    # 与 CI 共用 Makefile 入口：锁文件不一致时直接失败，而不是在部署时悄悄解析出新版本
     - name: Install dependencies
-      working-directory: web/ui
-      env:
-        YARN_ENABLE_IMMUTABLE_INSTALLS: false
-      run: yarn install
+      run: make web-install
 
     - name: Build
-      working-directory: web/ui
-      run: yarn build
+      run: make web-check
 
     - name: Package dist
       working-directory: web/ui
