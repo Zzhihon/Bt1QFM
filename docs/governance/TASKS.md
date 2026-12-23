@@ -32,6 +32,8 @@
 |---|---|---|---|---|
 | T-PERF-01 | P1 | TODO | `/api/netease/search` 对每条结果串行请求一次动态封面：延迟 = N × RTT（limit 最大 50） | 有界并发获取，结果顺序不变 |
 | T-PERF-02 | P1 | TODO | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02 |
+| T-PERF-03 | P2 | TODO | 每条 `master_report`（每房间每 5 s）与每次切歌都查一次 MySQL 取房间，只为拿到几乎不变的 `OwnerID` | 房间元数据按房间缓存在内存，转让房主/解散时失效 |
+| T-PERF-04 | P2 | TODO | 预热服务每 5 s `SCAN room:*:playback` 全量轮询 | 由 `master_report` 进度事件触发预热 |
 | T-PERF-D1 | P1 | DECIDE | 网易云播放链路：下载 `level=lossless`（FLAC，~30MB）→ ffmpeg 转 AAC 192k → 每个分片写 temp + Redis + MinIO 三份。见 `FIRST_PRINCIPLES.md` | 需要确认音质目标后再决定 |
 
 ## 结构熵（ARCH）
@@ -48,6 +50,7 @@
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
 | T-DEAD-01 | P2 | DOING | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0）；批次 2 后剩 34 个，批次 3 后剩 28 个 | 分批删除；`core/room`、`core/audio`、`cache/room_cache.go` 已清零 |
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
+| T-ARCH-D2 | P2 | DECIDE | 每个分片写 temp、Redis、MinIO 三份；Redis 缓存与分片的 `Cache-Control: max-age=31536000` 重复，且最占内存 | 去掉 Redis 分片缓存，改为 MinIO + HTTP 缓存；需确认部署是否有反向代理缓存。见 `FIRST_PRINCIPLES.md` §3.3 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
 | T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |
 
