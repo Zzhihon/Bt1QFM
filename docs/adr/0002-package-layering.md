@@ -33,6 +33,13 @@
 - `core/room -> core/netease`：房间内 `/netease` 命令搜索。
 - `config -> logger`：加载配置时提示 `.env` 缺失或解析失败。`logger` 不依赖任何内部包，且从包初始化起即可用（`InitLogger` 之前写 stderr），这条依赖不会成环。
 
+## 层内职责（批次 34 起）
+
+- HTTP 请求的解析与响应只写在 `server`：`core/*` 不出现 `http.ResponseWriter`（`TestCoreDoesNotServeHTTP`）。
+  `core` 的模块提供领域能力，例如 `core/netease` 只是网易云代理的客户端，`/api/netease/*` 的 handler 在 `server/netease_handler.go`。
+- 进程级单例只在入口（`server/server.go`、`cmd/`）构造、再注入：`config.Load` 与 `netease.NewClient`
+  登记在 `entryPointOnly`（`TestEntryPointOnlyConstructors`）。
+
 ## 棘轮规则（已完成使命）
 
 治理开始时用 `knownViolations` 记录已存在的违规（`db -> core/auth`、`core/netease -> core/audio`），

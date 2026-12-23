@@ -45,6 +45,7 @@ type Config struct {
 	MinioPath      string // 路径样式
 	// 网易云音乐API配置
 	NeteaseAPIURL string `env:"NETEASE_API_URL" default:"http://localhost:3000"`
+	NeteaseCookie string // 站点账号的 cookie，取会员音质的播放地址时使用
 	// AI Agent 配置
 	AgentAPIBaseURL  string
 	AgentAPIKey      string
@@ -133,6 +134,7 @@ func Load() *Config {
 		MinioPath:      getEnv("MINIO_PATH", "auto"),
 		// 网易云音乐API配置
 		NeteaseAPIURL: getEnv("NETEASE_API_URL", "http://localhost:3000"), // 默认使用本地代理
+		NeteaseCookie: getEnv("NETEASE_COOKIE", ""),
 		// AI Agent 配置
 		AgentAPIBaseURL:  getEnv("AGENT_API_BASE_URL", "https://one-api.ygxz.in/v1"),
 		AgentAPIKey:      getEnv("AGENT_API_KEY", ""),

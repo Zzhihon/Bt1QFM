@@ -1,96 +1,42 @@
 package netease
 
 import (
-	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
 
+// ErrSongNotFound 表示代理正常应答但没有这首歌
+var ErrSongNotFound = errors.New("未找到歌曲")
+
 // GetSongURL 获取歌曲的音频下载地址。只做这一次上游查询、没有副作用：它在播放的关键路径上，
 // 元数据入库见 RecordSong。
 func (c *Client) GetSongURL(songID string) (string, error) {
-	url := fmt.Sprintf("%s/song/url/v1?id=%s&level=lossless", c.BaseURL, songID)
-	logger.Info("[GetSongURL] 开始获取歌曲URL", logger.String("song_id", songID))
-
-	req, err := c.createRequest("GET", url)
-	if err != nil {
-		logger.Error("[GetSongURL] 创建请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	// 设置cookie确保返回正常码率的url
-	req.AddCookie(&http.Cookie{
-		Name:  "os",
-		Value: "pc",
-	})
-
-	// 发送请求
-	logger.Debug("[GetSongURL] 发送请求到网易云API", logger.String("song_id", songID))
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		logger.Error("[GetSongURL] 请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// 检查响应状态码
-	if resp.StatusCode != http.StatusOK {
-		logger.Error("[GetSongURL] 服务器返回错误状态码", logger.String("song_id", songID), logger.Int("status_code", resp.StatusCode))
-		return "", fmt.Errorf("API返回错误状态码: %d", resp.StatusCode)
-	}
-
-	// 读取原始响应数据
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		logger.Error("[GetSongURL] 读取响应失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("读取响应失败: %w", err)
-	}
-
-	// 重新创建响应体
-	resp.Body = io.NopCloser(bytes.NewBuffer(body))
-
 	var result struct {
 		Data []struct {
-			ID  int64  `json:"id"`
 			URL string `json:"url"`
 		} `json:"data"`
 		Code int    `json:"code"`
 		Msg  string `json:"msg,omitempty"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		logger.Error("[GetSongURL] 解析响应失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("解析响应失败: %w", err)
+	query := url.Values{"id": {songID}, "level": {"lossless"}}
+	if err := c.getJSON(asPCAccount, "/song/url/v1", query, &result); err != nil {
+		return "", err
 	}
-
-	// 检查API返回码
-	if result.Code != 200 {
-		logger.Error("[GetSongURL] API返回错误", logger.String("song_id", songID), logger.String("msg", result.Msg), logger.Int("code", result.Code))
+	switch {
+	case result.Code != 200:
 		return "", fmt.Errorf("API返回错误: %s (code: %d)", result.Msg, result.Code)
-	}
-
-	if len(result.Data) == 0 {
-		logger.Error("[GetSongURL] 未找到歌曲数据", logger.String("song_id", songID))
+	case len(result.Data) == 0:
 		return "", fmt.Errorf("未找到歌曲数据")
-	}
-
-	if result.Data[0].URL == "" {
-		logger.Warn("[GetSongURL] 歌曲URL为空，可能是版权限制", logger.String("song_id", songID))
+	case result.Data[0].URL == "":
 		return "", fmt.Errorf("歌曲URL为空，可能是版权限制")
 	}
-
-	logger.Info("[GetSongURL] 成功获取歌曲URL", logger.String("song_id", songID))
-
 	return result.Data[0].URL, nil
 }
 
@@ -155,79 +101,23 @@ func truncateChars(s string) string {
 	return string([]rune(s)[:maxColumnChars-3]) + "..."
 }
 
-// GetSongDetail 获取歌曲详情
-func (c *Client) GetSongDetail(songID string) (*model.NeteaseSong, error) {
-	url := fmt.Sprintf("%s/song/detail?ids=%s", c.BaseURL, songID)
-	logger.Info("[GetSongDetail] 开始获取歌曲详情", logger.String("song_id", songID))
-
-	req, err := c.createRequest("GET", url)
-	if err != nil {
-		logger.Error("[GetSongDetail] 创建请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return nil, fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		logger.Error("[GetSongDetail] 请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return nil, fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
+// GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。没有这首歌时返回 ErrSongNotFound
+func (c *Client) GetSongDetail(ids string) (*model.NeteaseSong, error) {
 	var result struct {
 		Songs []model.NeteaseSong `json:"songs"`
 		Code  int                 `json:"code"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		logger.Error("[GetSongDetail] 解析响应失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return nil, fmt.Errorf("解析响应失败: %w", err)
+	if err := c.getJSON(asAccount, "/song/detail", url.Values{"ids": {ids}}, &result); err != nil {
+		return nil, err
 	}
-
-	if len(result.Songs) > 0 {
-		logger.Info("[GetSongDetail] 成功获取歌曲详情", logger.String("song_id", songID))
-		return &result.Songs[0], nil
+	if result.Code != 200 || len(result.Songs) == 0 {
+		return nil, ErrSongNotFound
 	}
-
-	logger.Warn("[GetSongDetail] 未找到歌曲", logger.String("song_id", songID))
-	return nil, fmt.Errorf("未找到歌曲")
+	return &result.Songs[0], nil
 }
 
 // SearchSongs 搜索歌曲
 func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseSearchResult, error) {
-	params := url.Values{}
-	params.Set("keywords", keyword)
-	params.Set("limit", fmt.Sprintf("%d", limit))
-	params.Set("offset", fmt.Sprintf("%d", offset))
-
-	url := fmt.Sprintf("%s/search?%s", c.BaseURL, params.Encode())
-	logger.Info("[SearchSongs] 开始搜索歌曲",
-		logger.String("keyword", keyword),
-		logger.Int("limit", limit),
-		logger.Int("offset", offset))
-
-	req, err := c.createRequest("GET", url)
-	if err != nil {
-		logger.Error("[SearchSongs] 创建请求失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		logger.Error("[SearchSongs] 请求失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// 读取原始响应数据
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		logger.Error("[SearchSongs] 读取响应失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("读取响应失败: %w", err)
-	}
-
-	// 重新创建响应体
-	resp.Body = io.NopCloser(bytes.NewBuffer(body))
-
 	var result struct {
 		Result struct {
 			Songs []struct {
@@ -241,78 +131,49 @@ func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseS
 				Album struct {
 					ID     int64  `json:"id"`
 					Name   string `json:"name"`
-					PicID  int64  `json:"picId"`
-					PicUrl string `json:"picUrl"` // 添加专辑封面URL
+					PicUrl string `json:"picUrl"`
 				} `json:"album"`
 				Duration int `json:"duration"`
 			} `json:"songs"`
 			Total int `json:"songCount"`
 		} `json:"result"`
-		Code int `json:"code"`
+	}
+	query := url.Values{
+		"keywords": {keyword},
+		"limit":    {strconv.Itoa(limit)},
+		"offset":   {strconv.Itoa(offset)},
+	}
+	if err := c.getJSON(asAccount, "/search", query, &result); err != nil {
+		return nil, err
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		logger.Error("[SearchSongs] 解析响应失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	logger.Info("[SearchSongs] 搜索完成", logger.Int("songs_count", len(result.Result.Songs)))
-
-	// 转换结果
 	searchResult := &model.NeteaseSearchResult{
 		Total: result.Result.Total,
 		Songs: make([]model.NeteaseSong, len(result.Result.Songs)),
 	}
-
 	for i, song := range result.Result.Songs {
 		// 使用专辑封面URL，如果没有则使用第一个艺术家的图片
 		picURL := song.Album.PicUrl
-		if picURL == "" && len(song.Artists) > 0 && song.Artists[0].Img1v1Url != "" {
+		if picURL == "" && len(song.Artists) > 0 {
 			picURL = song.Artists[0].Img1v1Url
 		}
-
 		artists := make([]model.NeteaseArtist, len(song.Artists))
 		for j, artist := range song.Artists {
-			artists[j] = model.NeteaseArtist{
-				ID:   artist.ID,
-				Name: artist.Name,
-			}
+			artists[j] = model.NeteaseArtist{ID: artist.ID, Name: artist.Name}
 		}
-
 		searchResult.Songs[i] = model.NeteaseSong{
-			ID:      song.ID,
-			Name:    song.Name,
-			Artists: artists,
-			Album: model.NeteaseAlbum{
-				ID:     song.Album.ID,
-				Name:   song.Album.Name,
-				PicURL: picURL,
-			},
+			ID:       song.ID,
+			Name:     song.Name,
+			Artists:  artists,
+			Album:    model.NeteaseAlbum{ID: song.Album.ID, Name: song.Album.Name, PicURL: picURL},
 			Duration: song.Duration,
 		}
 	}
-
 	return searchResult, nil
 }
 
-// GetDynamicCover 获取歌曲动态封面
+// GetDynamicCover 获取歌曲动态封面的视频地址；歌曲没有动态封面时返回空串
 func (c *Client) GetDynamicCover(songID string) (string, error) {
-	url := fmt.Sprintf("%s/song/dynamic/cover?id=%s", c.BaseURL, songID)
-	logger.Info("[GetDynamicCover] 开始获取动态封面", logger.String("song_id", songID))
-
-	req, err := c.createRequest("GET", url)
-	if err != nil {
-		logger.Error("[GetDynamicCover] 创建请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("创建请求失败: %w", err)
-	}
-
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		logger.Error("[GetDynamicCover] 请求失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
 	var result struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -320,22 +181,11 @@ func (c *Client) GetDynamicCover(songID string) (string, error) {
 			VideoPlayURL string `json:"videoPlayUrl"`
 		} `json:"data"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		logger.Error("[GetDynamicCover] 解析响应失败", logger.String("song_id", songID), logger.ErrorField(err))
-		return "", fmt.Errorf("解析响应失败: %w", err)
+	if err := c.getJSON(asAccount, "/song/dynamic/cover", url.Values{"id": {songID}}, &result); err != nil {
+		return "", err
 	}
-
 	if result.Code != 200 {
-		logger.Error("[GetDynamicCover] API返回错误", logger.String("song_id", songID), logger.String("message", result.Message), logger.Int("code", result.Code))
 		return "", fmt.Errorf("API返回错误: %s (code: %d)", result.Message, result.Code)
 	}
-
-	if result.Data.VideoPlayURL == "" {
-		logger.Warn("[GetDynamicCover] 未找到动态封面", logger.String("song_id", songID))
-		return "", nil
-	}
-
-	logger.Info("[GetDynamicCover] 成功获取动态封面", logger.String("song_id", songID))
 	return result.Data.VideoPlayURL, nil
 }

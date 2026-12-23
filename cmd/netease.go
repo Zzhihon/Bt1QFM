@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"Bt1QFM/config"
 	"Bt1QFM/core/netease"
 
 	"github.com/spf13/cobra"
@@ -25,7 +26,8 @@ var neteaseCmd = &cobra.Command{
 			return errors.New("请输入要搜索的歌曲名称")
 		}
 
-		client := netease.NewClient()
+		cfg := config.Load()
+		client := netease.NewClient(cfg.NeteaseAPIURL, cfg.NeteaseCookie)
 
 		// 搜索歌曲
 		fmt.Printf("正在搜索: %s\n", searchKeyword)

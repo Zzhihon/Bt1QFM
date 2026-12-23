@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -170,8 +171,6 @@ func collectImports(t *testing.T, root string) map[string]map[string]bool {
 	return result
 }
 
-// TestNoStringContextKeys 禁止 ctx.Value("xxx") / context.WithValue(ctx, "xxx", v)。
-// 身份只能通过 auth.WithIdentity / auth.IdentityFrom 传递（ADR 0003）。
 // inspectGoFiles 解析模块内除 web/、node_modules/、隐藏目录以外的全部 .go 文件。
 func inspectGoFiles(t *testing.T, visit func(rel string, fset *token.FileSet, file *ast.File)) {
 	t.Helper()
@@ -206,6 +205,8 @@ func inspectGoFiles(t *testing.T, visit func(rel string, fset *token.FileSet, fi
 	}
 }
 
+// TestNoStringContextKeys 禁止 ctx.Value("xxx") / context.WithValue(ctx, "xxx", v)。
+// 身份只能通过 auth.WithIdentity / auth.IdentityFrom 传递（ADR 0003）。
 func TestNoStringContextKeys(t *testing.T) {
 	inspectGoFiles(t, func(_ string, fset *token.FileSet, file *ast.File) {
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -235,9 +236,60 @@ func TestNoStringContextKeys(t *testing.T) {
 	})
 }
 
-// TestConfigLoadedOnlyAtEntryPoints：配置在进程入口加载一次再注入。
-// 运行中调用 config.Load() 会重读 .env、打印日志，并让同一进程里出现多份可能不一致的配置。
-func TestConfigLoadedOnlyAtEntryPoints(t *testing.T) {
+// packageRefs 对 file 里每处对包级标识符的引用调用 visit(导入路径, 标识符, 位置)。
+// 按导入路径而不是源码里的包名识别：别名导入（ne "Bt1QFM/core/netease"）照样识别，
+// 本包内不带包名的引用记为本包的路径。取函数值（mk := netease.NewClient）与调用一样算引用。
+// 不处理局部变量遮蔽导入名（需要类型信息），这类写法在本仓库不存在。
+func packageRefs(rel string, file *ast.File, visit func(importPath, name string, pos token.Pos)) {
+	imports := map[string]string{} // 文件内使用的包名 -> 导入路径
+	for _, spec := range file.Imports {
+		importPath, _ := strconv.Unquote(spec.Path.Value)
+		name := path.Base(importPath)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		imports[name] = importPath
+	}
+	self := modulePath
+	if dir := path.Dir(rel); dir != "." {
+		self += "/" + dir
+	}
+
+	skip := map[*ast.Ident]bool{} // 声明处与选择器右侧的标识符不是本包引用
+	for _, d := range file.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok {
+			skip[fn.Name] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			skip[n.Sel] = true
+			if x, ok := n.X.(*ast.Ident); ok {
+				if importPath, ok := imports[x.Name]; ok {
+					skip[x] = true
+					visit(importPath, n.Sel.Name, n.Pos())
+				}
+			}
+		case *ast.Ident:
+			if !skip[n] {
+				visit(self, n.Name, n.Pos())
+			}
+		}
+		return true
+	})
+}
+
+// entryPointOnly 列出只能在进程入口（server/server.go、cmd/）调用一次、再注入给各模块的构造函数。
+var entryPointOnly = map[string]string{
+	// 运行中调用会重读 .env、打印日志，并让同一进程里出现多份可能不一致的配置
+	modulePath + "/config.Load": "inject *config.Config instead",
+	// 每个模块各建一个客户端时，各自从环境变量取地址与 cookie，连接池也各占一份
+	modulePath + "/core/netease.NewClient": "inject the *netease.Client built in server/server.go instead",
+}
+
+// TestEntryPointOnlyConstructors：entryPointOnly 里的函数只在进程入口引用。
+func TestEntryPointOnlyConstructors(t *testing.T) {
 	isEntryPoint := func(rel string) bool {
 		return rel == "server/server.go" || strings.HasPrefix(rel, "cmd/")
 	}
@@ -245,19 +297,28 @@ func TestConfigLoadedOnlyAtEntryPoints(t *testing.T) {
 		if isEntryPoint(rel) || strings.HasSuffix(rel, "_test.go") {
 			return
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if hint, ok := entryPointOnly[importPath+"."+name]; ok {
+				t.Errorf("%s: %s.%s outside entry points; %s", fset.Position(pos), path.Base(importPath), name, hint)
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "Load" {
-				return true
+		})
+	})
+}
+
+// serverSideHTTP 是只在 HTTP 服务端出现的 net/http 标识符
+var serverSideHTTP = map[string]bool{"ResponseWriter": true, "Handler": true, "HandlerFunc": true, "ServeMux": true}
+
+// TestCoreDoesNotServeHTTP：HTTP 的路由与响应只写在 server 层（ADR 0002）；
+// core 的模块提供领域能力，由 server 的 handler 调用。core 可以作为客户端发 HTTP 请求。
+func TestCoreDoesNotServeHTTP(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "core/") || strings.HasSuffix(rel, "_test.go") {
+			return
+		}
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if importPath == "net/http" && serverSideHTTP[name] {
+				t.Errorf("%s: http.%s in core; move the handler to server/", fset.Position(pos), name)
 			}
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "config" {
-				t.Errorf("%s: config.Load() outside entry points; inject *config.Config instead", fset.Position(call.Pos()))
-			}
-			return true
 		})
 	})
 }

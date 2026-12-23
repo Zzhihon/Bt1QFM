@@ -26,13 +26,13 @@ type RoomManager struct {
 	maxMembers    int
 }
 
-// NewRoomManager 创建房间管理器；streams 用于在房主的歌快放完时预热下一首
-func NewRoomManager(repo repository.RoomRepository, roomCache *cache.RoomCache, hub *RoomHub, streams StreamPreparer) *RoomManager {
+// NewRoomManager 创建房间管理器；streams 用于在房主的歌快放完时预热下一首，neteaseClient 用于房间内的 /netease 搜歌
+func NewRoomManager(repo repository.RoomRepository, roomCache *cache.RoomCache, hub *RoomHub, streams StreamPreparer, neteaseClient *netease.Client) *RoomManager {
 	return &RoomManager{
 		repo:          repo,
 		cache:         roomCache,
 		hub:           hub,
-		neteaseClient: netease.NewClient(),
+		neteaseClient: neteaseClient,
 		preheater:     newPreheater(streams),
 		maxMembers:    10,
 	}

@@ -47,7 +47,7 @@ flowchart LR
 |---|---|---|
 | 分片时长 | 4 s | `core/audio/pipeline_processor.go` `hlsSegmentSeconds` |
 | 开始播放所需连续分片 | 转码中 2 个 / 完成后 1 个 | `core/audio/progressive_hls.go` |
-| 网易云下载音质 | `level=lossless`（FLAC，约 30 MB/首，估算） | `core/netease/song.go:24` |
+| 网易云下载音质 | `level=lossless`（FLAC，约 30 MB/首，估算） | `core/netease/song.go:28` |
 | 转码输出 | AAC 192 kbps（约 5 MB/首，估算） | `core/audio/ffmpeg_processor.go` |
 | temp 目录保留 | 900 s | `core/audio/stream_handler.go` `processStream` |
 | Redis 分片 TTL | 1800 s | `core/audio/pipeline_processor.go` |

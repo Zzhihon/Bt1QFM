@@ -987,3 +987,77 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
 **未验证**：真实 WebSocket 下的权限变更（房主转让、`canControl` 授予或收回）只经过 `RoomPlaylistUpdate` 事件这一入口，e2e 直接派发该事件，未经过 RoomContext。
+
+## 批次 34：网易云客户端与接口分层，全进程只用一个客户端（2026-12-24）
+
+**问题**（T-NET-01）：
+- `core/netease` 同时是网易云代理的客户端和 `/api/netease/*` 的 HTTP handler。7 个 handler 写在 core 里，其中 4 个绕过客户端的方法：
+  - `HandleSongDetail` 自己发请求，并定义了一个与 `model.NeteaseSong` 完全相同的临时结构体；
+  - 收藏类的 3 个 handler 直接调 `h.client.HTTPClient.Get` 拼 URL。
+- 进程里有 5 个 `netease.Client`：`server.go`、`NeteaseHandler`、`RoomManager`、`NeteasePlugin` 各建一个，`cmd` 再建一个。
+  - 地址分别取自配置或 `os.Getenv`，`NeteasePlugin` 还取了两次；
+  - cookie 在每次请求时读环境变量，未设置时每次请求都打一条警告。
+- 只有一部分请求带站点账号的 cookie，而且这条区分只是因为写法不同才存在：
+  - 收藏类查询（`/user/playlist`、`/get/userids`、`/playlist/detail`、`/playlist/track/all`）与歌词用 `HTTPClient.Get`，不带 cookie；
+  - 其余请求经 `createRequest`，带 cookie。
+
+  这条区分是必要的：收藏类接口的 uid 或歌单 id 由任意访客填写。代理会把请求里的 cookie 转发给网易云，带上站点账号的 cookie，任何人都能看到这个账号的私密歌单。可是代码里没有任何地方写明这一点，下一个把它们"统一成 `createRequest`"的人就会造成泄露。
+
+**改动**：
+- `core/netease` 只剩客户端：
+  - 字段全部不导出，与代理通信只能经由 `Client.getJSON(access, path, query, out)`；
+  - `access` 有三个值：`asAccount`、`asPCAccount`（取播放地址时加 `os=pc`）、`anonymous`，原来每条请求带什么请求头、哪些带 cookie 都原样保留；
+  - 业务 `code` 仍由各方法自己检查（收藏类接口要把代理的响应原样转给前端）；
+  - 新增 `UserPlaylists`、`UserIDs`、`GetPlaylist` 三个方法与 `ErrSongNotFound`。`GetPlaylist` 的两次上游请求并发进行；
+  - 删除 `SetBaseURL`、`createRequest`、注释掉的 `HandleError`、`parseLimit`，以及 handler 里没有用到的 `config` 字段。
+- `NewClient(baseURL, cookie)`：`config` 新增 `NeteaseCookie`，取自 `NETEASE_COOKIE`。
+  - `server.go` 建唯一实例，注入流处理器、接口、`NewNeteasePlugin(client)`、`NewMusicAgent(cfg, plugin)`、`NewRoomManager(..., client)`；
+  - `NewChatHandler` 改为接收建好的 `*agent.MusicAgent`；
+  - `cmd netease` 改用 `config.Load()`，与其他子命令一致，`.env` 里的地址和 cookie 也随之生效。
+- `server/netease_handler.go`：7 个 handler 改为未导出方法，响应统一用 `writeJSON`；收藏类接口共用 `writeNeteaseData`。
+- archtest：
+  - `TestConfigLoadedOnlyAtEntryPoints` 推广为 `TestEntryPointOnlyConstructors`，按 `entryPointOnly` 表检查，现在登记了 `config.Load` 与 `netease.NewClient`；
+  - 新增 `TestCoreDoesNotServeHTTP`：`core/*` 不出现 `http.ResponseWriter`、`Handler`、`HandlerFunc`、`ServeMux`；
+  - 两条规则共用 `packageRefs`，按导入路径而不是源码里的包名识别引用：别名导入、包内不带包名的调用、取函数值都能识别。审查指出旧写法这三种情况都能绕过，旧规则还会把名为 `config` 的变量误判；
+  - 顺带把放错位置的 `TestNoStringContextKeys` 注释移回原处；
+  - ADR 0002 新增"层内职责"一节。
+
+**对外契约**：各接口的状态码、JSON 结构与字段名不变。有意的变化如下：
+- 去掉 handler 里各自设置的 `Access-Control-Allow-Origin: *`，全局 CORS 中间件本来就会设置；
+- 歌词接口参数错误的响应从 `text/plain` 改为 `application/json`，内容相同；
+- 歌单详情的歌曲不再附加恒为 `false` 的 `processing` 字段（前端不读）；
+- 收藏类接口把代理的 JSON 原样转发，不再解码成 map 再编码：键的顺序跟随代理，大整数不再经过 float64；
+- `song/detail` 的 `ids` 改为经 URL 编码后转发，原来是解码后原样拼进 URL（可以借 `&` 注入额外参数）；
+- 取播放地址与歌词不再单独检查 HTTP 状态码，和其他接口一样以响应体里的 `code` 为准。代理把 `code` 映射为 HTTP 状态，两者不一致的组合实际上碰不到。
+
+**测试**（`server/netease_handler_test.go`，httptest 实现的上游）：
+- 原有的动态封面并发测试随 handler 一起迁移；
+- `TestNeteaseRequestsUseTheRightIdentity`：调用每个接口与 `GetSongURL`，检查各路径收到的 Cookie；
+- `TestPlaylistDetailReturnsAllTracks` / `TestPlaylistDetailFailsWithoutPlaylistInfo`；
+- `TestUserQueriesForwardTheUpstreamBody`；
+- `TestSongDetailContract`：找到、找不到（200 且 `success: false`）、上游不可达（500）三种情况；
+- `TestLyricFailureKeepsTheLyricShape`；
+- `TestPlaylistDetailToleratesOddTrackShapes`：歌曲列表不是数组时按空歌单返回，与原来一致。
+
+**变异**（11 个，全部被抓住，还原后 `diff -r` 一致）：
+- 用户歌单带 cookie；
+- 歌单详情保留部分歌曲；
+- 在 `core/room` 里新建客户端；
+- 在 core 里写 handler；
+- 找不到歌曲返回 500；
+- 取播放地址不带 `os=pc`；
+- 审查给出的 4 种绕过：别名导入、包内默认客户端、取函数值、`nethttp` 别名下的 handler；
+- 歌曲列表重新按严格形状解析。
+
+**独立审查**：
+- 审查方法：把 HEAD 与工作树各复制一份，用同一个 httptest 上游跑 38 个场景，逐个比较状态码、Content-Type、响应体，以及上游收到的 Cookie、User-Agent、query。
+- 结论：没有会影响生产的回归。9 个上游路径的身份与原来一致，前端读到的字段全部仍在，`-race` 下没有数据竞争。
+- 指出的问题：
+  - 歌单详情对上游形状变严，已修；
+  - 上面那条 HTTP 状态码的变化，已记录；
+  - archtest 可以被绕过，已修；
+  - 一个改动前就存在的前端问题，记为 T-WEB-19。
+- 审查还发现旧代码在 `/playlist/track/all` 的歌曲里出现 `null` 时会因类型断言 panic，现在原样转发。
+
+**验证**（本机 macOS）：`make go-check` 退出码 0。
+**未验证**：真实的 NeteaseCloudMusicApi 代理与网易云账号。cookie 的转发行为依据代理的已知实现，测试里由 httptest 上游代替。

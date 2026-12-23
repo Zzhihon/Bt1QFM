@@ -15,6 +15,7 @@ import (
 	"Bt1QFM/core/audio"
 	"Bt1QFM/core/auth"
 	"Bt1QFM/core/netease"
+	"Bt1QFM/core/plugin"
 	"Bt1QFM/core/room"
 	"Bt1QFM/db"
 	"Bt1QFM/logger"
@@ -89,9 +90,9 @@ func Start() {
 	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
 	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
 
-	// 网易云客户端：流处理器用它解析歌曲下载地址；解析成功的歌曲在后台记录元数据（加入歌单时读取），不拖慢首个分片
-	neteaseClient := netease.NewClient()
-	neteaseClient.SetBaseURL(cfg.NeteaseAPIURL)
+	// 进程里唯一的网易云客户端，注入给流处理器、接口、AI 助手与房间。
+	// 流处理器用它解析歌曲下载地址；解析成功的歌曲在后台记录元数据（加入歌单时读取），不拖慢首个分片
+	neteaseClient := netease.NewClient(cfg.NeteaseAPIURL, cfg.NeteaseCookie)
 	streamProcessor := audio.NewStreamProcessor(cfg, func(songID string) (string, error) {
 		songURL, err := neteaseClient.GetSongURL(songID)
 		if err == nil {
@@ -120,7 +121,7 @@ func Start() {
 	// 初始化处理器
 	apiHandler := NewAPIHandler(trackRepo, userRepo, albumRepo, streamProcessor, cfg)
 	authHandler := NewAuthHandler(userRepo, tokens)
-	neteaseHandler := netease.NewNeteaseHandler(cfg.NeteaseAPIURL, cfg)
+	neteaseHandler := newNeteaseHandler(neteaseClient)
 	userHandler := NewUserHandler(userRepo)
 	announcementHandler := NewAnnouncementHandler(announcementRepo)
 
@@ -139,7 +140,7 @@ func Start() {
 		logger.Float64("temperature", agentConfig.Temperature),
 		logger.String("apiBaseURL", agentConfig.APIBaseURL))
 
-	chatHandler := NewChatHandler(chatRepo, agentConfig)
+	chatHandler := NewChatHandler(chatRepo, agent.NewMusicAgent(agentConfig, plugin.NewNeteasePlugin(neteaseClient)))
 
 	// 🏠 初始化房间系统
 	logger.Info("初始化房间系统...")
@@ -147,7 +148,7 @@ func Start() {
 	roomCache := cache.NewRoomCache()
 	roomHub := room.NewRoomHub()
 	go roomHub.Run() // 启动 Hub 主循环
-	roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub, streamProcessor)
+	roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub, streamProcessor, neteaseClient)
 	roomHandler := NewRoomHandler(roomManager)
 	logger.Info("房间系统初始化完成")
 
@@ -173,14 +174,14 @@ func Start() {
 	})
 
 	// 网易云音乐相关的API端点
-	router.HandleFunc("/api/netease/search", neteaseHandler.HandleSearch).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/song/detail", neteaseHandler.HandleSongDetail).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/song/dynamic/cover", neteaseHandler.HandleDynamicCover).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/lyric/new", neteaseHandler.HandleLyricNew).Methods(http.MethodGet)
-	// 新增网易云收藏相关接口
-	router.HandleFunc("/api/netease/user/playlist", neteaseHandler.HandleUserPlaylists).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/get/userids", neteaseHandler.HandleGetUserIDs).Methods(http.MethodGet)
-	router.HandleFunc("/api/netease/playlist/detail", neteaseHandler.HandlePlaylistDetail).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/search", neteaseHandler.search).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/song/detail", neteaseHandler.songDetail).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/song/dynamic/cover", neteaseHandler.dynamicCover).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/lyric/new", neteaseHandler.lyric).Methods(http.MethodGet)
+	// 网易云收藏：按 uid、昵称或歌单 id 查询，客户端以匿名身份请求
+	router.HandleFunc("/api/netease/user/playlist", neteaseHandler.userPlaylists).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/get/userids", neteaseHandler.userIDs).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/playlist/detail", neteaseHandler.playlistDetail).Methods(http.MethodGet)
 
 	// API Endpoints
 	router.HandleFunc("/api/tracks", requireAuth(apiHandler.GetTracksHandler)).Methods(http.MethodGet)

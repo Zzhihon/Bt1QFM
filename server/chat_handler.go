@@ -37,10 +37,10 @@ const (
 )
 
 // NewChatHandler creates a new ChatHandler.
-func NewChatHandler(chatRepo repository.ChatRepository, agentConfig *agent.MusicAgentConfig) *ChatHandler {
+func NewChatHandler(chatRepo repository.ChatRepository, musicAgent *agent.MusicAgent) *ChatHandler {
 	return &ChatHandler{
 		chatRepo:   chatRepo,
-		musicAgent: agent.NewMusicAgent(agentConfig),
+		musicAgent: musicAgent,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096, // 增加读缓冲
 			WriteBufferSize: 4096, // 增加写缓冲

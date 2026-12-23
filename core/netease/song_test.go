@@ -29,8 +29,7 @@ func TestGetSongURLIsASingleSideEffectFreeLookup(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient()
-	c.SetBaseURL(srv.URL)
+	c := NewClient(srv.URL, "")
 	got, err := c.GetSongURL("186016")
 	if err != nil {
 		t.Fatalf("GetSongURL: %v", err)

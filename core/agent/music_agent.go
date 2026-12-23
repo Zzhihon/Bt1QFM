@@ -272,14 +272,14 @@ const MusicAgentSystemPrompt = `你是1QFM音乐电台的AI助手"小Q"。
 2. 标签必须在回复末尾
 3. 绝对不要输出 "/netease" 这个词！`
 
-// NewMusicAgent creates a new music agent.
-func NewMusicAgent(config *MusicAgentConfig) *MusicAgent {
+// NewMusicAgent creates a new music agent; musicPlugin 用于按 AI 回复里的关键词搜歌
+func NewMusicAgent(config *MusicAgentConfig, musicPlugin plugin.MusicPlugin) *MusicAgent {
 	return &MusicAgent{
 		config: config,
 		httpClient: &http.Client{
 			Timeout: 120 * time.Second, // Longer timeout for streaming
 		},
-		musicPlugin: plugin.NewNeteasePlugin(),
+		musicPlugin: musicPlugin,
 	}
 }
 

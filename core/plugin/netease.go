@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"fmt"
-	"os"
 
 	"Bt1QFM/core/netease"
 	"Bt1QFM/logger"
@@ -15,18 +14,8 @@ type NeteasePlugin struct {
 }
 
 // NewNeteasePlugin 创建网易云音乐插件
-func NewNeteasePlugin() *NeteasePlugin {
-	client := netease.NewClient()
-
-	// 从环境变量获取 API URL
-	baseURL := os.Getenv("NETEASE_API_URL")
-	if baseURL != "" {
-		client.SetBaseURL(baseURL)
-	}
-
-	return &NeteasePlugin{
-		client: client,
-	}
+func NewNeteasePlugin(client *netease.Client) *NeteasePlugin {
+	return &NeteasePlugin{client: client}
 }
 
 // Search 搜索歌曲
