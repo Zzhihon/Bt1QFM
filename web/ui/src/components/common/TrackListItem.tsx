@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Track } from '../../types';
 import { Music2, PlayCircle, PauseCircle, Plus, Trash2 } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
-import { streamPlaylistUrl } from '../../utils/stream';
 
 interface TrackListItemProps {
   track: Track;
@@ -23,11 +22,7 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onDelete
   // 判断是否当前播放
   const isPlaying = isSelected && playerState.isPlaying;
 
-  const handlePlay = () => {
-    // 统一获取 track ID，支持不同的 ID 字段
-    const trackId = track.id || track.trackId || (track as any).neteaseId;
-    playTrack({ ...track, hlsPlaylistUrl: track.hlsPlaylistUrl || streamPlaylistUrl('local', trackId) });
-  };
+  const handlePlay = () => playTrack(track);
 
   const handleDeleteClick = (e: React.MouseEvent) => {
     e.stopPropagation();

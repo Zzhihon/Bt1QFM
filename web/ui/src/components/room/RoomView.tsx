@@ -10,7 +10,7 @@ import RoomCreate from './RoomCreate';
 import RoomJoin from './RoomJoin';
 import MyRoomList from './MyRoomList';
 import ConnectionStatusIndicator from '../common/ConnectionStatusIndicator';
-import type { MasterSyncData, MasterModeData, Track, SongChangeData } from '../../types';
+import type { MasterSyncData, MasterModeData, SongChangeData } from '../../types';
 import {
   Users,
   Music2,
@@ -22,7 +22,7 @@ import {
   Headphones,
   MessageCircle,
 } from 'lucide-react';
-import { streamPlaylistUrl } from '../../utils/stream';
+import { roomSongIdOf, roomSongToTrack, trackStreamUrl } from '../../utils/stream';
 
 const RoomView: React.FC = () => {
   useAuth();
@@ -50,7 +50,6 @@ const RoomView: React.FC = () => {
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false); // 是否正在同步中
   const masterSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastSyncRef = useRef<{ songId: string; position: number } | null>(null);
   const lastReportedTrackIdRef = useRef<string | null>(null); // 上次上报的歌曲ID
   const songChangeSilenceRef = useRef(false); // 切歌静默期标记，避免 song_change 后被 master_sync 覆盖
   const songChangeSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 静默期定时器
@@ -175,14 +174,14 @@ const RoomView: React.FC = () => {
     if (!currentTrack) return null;
     const audio = audioRef?.current;
     return {
-      songId: String(currentTrack.id || currentTrack.neteaseId),
+      songId: roomSongIdOf(currentTrack),
       songName: currentTrack.title,
       artist: currentTrack.artist || '',
       cover: currentTrack.coverArtPath || '',
       duration: Math.round((audio && Number.isFinite(audio.duration) ? audio.duration : 0) * 1000), // 转为毫秒
       position: audio ? audio.currentTime : 0,
       isPlaying: audio ? !audio.paused : isPlaying,
-      hlsUrl: currentTrack.hlsPlaylistUrl || '',
+      hlsUrl: trackStreamUrl(currentTrack) || '',
     };
   }, [audioRef]);
 
@@ -258,23 +257,19 @@ const RoomView: React.FC = () => {
   }, [isOwner, isConnected, currentRoom, myMember?.mode, audioRef, buildSyncData, reportMasterPlayback]);
 
   // 监听歌曲变化，房主立即上报
+  const playingSongId = roomSongIdOf(playerState.currentTrack);
   useEffect(() => {
-    if (!isOwner || !isConnected || myMember?.mode !== 'listen' || !playerState.currentTrack) return;
+    if (!isOwner || !isConnected || myMember?.mode !== 'listen' || !playingSongId) return;
+    if (lastReportedTrackIdRef.current === playingSongId) return;
+    console.log('[房主上报] 切换歌曲:', playingSongId);
+    lastReportedTrackIdRef.current = playingSongId;
 
-    const currentTrackId = String(playerState.currentTrack.id || playerState.currentTrack.neteaseId);
-
-    // 歌曲变化时立即上报
-    if (lastReportedTrackIdRef.current !== currentTrackId) {
-      console.log('[房主上报] 切换歌曲:', currentTrackId);
-      lastReportedTrackIdRef.current = currentTrackId;
-
-      const syncData = buildSyncData();
-      if (syncData) {
-        syncData.position = 0; // 新歌从头开始
-        reportMasterPlayback(syncData);
-      }
+    const syncData = buildSyncData();
+    if (syncData) {
+      syncData.position = 0; // 新歌从头开始
+      reportMasterPlayback(syncData);
     }
-  }, [isOwner, isConnected, myMember?.mode, playerState.currentTrack?.id, playerState.currentTrack?.neteaseId, buildSyncData, reportMasterPlayback]);
+  }, [isOwner, isConnected, myMember?.mode, playingSongId, buildSyncData, reportMasterPlayback]);
 
   // 监听房主模式变更事件
   useEffect(() => {
@@ -364,24 +359,14 @@ const RoomView: React.FC = () => {
     const syncData = event.detail;
     const audio = audioRef?.current;
 
-    // 检查是否需要切换歌曲
-    const currentSongId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
-    if (syncData.songId !== currentSongId && syncData.songId) {
+    // 检查是否需要切换歌曲：按房主那首歌的来源与 ID 比较（本地歌的来源只在 hlsUrl 里）
+    const masterTrack = roomSongToTrack(syncData);
+    const masterSongId = roomSongIdOf(masterTrack);
+    if (masterSongId && masterSongId !== roomSongIdOf(playerState.currentTrack)) {
       // 需要切换歌曲 - 这是重要的同步操作
       setIsSyncing(true);
       console.log('[听歌模式] 切换歌曲:', syncData.songName);
-      const trackData: Track = {
-        id: syncData.songId,
-        neteaseId: Number(syncData.songId) || undefined,
-        title: syncData.songName,
-        artist: syncData.artist,
-        album: '',
-        coverArtPath: syncData.cover || '',
-        hlsPlaylistUrl: syncData.hlsUrl || streamPlaylistUrl('netease', syncData.songId),
-        position: 0,
-        source: 'netease',
-      };
-      playTrack(trackData);
+      playTrack(masterTrack);
       // 切换歌曲后需要等待加载完成再 seek 和同步播放状态
       setTimeout(() => {
         seekTo(syncData.position);
@@ -413,12 +398,6 @@ const RoomView: React.FC = () => {
         }
       }
     }
-
-    // 更新最后同步记录
-    lastSyncRef.current = {
-      songId: syncData.songId,
-      position: syncData.position,
-    };
   }, [isOwner, myMember?.mode, playerState.currentTrack, audioRef, playTrack, seekTo, pauseTrack, resumeTrack]);
 
   // 处理切歌同步消息的回调（来自任何有权限用户的切歌）
@@ -429,11 +408,12 @@ const RoomView: React.FC = () => {
     if (!shouldHandle) return;
 
     const songData = event.detail;
-    const currentSongId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
+    const nextTrack = roomSongToTrack(songData);
+    const nextSongId = roomSongIdOf(nextTrack);
 
     // 检查是否是自己发起的切歌（避免重复处理）
     // 注意：切歌者的本地已经开始播放了，不需要再同步
-    if (songData.songId === currentSongId) {
+    if (nextSongId === roomSongIdOf(playerState.currentTrack)) {
       console.log('[切歌同步] 同一首歌，跳过');
       return;
     }
@@ -455,7 +435,7 @@ const RoomView: React.FC = () => {
     // 如果是房主，立即暂停上报，避免在切歌过程中上报旧状态
     // 这必须在 playTrack 之前设置，因为 playTrack 可能会触发上报事件
     if (isOwner) {
-      lastReportedTrackIdRef.current = songData.songId;
+      lastReportedTrackIdRef.current = nextSongId;
       masterReportPausedRef.current = true;
       console.log('[房主] 收到切歌，暂停上报');
 
@@ -469,7 +449,7 @@ const RoomView: React.FC = () => {
         console.log('[房主] 切歌完成，恢复上报');
         // 恢复后立即上报一次新状态
         const newSyncData = buildSyncData();
-        if (newSyncData && newSyncData.songId === songData.songId) {
+        if (newSyncData && newSyncData.songId === nextSongId) {
           reportMasterPlayback(newSyncData);
         }
       }, 3000);
@@ -478,18 +458,7 @@ const RoomView: React.FC = () => {
     setIsSyncing(true);
 
     // 切换到新歌曲
-    const trackData: Track = {
-      id: songData.songId,
-      neteaseId: Number(songData.songId) || undefined,
-      title: songData.songName,
-      artist: songData.artist,
-      album: '',
-      coverArtPath: songData.cover || '',
-      hlsPlaylistUrl: songData.hlsUrl || streamPlaylistUrl('netease', songData.songId),
-      position: 0,
-      source: 'netease',
-    };
-    playTrack(trackData);
+    playTrack(nextTrack);
 
     // 等待加载完成后设置播放位置和状态
     setTimeout(() => {
@@ -501,12 +470,6 @@ const RoomView: React.FC = () => {
       }
       setIsSyncing(false);
     }, 500);
-
-    // 更新最后同步记录
-    lastSyncRef.current = {
-      songId: songData.songId,
-      position: songData.position,
-    };
   }, [myMember?.mode, playerState.currentTrack, playTrack, seekTo, resumeTrack, pauseTrack, isOwner, buildSyncData, reportMasterPlayback]);
 
   // 组件卸载时清理定时器

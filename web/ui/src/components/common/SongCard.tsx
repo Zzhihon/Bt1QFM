@@ -53,7 +53,6 @@ const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAd
     artist: song.artists.join(' / '),
     album: song.album,
     coverArtPath: song.coverUrl,
-    hlsPlaylistUrl: song.hlsUrl,
     duration: Math.floor(song.duration / 1000),
     source: song.source as 'netease' | 'local',
   });

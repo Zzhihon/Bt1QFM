@@ -28,11 +28,14 @@ export function makeHlsFixtures(root, tracks) {
 
 // 带 CORS 的静态文件服务（前端与夹具不同源，hls.js 用 XHR/fetch 拉取）。
 // 查询参数：?delay=<毫秒> 让该请求晚返回，用于构造"先发后到"的竞态；?status=<码> 直接返回该状态码。
+// 应用按歌曲 ID 拼流地址、不带查询参数，要延迟它的请求就在 delays 里按路径登记毫秒数（用完删除）。
 // requests 记录每个请求（含请求头），供测试断言。
-// 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages。
+// 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages；
+// send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）。
 export function serveStatic(root) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t' };
   const requests = [];
+  const delays = new Map();
   const server = createHttpServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     const url = new URL(req.url, 'http://x');
@@ -45,7 +48,7 @@ export function serveStatic(root) {
       }).end();
       return;
     }
-    await sleep(Number(url.searchParams.get('delay') ?? 0));
+    await sleep(Number(url.searchParams.get('delay') ?? delays.get(url.pathname) ?? 0));
     if (url.searchParams.has('status')) {
       res.writeHead(Number(url.searchParams.get('status'))).end();
       return;
@@ -66,7 +69,9 @@ export function serveStatic(root) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     origin: `http://127.0.0.1:${server.address().port}`,
     requests,
+    delays,
     wsMessages,
+    send: (message) => sockets.forEach((socket) => socket.write(textFrame(JSON.stringify(message)))),
     close: () => {
       sockets.forEach((s) => s.destroy());
       return new Promise((r) => server.close(r));
@@ -76,6 +81,15 @@ export function serveStatic(root) {
 
 // 最小的 WebSocket 服务端（RFC 6455）：握手，按帧解出客户端的文本消息（客户端帧都带掩码），收到关闭帧就断开。
 // 只收不发：用例只需要观察前端发出了什么。
+// 服务端发出的帧不加掩码；夹具消息都短于 64 KiB
+function textFrame(text) {
+  const payload = Buffer.from(text);
+  const header = payload.length < 126
+    ? Buffer.from([0x81, payload.length])
+    : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
+  return Buffer.concat([header, payload]);
+}
+
 function acceptWebSocket(req, socket, sockets, onMessage) {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);

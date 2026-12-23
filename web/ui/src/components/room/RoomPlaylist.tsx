@@ -153,7 +153,6 @@ const RoomPlaylist: React.FC = () => {
       artist: item.artist,
       album: '',
       coverArtPath: getCover(item) || '',
-      hlsPlaylistUrl: hlsUrl,
       position: 0,
       source,
     };

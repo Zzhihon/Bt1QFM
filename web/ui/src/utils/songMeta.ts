@@ -2,6 +2,7 @@
 // （GET /api/netease/song/details）。播放列表、房间歌单、搜索结果与 Bot 推荐共用这一份缓存。
 import { Track } from '../types';
 import { getBackendUrl } from './backend';
+import { trackStream } from './stream';
 
 export interface SongMeta {
   artist: string;
@@ -63,10 +64,10 @@ export async function getSongMeta(ids: Array<string | number>): Promise<Map<stri
   return result;
 }
 
-// 网易云歌曲的 ID：neteaseId，或来源为网易云时的 id；本地歌曲为 null
-export const neteaseIdOf = (track: Pick<Track, 'id' | 'neteaseId' | 'source'>): string | null => {
-  if (track.neteaseId) return String(track.neteaseId);
-  return track.source === 'netease' ? String(track.id) : null;
+// 网易云歌曲的 ID（与播放地址同样由 trackStream 判断来源）；本地歌曲为 null
+export const neteaseIdOf = (track: Pick<Track, 'id' | 'trackId' | 'neteaseId' | 'source'>): string | null => {
+  const stream = trackStream(track);
+  return stream?.source === 'netease' ? stream.id : null;
 };
 
 // 网易云歌曲缺封面或歌手（后端的歌单接口不返回网易云歌曲的封面）

@@ -7,9 +7,7 @@ import { retryWithDelay } from '../../utils/retry';
 import type { Track } from '../../types';
 import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
-import { streamPlaylistUrl } from '../../utils/stream';
 import { getSongMeta } from '../../utils/songMeta';
-import { getBackendUrl } from '../../utils/backend';
 
 interface Message {
   id: string;
@@ -56,18 +54,6 @@ const BotView: React.FC = () => {
   const [showMobileUserList, setShowMobileUserList] = useState(false);
   const [activeChannel, setActiveChannel] = useState<'music-search' | 'chat-assistant'>('music-search');
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  // 获取后端 URL
-  const backendUrl = getBackendUrl();
-
-  // 添加调试信息，打印后端URL配置
-  useEffect(() => {
-    console.log('🔧 BotView 后端URL配置信息:');
-    console.log('  - VITE_BACKEND_URL 环境变量:', import.meta.env.VITE_BACKEND_URL);
-    console.log('  - window.__ENV__ 全局变量:', (window as any).__ENV__);
-    console.log('  - 最终使用的后端URL:', backendUrl);
-    console.log('  - 当前页面URL:', window.location.href);
-  }, [backendUrl]);
 
   // 修改页面挂载时的滚动控制，确保不影响导航栏
   useEffect(() => {
@@ -226,8 +212,6 @@ const BotView: React.FC = () => {
         artist: artistStr,
         album: song.album || '未知专辑',
         coverArtPath: song.coverUrl || song.picUrl || '',
-        url: `${backendUrl}${streamPlaylistUrl('netease', song.id)}`,
-        hlsPlaylistUrl: streamPlaylistUrl('netease', song.id),
         position: 0,
         source: 'netease'
       };
@@ -326,7 +310,6 @@ const BotView: React.FC = () => {
             artist: artistStr,
             album: song.album || '未知专辑',
             coverArtPath: song.coverUrl || song.picUrl || '', // 优先使用 coverUrl
-            hlsPlaylistUrl: streamPlaylistUrl('netease', song.id),
             position: playerState.playlist.length,
         };
         

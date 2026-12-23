@@ -3,10 +3,10 @@ import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
-import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/stream';
+import { fromSavedTrack, parseRoomSongId, roomItemToTrack, roomSongIdOf, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
-import { seekWhenLoaded, waitUntilPlayable } from '../utils/media';
+import { waitUntilPlayable } from '../utils/media';
 import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
 import { SongMeta, getSongMeta, lacksSongMeta, neteaseIdOf, withSongMeta } from '../utils/songMeta';
 
@@ -77,13 +77,22 @@ function fillPlayerSongMeta(state: PlayerState, meta: Map<string, SongMeta>): Pl
   return changed ? { ...state, currentTrack, playlist } : state;
 }
 
-// 读取上次保存的快照；刷新后不自动播放，进度保留
+// 读取上次保存的快照；刷新后不自动播放，进度保留。旧版本保存的歌由 fromSavedTrack 转换
 function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
   try {
     const raw = localStorage.getItem('playerState');
     if (raw) {
-      const { currentTime = 0, duration = 0, ...state } = JSON.parse(raw);
-      return { state: { ...DEFAULT_PLAYER, ...state, isPlaying: false }, progress: { currentTime, duration } };
+      const { currentTime = 0, duration = 0, currentTrack, playlist, ...state } = JSON.parse(raw);
+      return {
+        state: {
+          ...DEFAULT_PLAYER,
+          ...state,
+          isPlaying: false,
+          currentTrack: currentTrack ? fromSavedTrack(currentTrack) : null,
+          playlist: Array.isArray(playlist) ? playlist.map(fromSavedTrack) : [],
+        },
+        progress: { currentTime, duration },
+      };
     }
   } catch (error) {
     console.error('Error parsing saved player state:', error);
@@ -160,27 +169,16 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [playerState.isPlaying, persistPlayer]);
 
   
-  // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）
+  // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）；只在挂载时运行一次
   useEffect(() => {
     const audio = audioRef.current;
     audio.volume = playerState.volume;
     audio.muted = playerState.muted;
 
-    const track = playerState.currentTrack;
-    if (!track) return;
-    const startAt = progress.get().currentTime;
-
-    if (track.hlsPlaylistUrl) {
-      const url = track.hlsPlaylistUrl.startsWith('http') ? track.hlsPlaylistUrl : `${backendUrl}${track.hlsPlaylistUrl}`;
-      hlsAttachment.attach(audio, url, startAt).catch((error) => console.warn('恢复播放失败:', error));
-      return;
-    }
-    const url = track.url || track.filePath;
-    if (url) {
-      audio.src = url;
-      seekWhenLoaded(audio, startAt);
-    }
-  }, [backendUrl]);
+    const url = playerState.currentTrack && trackStreamUrl(playerState.currentTrack);
+    if (!url) return;
+    hlsAttachment.attach(audio, url, progress.get().currentTime).catch((error) => console.warn('恢复播放失败:', error));
+  }, []);
   
   // 补全缺封面或歌手的网易云歌曲：后端的歌单接口不返回网易云歌曲的封面，房间歌单、搜索结果也可能不带。
   // 详情按 ID 去重缓存、一次批量请求（utils/songMeta）；查不到的歌保持原样
@@ -253,44 +251,19 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         isPlaying: false
       }));
 
-      // 确定播放URL
-      let playUrl = '';
-
-      // 统一获取 track ID，支持不同的 ID 字段
-      const trackId = track.id || track.trackId || (track as any).neteaseId;
-
-      // 优先使用HLS路径（适用于网易云歌曲）
-      if (track.hlsPlaylistPath) {
-        playUrl = track.hlsPlaylistPath;
-      } else if (track.url) {
-        playUrl = track.url;
-      } else if (track.neteaseId || (track.source === 'netease' && trackId)) {
-        // 构建网易云HLS路径
-        const songId = track.neteaseId || trackId;
-        playUrl = streamPlaylistUrl('netease', songId);
-      } else if (trackId) {
-        // 本地上传的歌曲
-        playUrl = streamPlaylistUrl('local', trackId);
-      } else {
-        throw new Error('无法确定播放URL：缺少有效的track ID');
+      const playUrl = trackStreamUrl(track);
+      if (!playUrl) throw new Error('无法确定播放地址：歌曲没有 ID');
+      let probe: Response;
+      try {
+        probe = await fetch(playUrl, { method: 'HEAD' });
+      } catch (fetchError) {
+        throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
       }
-
-      // 检查是否为HLS流
-      if (playUrl.includes('.m3u8')) {
-        let probe: Response;
-        try {
-          probe = await fetch(playUrl, { method: 'HEAD' });
-        } catch (fetchError) {
-          throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
-        }
-        if (!probe.ok) {
-          throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
-        }
-        if (superseded()) return false;
-        if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return false;
-      } else {
-        audio.src = playUrl;
+      if (!probe.ok) {
+        throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
       }
+      if (superseded()) return false;
+      if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return false;
 
       await waitUntilPlayable(audio, 10000);
       if (superseded()) return false;
@@ -361,7 +334,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 获取当前歌曲在房间歌单中的索引
   const getCurrentRoomIndex = (roomPlaylist: RoomPlaylistItem[]): number => {
-    const currentTrackId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
+    const currentTrackId = roomSongIdOf(playerState.currentTrack);
     return roomPlaylist.findIndex(item => parseRoomSongId(item.songId).id === currentTrackId || item.songId === currentTrackId);
   };
 
@@ -557,13 +530,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const addToPlaylist = useCallback(async (track: Track) => {
     if (!currentUser) return;
     
-    // 统一检查播放列表中是否已存在歌曲
-    const trackExists = playerState.playlist.some(item => {
-      // 检查不同来源的ID
-      const itemId = (item as any).neteaseId || (item as any).trackId || item.id;
-      const trackId = (track as any).neteaseId || (track as any).trackId || track.id;
-      return itemId === trackId;
-    });
+    // 同一首歌：来源与 ID 都相同（歌单里的歌与要添加的歌把 ID 放在不同字段里）
+    const streamUrl = trackStreamUrl(track);
+    const trackExists = playerState.playlist.some(item => trackStreamUrl(item) === streamUrl);
     
     if (trackExists) {
       console.log('Track already exists in playlist:', track.title);
@@ -582,14 +551,15 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         ? { ...withSongMeta(track, (await getSongMeta([neteaseId])).get(neteaseId)), neteaseId: Number(neteaseId) }
         : track;
 
+      const stream = trackStream(playlistTrack);
+      if (!stream) throw new Error(`《${track.title}》没有歌曲 ID，无法添加`);
       const requestData = {
-        trackId: playlistTrack.source === 'netease' ? 0 : Number(playlistTrack.id),
-        neteaseId: playlistTrack.source === 'netease' ? Number(playlistTrack.id) : 0,
+        trackId: stream.source === 'local' ? Number(stream.id) : 0,
+        neteaseId: stream.source === 'netease' ? Number(stream.id) : 0,
         title: playlistTrack.title,
         artist: playlistTrack.artist || '',
         album: playlistTrack.album || '',
         coverArtPath: playlistTrack.coverArtPath,
-        hlsPlaylistUrl: playlistTrack.hlsPlaylistUrl
       };
 
       const response = await fetch(`${backendUrl}/api/playlist`, {

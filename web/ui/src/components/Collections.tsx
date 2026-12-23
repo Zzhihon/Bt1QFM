@@ -298,7 +298,6 @@ const Collections: React.FC = () => {
       coverArtPath: song.al?.picUrl || '',
       duration: Math.floor((song.dt || 0) / 1000),
       source: 'netease' as const,
-      hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
     };
   }, []);
 

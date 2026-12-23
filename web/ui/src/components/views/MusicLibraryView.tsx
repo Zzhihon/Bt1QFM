@@ -8,7 +8,7 @@ import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import { authInterceptor } from '../../utils/authInterceptor';
 import AddToTargetMenu from '../common/AddToTargetMenu';
-import { streamPlaylistUrl } from '../../utils/stream';
+import { streamPlaylistUrl, trackStreamUrl } from '../../utils/stream';
 
 const MusicLibraryView: React.FC = () => {
   const { currentUser, authToken } = useAuth();
@@ -111,17 +111,10 @@ const MusicLibraryView: React.FC = () => {
 
       let fetchedTracks: Track[] = await response.json();
       
-      fetchedTracks = fetchedTracks.map(track => {
-        const finalCoverArtPath = track.coverArtPath === "" ? undefined : track.coverArtPath;
-
-        return {
-          ...track,
-          hlsPlaylistUrl: track.hlsPlaylistUrl || (track.id ? streamPlaylistUrl('local', track.id) : undefined),
-          coverArtPath: finalCoverArtPath 
-        };
-      });
-
-      console.log("Processed fetched tracks with cover paths:", fetchedTracks);
+      fetchedTracks = fetchedTracks.map(track => ({
+        ...track,
+        coverArtPath: track.coverArtPath === "" ? undefined : track.coverArtPath,
+      }));
       setTracks(fetchedTracks);
 
     } catch (err: any) {
@@ -131,36 +124,6 @@ const MusicLibraryView: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  // 添加播放歌曲的处理函数
-  const handlePlayTrack = (track: Track) => {
-    console.log("=== 播放歌曲信息 ===");
-    console.log("原始歌曲信息:", {
-      id: track.id,
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      hlsPlaylistUrl: track.hlsPlaylistUrl,
-      hlsPlaylistPath: track.hlsPlaylistPath // 检查是否有错误的字段
-    });
-    console.log("API请求路径:", track.hlsPlaylistUrl);
-    
-    // 确保使用正确的HLS URL格式，清理任何错误的字段
-    const correctTrack = {
-      ...track,
-      hlsPlaylistUrl: streamPlaylistUrl('local', track.id),
-      hlsPlaylistPath: undefined // 清理可能存在的错误字段
-    };
-    
-    console.log("修正后传递给PlayerContext的track:", {
-      id: correctTrack.id,
-      title: correctTrack.title,
-      hlsPlaylistUrl: correctTrack.hlsPlaylistUrl
-    });
-    console.log("==================");
-    
-    playTrack(correctTrack);
   };
 
   // 切换选择模式
@@ -477,7 +440,7 @@ const MusicLibraryView: React.FC = () => {
         )}
 
         {tracks.map((track) => {
-          const isPlayable = !!track.hlsPlaylistUrl;
+          const isPlayable = trackStreamUrl(track) !== null;
           const isCurrentlyPlaying = (playerState.currentTrack?.id === track.id ||
                                      // @ts-ignore - 支持trackId字段
                                      playerState.currentTrack?.trackId === track.id) &&
@@ -519,7 +482,7 @@ const MusicLibraryView: React.FC = () => {
                 {!isSelectMode && (
                   <div
                     className="absolute inset-0 bg-cyber-bg-darker bg-opacity-40 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer"
-                    onClick={() => isPlayable && handlePlayTrack(track)}
+                    onClick={() => isPlayable && playTrack(track)}
                   >
                     {isCurrentlyPlaying ? (
                       <PauseCircle className="h-16 w-16 text-cyber-primary" />
@@ -538,7 +501,7 @@ const MusicLibraryView: React.FC = () => {
                 {!isSelectMode && (
                   <div className="mt-4 flex justify-between items-center">
                     <button
-                      onClick={() => isPlayable && handlePlayTrack(track)}
+                      onClick={() => isPlayable && playTrack(track)}
                       disabled={!isPlayable}
                       className={`flex items-center px-3 py-1 rounded-full text-sm font-medium transition-colors ${isPlayable ? 'bg-cyber-primary text-cyber-bg-darker hover:bg-cyber-hover-primary' : 'bg-cyber-bg text-cyber-muted cursor-not-allowed'}`}
                     >

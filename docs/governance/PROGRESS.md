@@ -1282,3 +1282,75 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS，负载 5.4–10.8）：`make web-check` 退出码 0，`make web-e2e` 退出码 0，20/20 通过。
 **未验证**：真实触摸设备上的 `touchmove`；触控板惯性滚动结束前的最后几次 wheel 事件会顺延暂停，属预期。
 
+## 批次 41：播放地址只由歌曲的来源与 ID 派生（2026-12-24）
+
+**问题**（T-WEB-20）：一首歌的播放地址由两条路径各自推导，规则互相矛盾。
+- `playTrack` 依次取 `hlsPlaylistPath`、`url`、按 `neteaseId`/`id` 拼的同源相对地址，从不看各组件填的 `hlsPlaylistUrl`；刷新后的恢复路径只看 `hlsPlaylistUrl`，相对地址前拼 `backendUrl`，否则用 `url`、`filePath`。
+- `hlsPlaylistPath` 来自后端曲库与专辑接口，取自数据库。本地曲目上传时写入的是按文件名拼的 `/static/streams/<文件名>/playlist.m3u8`，流却按曲目 ID 存放（`model.LocalStream(trackID)`），两者对不上。曲库页为此在播放前手动清掉它（注释"清理可能存在的错误字段"）；专辑页（`TrackListItem`）没有清，`playTrack` 用的就是这个打不开的地址。
+- `filePath` 在后端是 `json:"-"`，从不下发；`url` 只有 `BotView`（拼了 `backendUrl` 的绝对地址）和 `RoomChat` 填，与同源相对地址指向同一个流。
+- 歌曲的"身份"另有 5 处各写一遍（`String(id || neteaseId)`、`neteaseId || trackId || id` 等）。后端歌单接口的本地曲目只有 `trackId`，房主播放这类歌时上报的 `songId` 是 `"undefined"`；加入歌单时它的 `trackId` 是 `NaN`。
+- 房间消息的 `songId` 不带来源，来源只在 `hlsUrl` 里。听众收到切歌时总按网易云歌曲构造 `Track`，`playTrack` 又不看 `hlsPlaylistUrl`：房间里放本地歌 3，听众播的是网易云歌曲 3 的流。
+
+**改动**：
+- `utils/stream.ts` 新增：
+  - `trackStream(track)`：网易云歌曲（有 `neteaseId` 或 `source` 为 `netease`）按网易云 ID，其余按本地曲目 ID（`id`，缺省 `trackId`）；
+  - `trackStreamUrl(track)`；
+  - `parseStreamUrl(url)`：`streamPlaylistUrl` 的逆运算；
+  - `roomSongIdOf(track)`；
+  - `roomSongToTrack(song)`：来源与 ID 取自 `hlsUrl`，解析不了时按网易云歌曲的 `songId`；
+  - `roomItemToTrack` 与它共用构造函数。
+- `PlayerContext`：
+  - `playTrack` 与恢复路径都用 `trackStreamUrl`（同源相对地址，与 `playTrack` 一直以来的做法相同），删除非 HLS 分支；
+  - 加入歌单按 `trackStream` 填 `trackId`/`neteaseId`，按播放地址判断是否已在歌单里；
+  - 房间歌单定位当前歌用 `roomSongIdOf`。
+- `RoomView`：
+  - 房主上报的 `songId`、`hlsUrl` 由 `roomSongIdOf`、`trackStreamUrl` 派生；
+  - "歌曲变化立即上报"的 effect 依赖派生出的 ID：原先依赖 `id`、`neteaseId`，两首只有 `trackId` 的歌之间切换时不会触发；
+  - 听众（以及收到切歌消息的房主）用 `roomSongToTrack`，并用它派生的 ID 比较是否同一首歌；
+  - 删除只写不读的 `lastSyncRef`。
+- `Track` 删除 `hlsPlaylistUrl`、`hlsPlaylistPath`、`url`、`filePath`，`source` 的类型补上后端实际返回的 `library`、`album`。
+- 各组件构造 `Track` 时不再填地址字段：`TrackListItem`、`MusicLibraryView`（连同播放前的 20 行调试日志与手动纠正）、`Collections`、`SongCard`、`RoomChat`、`RoomPlaylist`、`BotView`（连同只为打印后端地址存在的调试 effect）。
+- `songMeta.neteaseIdOf` 改由 `trackStream` 判断来源。
+- 读取 localStorage 里旧版本保存的歌时用 `fromSavedTrack` 转换（见"兼容"）。
+
+**兼容**：
+- 旧版本保存在 localStorage 的 `playerState`：旧版刷新后按 `hlsPlaylistUrl` 恢复。旧版房间听众把同步来的本地歌也标成网易云（`neteaseId`、`source: 'netease'`），只有 `hlsPlaylistUrl` 是对的。`loadSavedPlayer` 对当前歌曲与歌单逐首调用 `fromSavedTrack`：能解析 `hlsPlaylistUrl` 时按它改写来源与 ID，地址字段一律去掉。其余歌曲的 `hlsPlaylistUrl` 本来就由 ID 拼出，改写后不变。
+- 旧版房主上报本地歌时 `songId` 是 `"undefined"`、`hlsUrl` 是对的，新听众按 `hlsUrl` 播对的歌，也不会因 `songId` 不同而每 5 秒重新切一次（比较的是派生出的 ID）。
+- 后端接口与房间消息的格式都不变；后端仍写错误的 `hls_playlist_path`，记为 T-AUD-07。
+
+**e2e**：
+- 新增"专辑页的歌按曲目 ID 播放，不用后端存的 hlsPlaylistPath"：专辑接口返回带 `/static/streams/<文件名>/` 的歌，点击后要播放 `/streams/3/`（20 秒），且没有 `/static/` 请求。
+- 新增"房间模式：切歌消息里的本地歌按 hlsUrl 播放，房主随后上报它的 ID 与地址"：
+  - 夹具服务器向房主推一条 `song_change`（有切歌权限的成员切到本地歌 3：`songId: "3"`，`hlsUrl: /streams/3/playlist.m3u8`）；
+  - 要播放本地歌 3、不请求任何网易云流；
+  - 房主 3 秒后的上报 `songId` 是 `"3"`、`hlsUrl` 是 `/streams/3/playlist.m3u8`。
+- 新增"房间听众：旧版房主上报的本地歌（songId 为 "undefined"）按 hlsUrl 播放，之后的同步不再重复切歌"：
+  - 当前用户是没有切歌权限的成员，点按钮切到听歌模式；
+  - 推两条 `master_sync`（`songId: "undefined"`，`hlsUrl` 为本地歌 3）：第一条要播放本地歌 3，第二条只同步进度，整个过程只 HEAD 一次 `/streams/3/playlist.m3u8`。
+- 新增"旧版本保存的歌：刷新后按它的 hlsPlaylistUrl 恢复（旧版房间听众把本地歌标成了网易云）"：
+  - 要恢复本地歌 3（20 秒），只请求它的流；
+  - 写回 localStorage 的歌是本地歌、没有地址字段。
+  - 后端地址指向夹具服务（旧版恢复时在相对地址前拼后端地址），新旧代码都由夹具应答。
+- 夹具服务器：可以向已连接的 WebSocket 推送消息（T-WEB-14 也需要它）；可以按路径延迟应答，替代应用不再使用的 `?delay=` 地址。
+- 原有用例的歌曲不再带地址字段，按 ID 对应夹具：恢复用例改用本地歌 3（20 秒）；"连续切歌"的 A 是本地歌 3（按路径延迟 800 ms）、B 是网易云歌曲 2（30 秒）。
+- 修正夹具里潜伏的问题：`openOwnedRoom` 等待"房主切到听歌模式"时查看的是所有用例共用的消息记录，前一个房间用例的 `mode_sync` 让它提前返回，本页的 WebSocket 还没连上；新用例的推送因此丢失。改为只看本页打开后的消息。
+- 对旧代码（只换回 12 个源文件）：
+  - 专辑页、切歌消息、听众三个用例失败，都等不到 20 秒的流；
+  - 旧版本保存的歌：恢复本身通过，只在"改写并去掉地址字段"这条新断言上失败，说明恢复结果与旧版一致；
+  - 另有 6 个依赖恢复路径的用例失败，因为它们的歌不再带 `hlsPlaylistUrl`，旧恢复路径只认它。
+- 变异，均被抓住：
+  - `roomSongToTrack` 不看 `hlsUrl`；
+  - 房主上报的 `hlsUrl` 置空；
+  - 听众按消息里原样的 `songId` 比较（第二条同步时重新加载，HEAD 两次）；
+  - `fromSavedTrack` 不看 `hlsPlaylistUrl`。
+
+**独立审查**（frontend-architect 子代理，只读），两处已修：
+- 旧版房间听众保存的本地歌标着 `neteaseId`，新版刷新后会挂到网易云的流；回到房间后 `songId` 相同，不会切换，一直播错。已用 `fromSavedTrack` 修复，并新增用例。
+- 第一版切歌用例推送的是 `songId: "undefined"` 的 `song_change`，真实环境不会出现：两个发送方的 `songId` 与 `hlsUrl` 都来自同一个 `parseRoomSongId`。若真出现，房主之后按 `hlsUrl` 派生的 `songId` 会与后端缓存里的不同，`master_report` 被后端丢弃，而夹具没有实现这条规则。用例已改为 `songId: "3"`。旧版房主真实会发出的 `songId: "undefined"` 走的是 `master_sync`，由新增的听众用例覆盖。
+- 审查确认其余调用方派生出的流与旧代码一致，没有循环切歌。
+
+**验证**（本机 macOS，负载 2.7–3.9）：`make check`（go-check + web-check + web-e2e）退出码 0，e2e 24/24 通过。
+**未验证**：
+- 真实后端与生产 nginx 配置：仓库里没有，同源的 `/streams` 由 `playTrack` 一直以来的用法推断；
+- 新旧客户端在真实房间里混用；
+- `addToPlaylist` 的请求体只经类型检查与审查，没有 e2e 覆盖。

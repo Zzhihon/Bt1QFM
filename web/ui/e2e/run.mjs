@@ -10,6 +10,7 @@
 // - 歌词页只从播放器取进度，房主上报不随每次 timeupdate 发出（批次 35、36）
 // - 播放时只有进度条随进度渲染，进度至多每秒保存一次，移动端进度条与键盘能跳转（批次 37）
 // - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）；手动滚动后暂停自动滚动（批次 40）
+// - 播放地址只由歌曲的来源与 ID 派生：专辑页不用后端存的路径，房间切歌消息按 hlsUrl 区分本地歌（批次 41）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -115,13 +116,17 @@ const countRenders = `window.__renders = { commits: 0, components: 0 };
     },
   };`;
 
-// 房间 123456，当前用户是房主；接口由替身应答，WebSocket 经 preview 代理连到夹具服务器（只记录前端发出的消息）
+// 房间 123456，当前用户默认是房主（asOwner 为 false 时是没有切歌权限的成员，房主是用户 2）；
+// 接口由替身应答，WebSocket 经 preview 代理连到夹具服务器（记录前端发出的消息，wsSend 可以向前端推送）
 const ROOM_ID = '123456';
-const roomResponses = () => {
-  const owner = { userId: user.id, username: user.username, role: 'owner', mode: 'chat', canControl: true, joinedAt: 0 };
+const roomResponses = ({ asOwner = true } = {}) => {
+  const role = asOwner ? 'owner' : 'member';
+  const me = { userId: user.id, username: user.username, role, mode: 'chat', canControl: asOwner, joinedAt: 0 };
+  const members = asOwner ? [me] : [{ userId: 2, username: 'owner', role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 }, me];
+  const ownerId = asOwner ? user.id : 2;
   return [
-    { urlPattern: '*/api/rooms/join', body: { member: { id: 1, roomId: ROOM_ID, userId: user.id, role: 'owner', mode: 'chat', canControl: true, joinedAt: '' } } },
-    { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: [owner] } },
+    { urlPattern: '*/api/rooms/join', body: { member: { id: 1, roomId: ROOM_ID, userId: user.id, role, mode: 'chat', canControl: asOwner, joinedAt: '' } } },
+    { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId, ownerName: asOwner ? user.username : 'owner', maxMembers: 10, status: 'active', members } },
     { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: ROOM_PLAYLIST },
     { urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, body: [] },
     { urlPattern: '*/api/rooms/mode', body: {} },
@@ -130,16 +135,23 @@ const roomResponses = () => {
 };
 const sentOfType = (messages, type) => messages.filter((m) => m.type === type).map((m) => ({ ...m, data: m.data && JSON.parse(m.data) }));
 
-// 用加入表单进入房间；房主进房后自动切到听歌模式
-async function openOwnedRoom(chrome, app, wsMessages) {
-  const page = await chrome.newPage({ blockedUrls, responses: roomResponses(), initScript: loggedIn() });
+// 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
+// 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
+async function openListeningRoom(chrome, app, wsMessages, { asOwner = true } = {}) {
+  const since = wsMessages.length;
+  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner }), initScript: loggedIn() });
   await page.goto(`${app}${BASE}/room`);
   const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
   await page.waitFor(`!!${input}`, '加入房间表单渲染');
   await page.evaluate(`${input}.focus()`);
   await page.send('Input.insertText', { text: ROOM_ID });
   await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
-  await until(() => sentOfType(wsMessages, 'mode_sync').some((m) => m.data.mode === 'listen'), '房主自动切到听歌模式');
+  if (!asOwner) {
+    const toggle = `document.querySelector('button[title="聊天模式"]')`;
+    await page.waitFor(`!!${toggle}`, '模式切换按钮渲染');
+    await page.evaluate(`${toggle}.click()`);
+  }
+  await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'listen'), '切到听歌模式');
   return page;
 }
 
@@ -171,8 +183,8 @@ const tests = [
   },
   {
     name: '刷新后恢复进度，点播放从原进度继续',
-    async run({ chrome, app, fixtures }) {
-      const page = await openResumedPlayer(chrome, app, fixtures);
+    async run({ chrome, app }) {
+      const page = await openResumedPlayer(chrome, app);
       await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
       const progressed = await page.waitFor(
         `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTime > 8 ? s.currentTime : 0; })()`,
@@ -182,7 +194,7 @@ const tests = [
       assert(progressed < 15, `进度应从第 7 秒继续，实际 ${progressed}`);
       const rendered = await page.evaluate(`document.querySelectorAll('audio, video').length`);
       assert(rendered === 0, `DOM 中不应渲染媒体元素，实际 ${rendered} 个`);
-      const firstSegment = page.requests.find((r) => r.url.startsWith(`${fixtures}/a/`) && r.url.endsWith('.ts'));
+      const firstSegment = page.requests.find((r) => r.url.includes('/streams/3/') && r.url.endsWith('.ts'));
       assert(firstSegment && !firstSegment.url.endsWith('/playlist0.ts'), `应从第 7 秒所在分片起拉，实际首个分片：${firstSegment?.url}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
@@ -190,8 +202,8 @@ const tests = [
   },
   {
     name: '登出后停止出声',
-    async run({ chrome, app, fixtures }) {
-      const page = await openResumedPlayer(chrome, app, fixtures);
+    async run({ chrome, app }) {
+      const page = await openResumedPlayer(chrome, app);
       await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
       await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTime > 8`, '开始播放');
       await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Logout').click()`);
@@ -205,10 +217,11 @@ const tests = [
   },
   {
     name: '连续切歌：前一首迟到的 HEAD 不能把它挂回来',
-    async run({ chrome, app, fixtures }) {
-      // A 的请求晚 800ms 返回：先点 A 再点 B，B 先挂上，A 的 HEAD 随后才到
-      const a = { id: 1, title: 'fixture-a', artist: 'e2e', url: `${fixtures}/a/playlist.m3u8?delay=800`, position: 0 };
-      const b = { id: 2, title: 'fixture-b', artist: 'e2e', url: `${fixtures}/b/playlist.m3u8`, position: 1 };
+    async run({ chrome, app, fixtureDelays }) {
+      // A（本地歌 3，20 秒）的请求晚 800ms 返回：先点 A 再点 B（网易云歌曲 2，30 秒），B 先挂上，A 的 HEAD 随后才到
+      const a = { id: 3, title: 'fixture-a', artist: 'e2e', source: 'local', position: 0 };
+      const b = { id: 2, neteaseId: 2, title: 'fixture-b', artist: 'e2e', source: 'netease', position: 1 };
+      fixtureDelays.set('/streams/3/playlist.m3u8', 800);
       const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [a, b] };
       const page = await chrome.newPage({
         blockedUrls,
@@ -230,6 +243,7 @@ const tests = [
       });
       await sleep(2000); // A 的 HEAD 在 800ms 后到达；若它把 A 挂回来，时长会变成 20 秒
       const s = await page.evaluate(storedPlayer);
+      fixtureDelays.delete('/streams/3/playlist.m3u8');
       assert(s.currentTrack?.title === 'fixture-b' && Math.round(s.duration) === 30 && s.isPlaying,
         `应仍在播放 B（30 秒），实际：${s.currentTrack?.title}，时长 ${s.duration}，isPlaying=${s.isPlaying}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
@@ -324,7 +338,7 @@ const tests = [
   {
     name: '房间模式：房主按事件与每 5 秒上报一次，不随每次 timeupdate 上报',
     async run({ chrome, app, wsMessages }) {
-      const page = await openOwnedRoom(chrome, app, wsMessages);
+      const page = await openListeningRoom(chrome, app, wsMessages);
       await page.evaluate(`[...document.querySelectorAll('[draggable]')].find((el) => el.innerText.includes('room-netease')).click()`);
       await page.waitFor(`${storedPlayer}?.isPlaying && ${storedPlayer}.currentTrack?.title === 'room-netease'`, '房主开始播放房间歌曲');
       const start = wsMessages.length;
@@ -347,8 +361,8 @@ const tests = [
   },
   {
     name: '歌词页：只请求一次歌词；从别处打开的其他歌不跳走，正在播放的歌换了才跟着换（跨过本地歌）',
-    async run({ chrome, app, fixtures }) {
-      const neteaseTrack = (id, title, position) => ({ id, neteaseId: id, title, artist: 'e2e', source: 'netease', coverArtPath: `http://cover.invalid/${id}.jpg`, hlsPlaylistUrl: `${fixtures}/streams/netease/${id}/playlist.m3u8`, position });
+    async run({ chrome, app }) {
+      const neteaseTrack = (id, title, position) => ({ id, neteaseId: id, title, artist: 'e2e', source: 'netease', coverArtPath: `http://cover.invalid/${id}.jpg`, position });
       // 中间夹一首本地歌：它没有歌词，歌词页停在原处，下一首网易云歌曲照样跟上
       const playlist = [neteaseTrack(2, 'netease-2', 0), { ...LOCAL_LONG, position: 1 }, neteaseTrack(4, 'netease-4', 2)];
       const saved = { currentTrack: playlist[0], isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
@@ -388,7 +402,7 @@ const tests = [
   },
   {
     name: '网易云歌曲的详情：拉取歌单后一次批量请求补全歌手与封面',
-    async run({ chrome, app, fixtures }) {
+    async run({ chrome, app }) {
       // 后端的歌单接口不给网易云歌曲的封面，前端按 ID 查详情补全
       const playlist = Array.from({ length: 30 }, (_, i) => ({ neteaseId: 300 + i, title: `stored-${300 + i}`, artist: '', album: '', position: i }));
       const detail = (id) => ({ id: Number(id), name: `详情-${id}`, ar: [{ name: `歌手-${id}` }], al: { name: `专辑-${id}`, picUrl: `http://cover.invalid/${id}.jpg` } });
@@ -402,7 +416,7 @@ const tests = [
         // 当前歌曲的 ID 不是数字（房间听众按房主上报的 "undefined" 构造过这样的歌）：不能混进批量请求，
         // 后端对整批里任何一个非法 ID 都回 400
         initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify({
-          currentTrack: { id: 'undefined', source: 'netease', title: 'broken', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 },
+          currentTrack: { id: 'undefined', source: 'netease', title: 'broken', position: 0 },
           isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [],
         }))});`),
       });
@@ -422,8 +436,8 @@ const tests = [
   },
   {
     name: '歌词页：用滚轮手动滚动后 2 秒内不被自动滚动拉回，之后恢复跟随',
-    async run({ chrome, app, fixtures }) {
-      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', hlsPlaylistUrl: `${fixtures}/streams/netease/2/playlist.m3u8`, position: 0 };
+    async run({ chrome, app }) {
+      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', position: 0 };
       const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [track] };
       // 每 0.5 秒一行，测量期间当前行一直在变：自动滚动若没被暂停，就会把手动滚开的位置拉回去
       const lines = Array.from({ length: 60 }, (_, i) => `[00:${String(Math.floor(i / 2)).padStart(2, '0')}.${i % 2 ? '50' : '00'}]第${i}行`);
@@ -459,9 +473,9 @@ const tests = [
   },
   {
     name: '播放时只有进度条随进度渲染：曲库页 30 首歌',
-    async run({ chrome, app, fixtures }) {
-      const library = Array.from({ length: 30 }, (_, i) => ({ id: 100 + i, title: `library-${i}`, artist: 'e2e', hlsPlaylistUrl: `/streams/${100 + i}/playlist.m3u8` }));
-      const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
+    async run({ chrome, app }) {
+      const library = Array.from({ length: 30 }, (_, i) => ({ id: 100 + i, title: `library-${i}`, artist: 'e2e' }));
+      const track = { ...LOCAL_LONG, position: 0 };
       const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 2, duration: 0, playMode: 'sequential', playlist: [track] };
       const page = await chrome.newPage({
         blockedUrls,
@@ -490,8 +504,8 @@ const tests = [
   },
   {
     name: '歌词页按播放器的进度高亮；进度至多每秒保存一次，暂停后跳转立即保存',
-    async run({ chrome, app, fixtures }) {
-      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', hlsPlaylistUrl: `${fixtures}/streams/netease/2/playlist.m3u8`, position: 0 };
+    async run({ chrome, app }) {
+      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', position: 0 };
       const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 1, duration: 0, playMode: 'sequential', playlist: [track] };
       const lyric = { code: 200, lrc: { version: 1, lyric: ['[00:00.00]第一行', '[00:02.00]第二行', '[00:04.00]第三行', '[00:30.00]末行'].join('\n') } };
       // 统计 playerState 的读写次数
@@ -534,8 +548,8 @@ const tests = [
   },
   {
     name: '进度条：移动端点按跳到对应位置，键盘 ← 跳回 5 秒',
-    async run({ chrome, app, fixtures }) {
-      const page = await openResumedPlayer(chrome, app, fixtures);
+    async run({ chrome, app }) {
+      const page = await openResumedPlayer(chrome, app);
       await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
       // 移动端与桌面端各有一个进度条，当前宽度下只有一个可见；两者曾共用一个 ref，移动端量到的是隐藏的桌面端进度条（宽 0）
       const point = await page.evaluate(`(() => {
@@ -551,6 +565,107 @@ const tests = [
       const target = await page.evaluate(`${storedPlayer}.currentTime - 5`);
       await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
       await page.waitFor(`Math.abs(${storedPlayer}.currentTime - ${target}) < 0.3`, '← 跳回 5 秒并保存');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '专辑页的歌按曲目 ID 播放，不用后端存的 hlsPlaylistPath',
+    async run({ chrome, app, backendLog }) {
+      // 后端专辑接口的 hlsPlaylistPath 取自数据库：按文件名拼的 /static/streams/<文件名>/，而流按曲目 ID 存放
+      const albumTrack = { id: 3, userId: 1, title: 'album-track', artist: 'e2e', album: 'e2e-album', coverArtPath: '', hlsPlaylistPath: '/static/streams/e2e_album_track/playlist.m3u8', duration: 20, source: 'album' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/albums/7', body: { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' } },
+          { urlPattern: '*/api/albums/7/tracks', body: [albumTrack] },
+        ],
+        initScript: loggedIn(),
+      });
+      const since = backendLog.length;
+      await page.goto(`${app}${BASE}/album/7`);
+      const row = `[...document.querySelectorAll('.cursor-pointer')].find((el) => el.innerText.includes('album-track'))`;
+      await page.waitFor(`!!${row}`, '专辑里的歌渲染');
+      await page.evaluate(`${row}.click()`);
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.isPlaying && s.currentTrack?.title === 'album-track' && Math.round(s.duration) === 20; })()`,
+        '播放本地歌 3（20 秒）',
+      );
+      const staticRequests = page.requests.filter((r) => r.url.includes('/static/'));
+      assert(staticRequests.length === 0, `不应请求数据库里存的路径：${staticRequests.map((r) => r.url).join(', ')}`);
+      assert(backendLog.slice(since).some((r) => r.method === 'HEAD' && r.path === '/streams/3/playlist.m3u8'), '应探测 /streams/3/playlist.m3u8');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间模式：切歌消息里的本地歌按 hlsUrl 播放，房主随后上报它的 ID 与地址',
+    async run({ chrome, app, wsMessages, wsSend, backendLog }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const since = backendLog.length;
+      const wsSince = wsMessages.length;
+      // 有切歌权限的成员切到房间歌单里的本地歌 3：songId 不带来源，来源只在 hlsUrl 里
+      wsSend({
+        type: 'song_change',
+        data: { songId: '3', songName: 'personal-long', artist: 'e2e', cover: '', duration: 20000, hlsUrl: '/streams/3/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+      });
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.isPlaying && s.currentTrack?.title === 'personal-long' && Math.round(s.duration) === 20; })()`,
+        '按 hlsUrl 播放本地歌 3（20 秒）',
+      );
+      const neteaseStreams = backendLog.slice(since).filter((r) => r.path.startsWith('/streams/netease/'));
+      assert(neteaseStreams.length === 0, `不应请求网易云的流：${neteaseStreams.map((r) => r.path).join(', ')}`);
+      // 收到切歌后房主暂停上报 3 秒，恢复时立即上报一次新歌
+      const reports = () => sentOfType(wsMessages.slice(wsSince), 'master_report');
+      await until(() => reports().some((r) => r.data.songId === '3'), '房主上报本地歌 3', 6000);
+      const report = reports().find((r) => r.data.songId === '3').data;
+      assert(report.hlsUrl === '/streams/3/playlist.m3u8', `上报的 hlsUrl：${report.hlsUrl}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间听众：旧版房主上报的本地歌（songId 为 "undefined"）按 hlsUrl 播放，之后的同步不再重复切歌',
+    async run({ chrome, app, wsMessages, wsSend, backendLog }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      const since = backendLog.length;
+      // 旧版房主播放只有 trackId 的本地歌时，上报的 songId 是 "undefined"，hlsUrl 是对的
+      const sync = (position) => wsSend({
+        type: 'master_sync',
+        data: { songId: 'undefined', songName: 'personal-long', artist: 'e2e', cover: '', duration: 20000, position, isPlaying: true, hlsUrl: '/streams/3/playlist.m3u8', serverTime: Date.now(), masterId: 2, masterName: 'owner' },
+      });
+      sync(1);
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.isPlaying && s.currentTrack?.title === 'personal-long' && Math.round(s.duration) === 20; })()`,
+        '按 hlsUrl 播放本地歌 3（20 秒）',
+      );
+      // 房主每 5 秒同步一次：同一首歌只同步进度，不再重新加载
+      sync(3);
+      await sleep(1500);
+      const probes = backendLog.slice(since).filter((r) => r.method === 'HEAD' && r.path.startsWith('/streams/'));
+      assert(probes.length === 1 && probes[0].path === '/streams/3/playlist.m3u8', `应只加载一次本地歌 3，实际：${probes.map((r) => r.path).join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '旧版本保存的歌：刷新后按它的 hlsPlaylistUrl 恢复（旧版房间听众把本地歌标成了网易云）',
+    async run({ chrome, app, fixtures, backendLog }) {
+      const legacy = { id: '3', neteaseId: 3, title: 'legacy-room-local', artist: 'e2e', album: '', coverArtPath: '', hlsPlaylistUrl: '/streams/3/playlist.m3u8', position: 0, source: 'netease' };
+      const saved = { currentTrack: legacy, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [] };
+      const since = backendLog.length;
+      // 后端地址指向夹具服务：旧版恢复时在相对地址前拼后端地址，新版用同源地址，两者都由夹具服务应答
+      const page = await chrome.newPage({
+        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };`
+          + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`${storedPlayer}?.duration > 19`, '恢复本地歌 3（20 秒）');
+      const streams = backendLog.slice(since).filter((r) => r.path.endsWith('/playlist.m3u8')).map((r) => r.path);
+      assert(streams.every((path) => path === '/streams/3/playlist.m3u8'), `只应请求本地歌 3 的流，实际：${streams.join(', ')}`);
+      const stored = await page.evaluate(`${storedPlayer}.currentTrack`);
+      assert(stored.source === 'local' && !stored.neteaseId && !('hlsPlaylistUrl' in stored), `保存的歌应改写为本地歌 3、去掉地址字段：${JSON.stringify(stored)}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -630,9 +745,9 @@ async function openAsBackend(chrome, app, backend) {
   return page;
 }
 
-// 模拟刷新：已登录，上次播放夹具 A 到第 7 秒；返回时恢复的音源已加载出元数据。
-async function openResumedPlayer(chrome, app, fixtures) {
-  const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
+// 模拟刷新：已登录，上次播放本地歌 3（20 秒）到第 7 秒；返回时恢复的音源已加载出元数据。
+async function openResumedPlayer(chrome, app) {
+  const track = { ...LOCAL_LONG, position: 0 };
   // duration 存为 0：恢复的音源加载出元数据后才写回真实时长，下面的等待才有意义
   const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [track] };
   const page = await chrome.newPage({
@@ -707,7 +822,8 @@ async function main() {
 
     const ctx = {
       chrome, app, harness,
-      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, wsMessages: fixtureServer.wsMessages,
+      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays,
+      wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of selected) {

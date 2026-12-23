@@ -8,6 +8,7 @@ export interface User {
   createdAt?: string;
 }
 
+// 播放地址不是 Track 的字段：由来源与 ID 派生（utils/stream 的 trackStreamUrl）
 export interface Track {
   id: string | number; // Assuming backend might use string like "cd_track_12" or a numeric ID
   trackId?: string | number; // Additional ID field that might be used by the backend
@@ -16,16 +17,12 @@ export interface Track {
   artist?: string;
   album?: string;
   coverArtPath?: string; 
-  filePath?: string; // Path to the original audio file if needed by backend
-  hlsPlaylistUrl?: string; // To construct `/streams/{id}/playlist.m3u8`
-  url?: string; // Direct URL for external audio sources (e.g., Netease Music)
   userId?: number; // If tracks are user-specific
   neteaseId?: number; // Netease Music song ID
   duration?: number; // Track duration in seconds
-  source?: 'netease' | 'local'; // Track source type
+  source?: 'netease' | 'local' | 'library' | 'album'; // 后端曲库与专辑接口返回 library / album，都是本地曲目
   createdAt?: string;
   updatedAt?: string;
-  hlsPlaylistPath?: string;
 }
 
 export interface ApiResponseError {
