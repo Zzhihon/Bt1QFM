@@ -847,3 +847,48 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **未验证**：
 - RoomView 挂载时（需要后端 WebSocket）的乐观切换与确认流程；
 - 边沿触发相对于电平触发的差别（把边沿判断改成电平判断的变异不会被现有用例发现，差别只出现在乐观切换后、确认到达前的窗口里）。
+
+## 批次 29：预热由房主上报驱动，预热真正的下一首（2026-12-24）
+
+**问题**（T-PERF-04）：`audio.PreheatService` 起一个协程，每 5 秒做两件事。
+1. **用户这一路空转。** `SCAN user:playback:*` 后逐个读取用户播放状态，但这些键从来没有人写过：
+   - 写入链 `UpdateUserPlaybackPosition`/`UpdateUserPlaybackIndex` → `SetUserPlaybackState` 从引入（`d92f80e`）起就没有调用方，批次 6 按不可达函数删掉了；
+   - 因此每 5 秒的 SCAN 永远扫不到东西。
+2. **房间这一路预热错歌。** `SCAN room:*:playback` 后读取每个房间的播放状态与歌单，按 `CurrentIndex` 找当前歌曲、预热 `CurrentIndex+1`。
+   - 但房主上报（`master_report`）与切歌（`song_change`）写入的 `CurrentIndex` 恒为 0，歌曲只记在 `CurrentSong` 里。
+   - 结果：只要房主播放的任意一首进度超过"歌单第一首时长 − 30 秒"，被预热的总是歌单第二首；真正的下一首只有在当前正好是第一首时才会被预热。
+   - 另外，最后一首不预热，而前端会循环回第一首。
+3. 房间播放状态只由房主的上报更新（RoomView 挂载时播放中每 5 秒一次），轮询读到的进度本来就是上报的快照。轮询并不比"收到上报时检查"多覆盖任何情况，只是多了一个协程和每 5 秒两次全键空间 SCAN。
+
+**改动**：
+- 删除 `core/audio/preheat_service.go`（305 行，连同测试）与 `cache` 里用户播放状态的读取函数（`UserPlaybackState`、`GetUserPlaybackState`、`GetUserNextSong`、`GetUserCurrentSongProgress`、`GetActiveUserPlaybacks` 等）。
+- 新增 `core/room/preheat.go`，预热由 `handleMasterReport` 在广播之后触发：
+  - 当前歌快放完（剩余不足 30 秒或已播放 80%，时长来自上报本身）时，才读一次房间歌单；
+  - 用与前端 `PlayerContext.handleRoomStep` 相同的规则找下一首：按上报的歌曲 ID 匹配、首尾循环、找不到时取第一首；
+  - 网易云歌曲交给 `StreamPreparer.StartNetease`（由 `*audio.StreamProcessor` 实现，在 `server.go` 注入 `NewRoomManager`），本地歌曲跳过；
+  - 同一首歌 30 分钟内只预热一次（过期条目在插入时清理），不再需要定时清理协程；正被点播处理时不计为已预热。
+- `parseRoomSongID` 与前端 `parseRoomSongId` 规则相同，取代原来的 `neteaseSongID`（其中处理用户歌单 `NeteaseID`/`TrackID` 的分支随用户这一路一起删除）。
+- `server.go` 不再启动和停止预热服务。
+
+**独立审查**：确认 (a) 用户这一路的键从来没有写入方（对 `git log --all -S` 逐个搜索）；(b) 旧的房间这一路按 `CurrentIndex=0` 取当前歌，而且歌单条目的时长单位不统一（`Collections` 与聊天搜索存毫秒、`RoomPlaylist` 存秒），存毫秒的条目永远触发不了预热；新实现的单位换算、选歌规则与前端一致，同步调用只在快放完时让房主自己的消息循环多读一次 Redis。审查发现、已在本批修复：
+- 当前歌还在渐进式转码时，播放列表只列出已完成的分片，浏览器报的时长偏短，第一次上报就会被判为"快放完"，于是提前预热下一首，与当前歌的转码同时进行。改为当前歌仍在处理时不判断（`shouldPreheat`，`StreamPreparer` 增加 `IsProcessing`）。
+- 歌单的 SongID 由客户端提交，会被拼进临时目录路径，而且没有经过 `ParseStreamPath` 那道校验（改动前就是这样）。预热只接受纯数字的网易云 ID。
+- `architecture.md` 与 `FIRST_PRINCIPLES.md` 中关于预热服务的描述同步更新。
+
+改动前就有、记入任务池（T-ROOM-02）：删歌后 position 不压缩，删后再加会出现同分，Redis 同分时按成员 JSON 的字典序排，前端按追加顺序排，两边对"下一首"的判断可能不一致。
+
+**防回归**（`core/room/preheat_test.go`，`StreamProcessor` 用真实实现，记录它请求的上游地址）：
+- `TestNextRoomSongMatchesFrontendRule`：带前缀与不带前缀的 ID、末尾循环、不在歌单里、空歌单；
+- `TestNearEnd`；
+- `TestPreheatStartsEachNeteaseSongOnce`：本地歌曲与非数字 ID 不预热；点播占用期间预热被拒绝且不计数，点播结束后能再预热；预热过的不再发起；
+- `TestShouldPreheatWaitsForCurrentSongTranscode`：当前歌转码中、暂停、离结束还远时都不预热。
+
+| 变异 | 结果 |
+|---|---|
+| 处理中被拒绝时不撤销记录 | 失败：`没有为 186016 请求上游地址` |
+| 去掉去重 | 失败：`同一首歌被重复预热: 186016` |
+| 去掉"当前歌转码中不判断" | 失败：`当前歌转码中不应预热` |
+| ID 校验退回为非空 | 失败：`本地歌曲与非数字 ID 不应预热: "../../secret"` |
+
+**验证**（本机）：`make go-check` 退出码 0。
+**未验证**：`handleMasterReport` → `preheatNext` 读 Redis 房间歌单这一段胶水代码（本机没有 Redis，房间 WebSocket 也没有端到端测试），靠代码阅读确认。

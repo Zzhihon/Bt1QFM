@@ -51,7 +51,7 @@ flowchart LR
 | 转码输出 | AAC 192 kbps（约 5 MB/首，估算） | `core/audio/ffmpeg_processor.go` |
 | temp 目录保留 | 900 s | `core/audio/stream_handler.go` `processStream` |
 | Redis 分片 TTL | 1800 s | `core/audio/pipeline_processor.go` |
-| 预热扫描 | 每 5 s `SCAN room:*:playback`；剩余 30 s 或进度 80% 触发 | `core/audio/preheat_service.go` |
+| 预热触发 | 房主每次上报时判断：当前歌已转码完成，且剩余 30 s 或进度 80% | `core/room/preheat.go` |
 | 房主上报 | 每 5 s 一次 + play/pause/seek 事件 | `web/ui/src/components/room/RoomView.tsx:260` |
 | 前端心跳 / 服务端超时 | 20 s / 90 s | `core/room/hub.go` |
 

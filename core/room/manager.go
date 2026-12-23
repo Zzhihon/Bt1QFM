@@ -22,16 +22,18 @@ type RoomManager struct {
 	cache         *cache.RoomCache
 	hub           *RoomHub
 	neteaseClient *netease.Client
+	preheater     *preheater
 	maxMembers    int
 }
 
-// NewRoomManager 创建房间管理器
-func NewRoomManager(repo repository.RoomRepository, roomCache *cache.RoomCache, hub *RoomHub) *RoomManager {
+// NewRoomManager 创建房间管理器；streams 用于在房主的歌快放完时预热下一首
+func NewRoomManager(repo repository.RoomRepository, roomCache *cache.RoomCache, hub *RoomHub, streams StreamPreparer) *RoomManager {
 	return &RoomManager{
 		repo:          repo,
 		cache:         roomCache,
 		hub:           hub,
 		neteaseClient: netease.NewClient(),
+		preheater:     newPreheater(streams),
 		maxMembers:    10,
 	}
 }
@@ -1134,6 +1136,7 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 	// 广播给所有听歌模式的用户（无论房主是否在听歌模式）
 	// 这样即使房主在聊天模式，听歌模式的用户也能同步
 	m.broadcastMasterSyncToListeners(client.RoomID, &syncData, client.UserID)
+	m.preheatNext(ctx, client.RoomID, &syncData)
 }
 
 // broadcastMasterSyncToListeners 广播房主播放状态给所有听歌模式的用户

@@ -306,10 +306,9 @@
       J --> J2[StreamProcessor]
       J --> J3[NeteaseHandler]
       J --> J4[ChatHandler]
-      J --> J5[RoomManager]
-      J --> J6[PreheatService]
+      J --> J5[RoomManager（含预热）]
 
-      J1 & J2 & J3 & J4 & J5 & J6 --> K[注册路由]
+      J1 & J2 & J3 & J4 & J5 --> K[注册路由]
 
       K --> K1[API 路由]
       K --> K2[WebSocket 路由]
@@ -317,10 +316,9 @@
 
       K1 & K2 & K3 --> L[启动 HTTP Server]
       L --> M[启动 RoomHub]
-      L --> N[启动 PreheatService]
       L --> O[启动清理协程]
 
-      M & N & O --> P[等待中断信号]
+      M & O --> P[等待中断信号]
       P --> Q[优雅关闭]
 
   ---

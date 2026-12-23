@@ -38,7 +38,7 @@
 | T-PERF-05 | P2 | TODO | 搜索走上游 `/search`，结果缺专辑封面；`RoomPlaylist` 因此对 20 条结果各发一次 `/song/detail`（前端 N+1） | 后端改用返回 `al.picUrl` 的 `/cloudsearch` 或一次批量 detail；需对真实网易云代理验证字段后再改 |
 | T-PERF-02 | P1 | DONE | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02——批次 14：`GetSongURL` 只做一次上游查询；元数据入库拆为 `RecordSong`，由组装根在后台调用 |
 | T-PERF-03 | P3 | TODO | 每条 `master_report`（每房间每 5 s）与每次切歌都查一次 MySQL 取房间，只为拿到几乎不变的 `OwnerID` | 房间元数据按房间缓存在内存，转让房主/解散时失效（降级：前端每房间每 5 s 上报一次，按主键查询在当前规模下可忽略；房间数上量后再做） |
-| T-PERF-04 | P2 | TODO | 预热服务每 5 s `SCAN room:*:playback` 全量轮询 | 由 `master_report` 进度事件触发预热 |
+| T-PERF-04 | P2 | DONE | 预热服务每 5 s `SCAN room:*:playback` 与 `SCAN user:playback:*` 全量轮询；用户播放状态从来没有写入方，那一路永远扫不到；房间那一路按 `CurrentIndex` 找当前歌曲，而房主上报写入的恒为 0，总是预热歌单第二首 | 批次 29：删除 `PreheatService` 与用户播放状态读取函数；`core/room/preheat.go` 在 `master_report` 时按前端同一规则预热真正的下一首 |
 | T-PERF-D1 | P1 | DECIDE | 网易云播放链路：下载 `level=lossless`（FLAC，~30MB）→ ffmpeg 转 AAC 192k → 每个分片写 temp + Redis + MinIO 三份。见 `FIRST_PRINCIPLES.md` | 需要确认音质目标后再决定 |
 
 ## 结构熵（ARCH）
@@ -85,5 +85,6 @@
 | T-WEB-14 | P3 | TODO | 收到 `room_disband` 时 RoomContext 只派发 `room-disbanded`，不清空 `currentRoom`；不在房间页时没有人退出听歌模式，房间状态也一直留着 | `web/ui/src/contexts/RoomContext.tsx` `handleWSMessage` | 解散时清空房间状态，听歌模式随 T-WEB-12 的“不在房间”事件退出；需先确认 RoomView 在 `currentRoom` 变空后的界面 |
 | T-WEB-15 | P2 | TODO | `RoomContext.switchMode` 请求失败时吞掉错误不回滚，RoomView 已乐观切换播放器模式并照样弹“已切换”：chat→listen 失败后停在房间模式（房主的自动下一首继续广播切歌），listen→chat 失败后 `myMember.mode` 仍是 listen，`master_sync` 继续把房间歌曲播进个人播放器 | `web/ui/src/contexts/RoomContext.tsx`、`components/room/RoomView.tsx` `handleSwitchMode` | `switchMode` 返回是否成功，失败时 RoomView 撤销乐观切换并提示失败 |
 | T-WEB-16 | P3 | TODO | 登出时 RoomContext 不清理房间状态，PlayerContext 保存的个人播放快照也保留：同一标签页换账号登录后离开房间，会把上一个用户的个人歌单恢复给新用户 | `web/ui/src/contexts/RoomContext.tsx`、`PlayerContext.tsx` | 登出时 RoomContext 断开并清空房间（由“不在房间”事件退出听歌模式），PlayerContext 丢弃快照 |
+| T-ROOM-02 | P3 | TODO | 房间歌单删歌后 position 不压缩，添加时以 `ZCard` 作分数（`cache/room_cache.go`），删后再加会出现同分；Redis 同分按成员 JSON 字典序排，前端按追加顺序排。例：[A0,B1,C2] 删 B 加 D（分数 2）且 D 的 songId 字典序小于 C，后端为 [A,D,C]、前端为 [A,C,D]，预热的下一首与前端切到的不同 | `cache/room_cache.go`、`web/ui/src/contexts/RoomContext.tsx` | 添加时取最大分数 +1，或删歌后重排；前端以服务端顺序为准 |
 | T-ROOM-01 | P3 | TODO | RoomContext 导出的 `play`/`pause`/`seek`/`nextSong`/`prevSong`（发送 WS `play`/`pause`/`seek`/`next`/`prev`）没有任何组件调用；后端 `next`/`prev` 按 `CurrentIndex` 换算，而房主上报与切歌写入的 `CurrentIndex` 恒为 0 | `web/ui/src/contexts/RoomContext.tsx`、`core/room/manager.go` `handleMessage` | 删除前端无用的发送函数；WS 消息类型属于对外协议，后端处理是否保留需确认是否有其他客户端 |
 | T-LOG-01 | P2 | DONE | 日志两套并存：约 60 处标准库 `log`（`server/playlist_handler.go` 28 处，`storage`/`db`/`config`/`cmd`）与 `Bt1QFM/logger`；`InitLogger` 之前 `logger.*` 静默丢弃，`logger.Fatal` 不退出；GORM 以 Info 级别把每条 SQL 连同参数值打进日志；CLI 列举 MinIO 对象出错时吞掉错误继续 | `logger`、`server`、`storage`、`db`、`config`、`cmd` | 批次 25：logger 从包初始化起即可用；标准库 `log` 清零并由 archtest `TestNoStandardLog` 禁止；CLI 改为 `RunE` 返回错误 |

@@ -147,15 +147,9 @@ func Start() {
 	roomCache := cache.NewRoomCache()
 	roomHub := room.NewRoomHub()
 	go roomHub.Run() // 启动 Hub 主循环
-	roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub)
+	roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub, streamProcessor)
 	roomHandler := NewRoomHandler(roomManager)
 	logger.Info("房间系统初始化完成")
-
-	// 🔥 初始化预热服务
-	logger.Info("初始化预热服务...")
-	preheatService := audio.NewPreheatService(streamProcessor, roomCache)
-	preheatService.Start()
-	logger.Info("预热服务初始化完成")
 
 	// 使用 gorilla/mux 创建路由器
 	router := mux.NewRouter()
@@ -278,10 +272,6 @@ func Start() {
 	// 等待中断信号
 	<-stop
 	logger.Info("正在关闭服务器...")
-
-	// 停止预热服务
-	preheatService.Stop()
-	logger.Info("预热服务已停止")
 
 	// 停止房间 Hub
 	roomHub.Stop()
