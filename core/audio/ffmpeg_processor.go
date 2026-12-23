@@ -27,45 +27,6 @@ func (p *FFmpegProcessor) FFmpegPath() string {
 	return p.ffmpegPath
 }
 
-// getAudioFormat 获取音频文件的格式
-func (p *FFmpegProcessor) getAudioFormat(inputFile string) (string, error) {
-	ffprobePath := strings.Replace(p.ffmpegPath, "ffmpeg", "ffprobe", 1)
-
-	args := []string{
-		"-v", "error",
-		"-select_streams", "a:0",
-		"-show_entries", "stream=codec_name",
-		"-of", "json",
-		inputFile,
-	}
-
-	cmd := exec.Command(ffprobePath, args...)
-	var out bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("ffprobe execution failed for %s: %w\nFFprobe Error: %s", inputFile, err, stderr.String())
-	}
-
-	var probeData struct {
-		Streams []struct {
-			CodecName string `json:"codec_name"`
-		} `json:"streams"`
-	}
-
-	if err := json.Unmarshal(out.Bytes(), &probeData); err != nil {
-		return "", fmt.Errorf("failed to unmarshal ffprobe output: %w", err)
-	}
-
-	if len(probeData.Streams) == 0 {
-		return "", fmt.Errorf("no audio streams found in file")
-	}
-
-	return probeData.Streams[0].CodecName, nil
-}
-
 // ProcessToHLS transcodes an audio file to HLS format (M3U8 playlist and TS segments).
 // It returns the duration of the audio file in seconds.
 func (p *FFmpegProcessor) ProcessToHLS(inputFile, outputM3U8, segmentPattern, hlsBaseURL, audioBitrate, hlsSegmentTime string) (float32, error) {

@@ -28,6 +28,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # 音频流水线测试使用真实的 ffmpeg 与 MinIO；CI 环境（CI=true）下缺失依赖会直接失败而不是跳过
+      - name: Install ffmpeg and MinIO
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          sudo curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
+          sudo chmod +x /usr/local/bin/minio
       - name: Build, vet, test (incl. architecture rules)
         run: make go-check
 

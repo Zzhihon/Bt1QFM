@@ -423,41 +423,6 @@ func (ps *PreheatService) cleanupPreheatCache() {
 	logger.Debug("预热缓存已清理")
 }
 
-// IsSongPreheated 检查歌曲是否已预热
-func (ps *PreheatService) IsSongPreheated(songID string) bool {
-	ps.preheatMu.RLock()
-	defer ps.preheatMu.RUnlock()
-
-	return ps.preheatedSongs[songID]
-}
-
-// PreheatNextSong 手动触发预热下一首歌（可由 WebSocket 消息触发）
-func (ps *PreheatService) PreheatNextSong(ctx context.Context, roomID string) error {
-	playlist, err := ps.roomCache.GetRoomPlaylist(ctx, roomID)
-	if err != nil {
-		return err
-	}
-
-	playbackState, err := ps.roomCache.GetPlaybackState(ctx, roomID)
-	if err != nil {
-		return err
-	}
-
-	if playbackState == nil {
-		return fmt.Errorf("房间 %s 没有播放状态", roomID)
-	}
-
-	nextIndex := playbackState.CurrentIndex + 1
-	if nextIndex >= len(playlist) {
-		return fmt.Errorf("已经是最后一首歌")
-	}
-
-	nextSong := playlist[nextIndex]
-	ps.preheatSong(ctx, &nextSong, roomID)
-
-	return nil
-}
-
 // ========== 用户播放列表预热 ==========
 
 // checkAllUsers 检查所有活跃用户的播放状态
@@ -560,19 +525,4 @@ func (ps *PreheatService) preheatUserSong(ctx context.Context, song *cache.Playl
 
 	// 异步预热
 	go ps.doPreheat(songID, isNetease, song.Title)
-}
-
-// PreheatUserNextSong 手动触发预热用户的下一首歌
-func (ps *PreheatService) PreheatUserNextSong(ctx context.Context, userID int64) error {
-	nextSong, hasNext, err := cache.GetUserNextSong(ctx, userID)
-	if err != nil {
-		return err
-	}
-
-	if !hasNext {
-		return fmt.Errorf("用户 %d 已经是最后一首歌", userID)
-	}
-
-	ps.preheatUserSong(ctx, nextSong, userID)
-	return nil
 }

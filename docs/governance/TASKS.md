@@ -21,9 +21,10 @@
 |---|---|---|---|---|---|
 | T-REL-01 | P0 | DONE | RoomHub 自死锁：`Run` 循环里的 `broadcastToRoom`（发送缓冲满时）与 `performHealthCheck`（心跳超时时）向无缓冲的 `h.unregister` 发送，而唯一的接收者就是 `Run` 自己 → 所有房间永久卡死 | `core/room/hub.go` | 批次 2：Run 内部直接调用幂等的 `removeClient`；`core/room/hub_test.go` 回归（已做变异验证） |
 | T-REL-02 | P1 | DONE | 数据竞争：`broadcastToRoom` 无锁读 `client.Mode`；`sendConnectionState` 无锁读 `LastHeartbeat`；`registerClient` 持有 hub 全局锁做 Redis I/O | `core/room/hub.go` | 批次 2：`send`/`mode`/心跳改为私有字段 + 加锁方法，`trySend` 杜绝向已关闭通道发送；只写不读的 Redis presence 整体删除 |
-| T-REL-03 | P1 | TODO | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 只输出从 0 开始的连续前缀；补单测 |
+| T-REL-03 | P1 | DONE | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 批次 3：只认连续前缀；同时修复分片丢失、半截分片上传、最终播放列表从未持久化 |
 | T-REL-04 | P1 | TODO | 三个独立的 `MP3Processor` 实例 = 三张互不相通的"处理锁"表，外加 4 个空转 worker 协程 | `server/server.go`、`server/track_handlers.go:56`、`core/netease/netease_handler.go:35` | 只保留 server.go 注入的一个 |
 | T-REL-05 | P1 | TODO | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 配置启动时加载一次并注入；Client 超时在构造时确定 |
+| T-REL-06 | P2 | TODO | 同一首歌的 temp 目录固定为 `temp/streams/<id>`，`processStream` 在 900 s 后无条件删除它：期间重新处理会被旧的清理协程删掉新目录；`ProgressiveHLSState` 完成后从不移除；ffmpeg 不感知 ctx，取消后仍要等它跑完 | `core/audio/stream_handler.go` `processStream`、`core/audio/ffmpeg_processor.go` | 每次处理用独立目录（`os.MkdirTemp`），完成后由流水线自己清理并移除状态；ffmpeg 用 `exec.CommandContext` |
 
 ## 性能（PERF）
 
@@ -37,15 +38,15 @@
 
 | ID | P | 状态 | 问题 | 方案 |
 |---|---|---|---|---|
-| T-AUD-01 | P2 | TODO | `StreamProcessor` 的 legacy 模式（`processStreamLegacy`/`storeSegmentsToRedis`/`uploadToMinIO`/`SetPipelineMode`）从未启用 | 删除 |
+| T-AUD-01 | P2 | DONE | `StreamProcessor` 的 legacy 模式（`processStreamLegacy`/`storeSegmentsToRedis`/`uploadToMinIO`/`SetPipelineMode`）从未启用 | 删除 |
 | T-AUD-02 | P2 | TODO | `MP3Processor` 预处理 worker 池（`PreprocessSong`/`OptimizeMP3`/`worker`）无调用方 | 删除，`MP3Processor` 收敛为"处理锁表" |
 | T-AUD-03 | P2 | TODO | ffmpeg HLS 转码有 4 份参数不同的实现：`FFmpegProcessor.ProcessToHLS`、`MP3Processor.ProcessToHLS`、`PipelineProcessor.ProcessToHLSWithProgress`、`ws_stream.go` | 收敛为一个 |
-| T-AUD-04 | P2 | TODO | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 各留一份 |
-| T-AUD-05 | P2 | TODO | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型 |
+| T-AUD-04 | P2 | DOING | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 批次 3 已合并 worker；ffprobe 仍有 2 份 |
+| T-AUD-05 | P2 | DOING | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型；批次 3 已把 `core/audio` 内的 Content-Type 收敛为 `streamContentType`、URL 前缀收敛为 `streamBaseURL` |
 | T-AUD-06 | P2 | TODO | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 留一份带超时与状态码检查的实现 |
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
-| T-DEAD-01 | P2 | DOING | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0）；批次 2 后剩 34 个 | 分批删除；`core/room`、`cache/room_cache.go` 已清零 |
+| T-DEAD-01 | P2 | DOING | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0）；批次 2 后剩 34 个，批次 3 后剩 28 个 | 分批删除；`core/room`、`core/audio`、`cache/room_cache.go` 已清零 |
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
 | T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |

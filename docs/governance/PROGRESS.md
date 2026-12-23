@@ -124,3 +124,60 @@
 
 **行为变化**：无对外协议变化；听歌模式成员重连后不再静默掉出"一起听"。Redis 中不再写入 `room:*:presence:*` 与 `room:*:online_users` 键（无读取方）；
 已存在的旧键会按原 TTL 自然过期。
+
+## 批次 3：渐进式 HLS 流水线正确性（2026-12-23）
+
+**问题**（按影响排序）
+
+1. **最终播放列表从未持久化**。自 `7801059`（2025-12-14）起 `workerWithHLS` 跳过 m3u8（"我们会动态生成"），
+   而动态播放列表只在转码进行中提供。temp 目录 900 s 后被删，此后网易云歌曲每次播放都**重新下载 + 重新转码**，
+   本地上传的歌曲直接 404。
+2. **分片永久丢失**：监听器先 `LoadOrStore` 标记分片已处理，通道满（100 槽）就"稍后重试"——但标记已经做了，再也不会重试。
+3. **半截分片**：用"100 ms 无写事件 + 间隔 30 ms 两次 stat 大小一致"猜测分片写完；转码一卡顿就会上传写到一半的分片。
+4. **播放列表空洞**：8 个 worker 乱序登记分片，`GenerateM3U8` 输出全部已登记索引；EVENT 播放列表只允许追加，
+   播放器会跳过空洞或错位。`HasEnoughSegmentsToPlay` 也按总数而非连续数判断。
+
+**改动**
+
+- `ProgressiveHLSState` 字段私有化，播放列表与"可播放分片数"只认从 0 开始的连续前缀；完成后最后一个分片按总时长修正 `EXTINF`。
+- 流水线重构为 `pipelineRun`（一次处理的全部状态）：
+  - 完成信号改为确定性的"分片 N+1 出现 ⇒ N 已关闭"（ffmpeg HLS 封装器先关后开），最后一个分片在 ffmpeg 退出后投递；
+    删除轮询 ticker、`isFileComplete` 与 200 ms sleep。
+  - 投递改为阻塞（ctx 取消时退出），不再丢分片。
+  - 全部分片写入 MinIO 后才保存 ffmpeg 生成的最终播放列表。不变式：**MinIO 中存在播放列表 ⇒ 全部分片都在 MinIO**；
+    有分片失败时宁可不保存（播放列表 404 会触发重新处理自愈）。
+- 删除：`worker`（与 `workerWithHLS` 重复）、`ScanAndUpdateSegments`、`HasMinimumSegments`、legacy 串行模式
+  （`processStreamLegacy`/`storeSegmentsToRedis`/`uploadToMinIO`/`SetPipelineMode`，T-AUD-01）、
+  `getAudioFormat`、`PreheatService` 的 3 个不可达方法；`core/audio` deadcode 清零，总数 34 → 28。
+- `streamContentType`、`streamBaseURL`、`segmentFileName` 成为包内唯一实现；MinIO 上传不再 `strings.NewReader(string(data))` 复制一份。
+- CI 的 Go 任务安装 ffmpeg 与 MinIO 二进制；流水线测试在 `CI=true` 时缺依赖直接失败，不会悄悄跳过。
+
+**防回归**
+
+| 测试 | 依赖 | 锁定的行为 |
+|---|---|---|
+| `TestProgressivePlaylistOnlyListsContiguousPrefix` | 无 | 空洞之后的分片不进播放列表、不计入可播放数 |
+| `TestProgressivePlaylistTypeAndEndList` | 无 | EVENT/VOD、ENDLIST、URL 前缀、最后分片时长 |
+| `TestEnqueueBlocksInsteadOfDroppingWhenWorkersAreBusy` | 无 | worker 忙时阻塞而非丢弃；同一分片只投递一次；ctx 取消可退出 |
+| `TestWatcherEnqueuesSegmentOnlyAfterNextOneAppears` | 真实 fsnotify | 分片只在下一个出现后投递 |
+| `TestPipelinePersistsCompleteStream` | 真实 ffmpeg + 真实 MinIO | 30 s 音频全部分片连续登记；播放列表与全部分片持久化，字节数与磁盘一致 |
+| `TestPersistPlaylistRefusesIncompleteStream` | 真实 MinIO | 有失败分片时不保存播放列表 |
+
+变异验证（逐项植入、确认失败、恢复）：
+
+| 植入的回退 | 失败的测试 |
+|---|---|
+| `enqueue` 通道满时 `default: return true`（旧的丢弃行为） | `TestEnqueueBlocks…`（2 秒超时） |
+| `contiguousLocked` 返回已登记总数 | `TestProgressivePlaylistOnlyListsContiguousPrefix` |
+| 不调用 `persistPlaylist` | `TestPipelinePersistsCompleteStream` |
+| 忽略失败分片仍保存播放列表 | `TestPersistPlaylistRefusesIncompleteStream` |
+| 分片一出现就投递（`next <= created`） | `TestWatcherEnqueuesSegmentOnlyAfterNextOneAppears` |
+
+**验证**：本机（macOS，ffmpeg 与 `minio` RELEASE.2025-10-15 二进制）`go vet ./...`、`go test -race -count=1 ./...` 退出码 0；
+`CI=true` 且 PATH 中没有 ffmpeg/minio 时两个集成测试按预期失败。CI 中的 apt/MinIO 下载步骤未在 GitHub Actions 上实际运行过。
+
+**独立审查**：子代理只读审查确认无死锁、泄漏、竞争（含 1 worker + 慢 Redis 填满通道、300 ms 取消、ffmpeg 报错三种场景的临时实测），
+指出两个问题——按时间猜测完成会让半截分片随播放列表一起永久保存（已改为确定性信号）、测试未覆盖持久化路径（已用真实 MinIO 覆盖）。
+遗留为 T-REL-06：temp 目录按歌曲 ID 复用导致的清理竞争、完成后状态不移除、ffmpeg 不感知 ctx。
+
+**行为变化**：转码完成的歌曲在 temp 清理后直接从 MinIO 播放，不再重新下载与转码；本地上传歌曲不再在 15 分钟后 404。
