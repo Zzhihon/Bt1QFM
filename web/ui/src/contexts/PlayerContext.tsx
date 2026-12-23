@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
-import { Track, PlayMode, PlayerState, RoomPlaylistItem, PlaylistSource, RoomPlaylistPermissions } from '../types';
+import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions, RoomPlaylistUpdate } from '../types';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
@@ -36,16 +36,16 @@ interface PlayerContextType {
   resumeTrack: () => void;
   stopTrack: () => void;
   currentSongId: string | number | null;
-  // 播放列表来源管理（新API）
-  playlistSource: PlaylistSource;
-  activateRoomPlaylist: (playlist: RoomPlaylistItem[], permissions: RoomPlaylistPermissions) => void;
-  deactivateRoomPlaylist: () => void;
-  updateRoomPlaylist: (playlist: RoomPlaylistItem[], permissions?: Partial<RoomPlaylistPermissions>) => void;
-  // 兼容旧API（将被废弃）
-  enterRoomMode: (roomPlaylist?: Track[]) => void;
+  // 房间听歌模式：上一首/下一首与房主的自动下一首按房间歌单走。进入时保存个人播放状态，退出时恢复；重复调用无副作用
+  enterRoomMode: () => void;
   exitRoomMode: () => void;
-  isInRoomMode: boolean;
-  setRoomPlaylistForAutoPlay: (playlist: RoomPlaylistItem[], isOwner: boolean, isListenMode: boolean, canControl?: boolean) => void;
+}
+
+// 进入房间听歌模式时保存的个人播放状态
+interface PersonalSnapshot {
+  playlist: Track[];
+  track: Track | null;
+  time: number;
 }
 
 const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
@@ -64,14 +64,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
   const [showPlaylist, setShowPlaylist] = useState(false);
 
-  // 房间模式相关状态
-  const [isInRoomMode, setIsInRoomMode] = useState(false);
-  const savedPersonalPlaylistRef = React.useRef<Track[] | null>(null);
-  const savedCurrentTrackRef = React.useRef<Track | null>(null);
-  const savedCurrentTimeRef = React.useRef<number>(0);
-
-  // 新的播放列表来源管理
-  const [playlistSource, setPlaylistSource] = useState<PlaylistSource>('personal');
+  // 房间听歌模式期间保存的个人播放状态；非空即处于房间听歌模式。只用 ref：读它的都是事件回调，不影响渲染
+  const personalSnapshotRef = React.useRef<PersonalSnapshot | null>(null);
+  const isInRoomMode = () => personalSnapshotRef.current !== null;
+  // RoomContext 经 'room-playlist-update' 同步过来的房间歌单与我的切歌权限（与是否在听歌模式无关）
   const roomDataRef = React.useRef<{
     playlist: RoomPlaylistItem[];
     permissions: RoomPlaylistPermissions;
@@ -79,12 +75,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     playlist: [],
     permissions: { isOwner: false, canControl: false }
   });
-
-  // 兼容旧代码的 ref（将被废弃）
-  const roomPlaylistRef = React.useRef<RoomPlaylistItem[]>([]);
-  const isRoomOwnerRef = React.useRef(false);
-  const isRoomListenModeRef = React.useRef(false);
-  const canControlRef = React.useRef(false);
 
   // 获取后端 URL - 移动到组件顶部
   const backendUrl = getBackendUrl();
@@ -402,54 +392,26 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return roomPlaylist.findIndex(item => parseRoomSongId(item.songId).id === currentTrackId || item.songId === currentTrackId);
   };
 
-  // 房间播放列表 - 下一首
-  const handleRoomNext = (): boolean => {
+  // 房间歌单里的上一首/下一首（首尾循环），并派发切歌事件让 RoomContext 同步给房间；没有切歌权限或歌单为空时不动
+  const handleRoomStep = (step: 1 | -1) => {
     const { playlist, permissions } = roomDataRef.current;
-    const hasPermission = permissions.isOwner || permissions.canControl;
-
-    if (!hasPermission) {
+    if (!permissions.isOwner && !permissions.canControl) {
       console.log('[PlayerContext] 无切歌权限');
-      return false;
+      return;
     }
     if (playlist.length === 0) {
       console.log('[PlayerContext] 房间歌单为空');
-      return false;
+      return;
     }
 
+    // 当前歌曲不在房间歌单里时，下一首从第一首、上一首从最后一首开始
     const currentIndex = getCurrentRoomIndex(playlist);
-    // 循环播放：到末尾后回到开头
-    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % playlist.length;
-    const nextItem = playlist[nextIndex];
+    const from = currentIndex === -1 && step === -1 ? 0 : currentIndex;
+    const item = playlist[(from + step + playlist.length) % playlist.length];
 
-    console.log('[PlayerContext] 房间模式切歌到下一首:', nextItem.name);
-    playTrack(roomItemToTrack(nextItem));
-    dispatchSongChangeEvent(nextItem);
-    return true;
-  };
-
-  // 房间播放列表 - 上一首
-  const handleRoomPrevious = (): boolean => {
-    const { playlist, permissions } = roomDataRef.current;
-    const hasPermission = permissions.isOwner || permissions.canControl;
-
-    if (!hasPermission) {
-      console.log('[PlayerContext] 无切歌权限');
-      return false;
-    }
-    if (playlist.length === 0) {
-      console.log('[PlayerContext] 房间歌单为空');
-      return false;
-    }
-
-    const currentIndex = getCurrentRoomIndex(playlist);
-    // 循环播放：到开头后回到末尾
-    const prevIndex = currentIndex <= 0 ? playlist.length - 1 : currentIndex - 1;
-    const prevItem = playlist[prevIndex];
-
-    console.log('[PlayerContext] 房间模式切歌到上一首:', prevItem.name);
-    playTrack(roomItemToTrack(prevItem));
-    dispatchSongChangeEvent(prevItem);
-    return true;
+    console.log('[PlayerContext] 房间模式切歌:', item.name);
+    playTrack(roomItemToTrack(item));
+    dispatchSongChangeEvent(item);
   };
 
   // 个人播放列表 - 下一首
@@ -524,10 +486,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 下一首
   const handleNext = () => {
-    console.log('[PlayerContext] handleNext called, playlistSource:', playlistSource);
-
-    if (playlistSource === 'room') {
-      handleRoomNext();
+    if (isInRoomMode()) {
+      handleRoomStep(1);
     } else {
       handlePersonalNext();
     }
@@ -535,10 +495,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 上一首
   const handlePrevious = () => {
-    console.log('[PlayerContext] handlePrevious called, playlistSource:', playlistSource);
-
-    if (playlistSource === 'room') {
-      handleRoomPrevious();
+    if (isInRoomMode()) {
+      handleRoomStep(-1);
     } else {
       handlePersonalPrevious();
     }
@@ -994,13 +952,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
     
     const handleEnded = () => {
-      console.log('音频播放结束事件, playlistSource:', playlistSource);
-
       // 房间模式下，只有房主才自动播放下一首
-      if (playlistSource === 'room' && roomDataRef.current.permissions.isOwner) {
-        console.log('[房间模式-房主] 歌曲播放结束，自动播放下一首');
-        // 使用统一的 handleRoomNext 函数
-        handleRoomNext();
+      if (isInRoomMode() && roomDataRef.current.permissions.isOwner) {
+        handleRoomStep(1);
         return;
       }
 
@@ -1087,7 +1041,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.removeEventListener('canplay', handleCanPlay);
       audio.removeEventListener('error', handleError);
     };
-  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, isInRoomMode, playlistSource, playTrack]);
+  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, playTrack]);
 
   // 组件卸载时卸下HLS实例
   useEffect(() => () => hlsAttachment.detach(), [hlsAttachment]);
@@ -1103,289 +1057,66 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }));
   };
 
-  // ==================== 新的播放列表来源管理 API ====================
+  // ==================== 房间听歌模式 ====================
+  // 两个入口：RoomView 在用户操作时立即调用 enterRoomMode/exitRoomMode（不等服务端确认）；
+  // RoomContext 的 'room-playlist-update' 事件带来服务端确认的模式，覆盖不经过这两个调用的变化（重新加入一个我仍在听歌模式的房间、不在房间页时房间消失）。
 
-  // 激活房间播放列表
-  const activateRoomPlaylist = useCallback((playlist: RoomPlaylistItem[], permissions: RoomPlaylistPermissions) => {
-    console.log('[PlayerContext] 激活房间播放列表, 权限:', permissions);
-
-    // 如果已经是房间模式，只更新数据不重复保存
-    if (playlistSource !== 'room') {
-      // 保存当前个人播放状态
-      savedPersonalPlaylistRef.current = [...playerState.playlist];
-      savedCurrentTrackRef.current = playerState.currentTrack;
-      savedCurrentTimeRef.current = audioRef.current?.currentTime || 0;
-
-      // 暂停当前播放
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
-
-      // 重置播放状态
-      setPlayerState(prev => ({
-        ...prev,
-        currentTrack: null,
-        isPlaying: false,
-        currentTime: 0,
-      }));
-    }
-
-    // 更新房间数据
-    roomDataRef.current = { playlist, permissions };
-
-    // 同步到旧的 ref（兼容期间）
-    roomPlaylistRef.current = playlist;
-    isRoomOwnerRef.current = permissions.isOwner;
-    isRoomListenModeRef.current = true;
-    canControlRef.current = permissions.canControl;
-
-    // 切换到房间模式
-    setPlaylistSource('room');
-    setIsInRoomMode(true);
-
-    addToast({
-      type: 'info',
-      message: '已切换到房间播放列表',
-      duration: 2000,
-    });
-  }, [playlistSource, playerState.playlist, playerState.currentTrack, addToast]);
-
-  // 停用房间播放列表，恢复个人列表
-  const deactivateRoomPlaylist = useCallback(() => {
-    console.log('[PlayerContext] 停用房间播放列表，恢复个人列表');
-
-    if (playlistSource !== 'room') {
-      return;
-    }
-
-    // 暂停当前播放
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-
-    // 恢复个人播放状态
-    const restoredPlaylist = savedPersonalPlaylistRef.current || [];
-    const restoredTrack = savedCurrentTrackRef.current;
-    const restoredTime = savedCurrentTimeRef.current;
-
-    setPlayerState(prev => ({
-      ...prev,
-      playlist: restoredPlaylist,
-      currentTrack: restoredTrack,
-      isPlaying: false,
-      currentTime: restoredTime,
-    }));
-
-    // 清理保存的状态
-    savedPersonalPlaylistRef.current = null;
-    savedCurrentTrackRef.current = null;
-    savedCurrentTimeRef.current = 0;
-
-    // 清理房间数据
-    roomDataRef.current = { playlist: [], permissions: { isOwner: false, canControl: false } };
-
-    // 同步清理旧的 ref（兼容期间）
-    roomPlaylistRef.current = [];
-    isRoomOwnerRef.current = false;
-    isRoomListenModeRef.current = false;
-    canControlRef.current = false;
-
-    // 切换回个人模式
-    setPlaylistSource('personal');
-    setIsInRoomMode(false);
-
-    addToast({
-      type: 'info',
-      message: '已恢复个人播放列表',
-      duration: 2000,
-    });
-  }, [playlistSource, addToast]);
-
-  // 更新房间播放列表（不切换模式，只更新数据）
-  const updateRoomPlaylist = useCallback((playlist: RoomPlaylistItem[], permissions?: Partial<RoomPlaylistPermissions>) => {
-    console.log('[PlayerContext] 更新房间播放列表, 歌曲数:', playlist.length);
-
-    const currentPermissions = roomDataRef.current.permissions;
-    const newPermissions = {
-      isOwner: permissions?.isOwner ?? currentPermissions.isOwner,
-      canControl: permissions?.canControl ?? currentPermissions.canControl,
-    };
-
-    roomDataRef.current = { playlist, permissions: newPermissions };
-
-    // 同步到旧的 ref（兼容期间）
-    roomPlaylistRef.current = playlist;
-    isRoomOwnerRef.current = newPermissions.isOwner;
-    canControlRef.current = newPermissions.canControl;
-    // isRoomListenModeRef 保持当前状态
-  }, []);
-
-  // ==================== 兼容旧 API（将被废弃）====================
-
-  // 进入房间模式 - 保存个人播放列表并切换到房间播放列表
-  const enterRoomMode = useCallback((roomPlaylist?: Track[]) => {
-    console.log('[PlayerContext] enterRoomMode (旧API)');
-
-    // 如果已经是房间模式，不重复执行
-    if (playlistSource === 'room' || isInRoomMode) {
-      return;
-    }
-
-    // 保存当前个人播放状态
-    savedPersonalPlaylistRef.current = [...playerState.playlist];
-    savedCurrentTrackRef.current = playerState.currentTrack;
-    savedCurrentTimeRef.current = audioRef.current?.currentTime || 0;
-
-    // 暂停当前播放
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-
-    // 切换到房间播放列表
-    setPlayerState(prev => ({
-      ...prev,
-      playlist: roomPlaylist?.map((track, index) => ({ ...track, position: index })) || [],
-      currentTrack: null,
-      isPlaying: false,
-      currentTime: 0,
-    }));
-
-    // 立即设置听歌模式标记
-    isRoomListenModeRef.current = true;
-
-    // 切换到房间模式
-    setPlaylistSource('room');
-    setIsInRoomMode(true);
-    addToast({
-      type: 'info',
-      message: '已切换到房间播放列表',
-      duration: 2000,
-    });
-  }, [playlistSource, isInRoomMode, playerState.playlist, playerState.currentTrack, addToast]);
-
-  // 退出房间模式 - 恢复个人播放列表
-  const exitRoomMode = useCallback(() => {
-    console.log('[PlayerContext] exitRoomMode (旧API)');
-
-    if (playlistSource !== 'room' && !isInRoomMode) {
-      return;
-    }
-
-    // 暂停当前播放
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-
-    // 恢复个人播放状态
-    const restoredPlaylist = savedPersonalPlaylistRef.current || [];
-    const restoredTrack = savedCurrentTrackRef.current;
-    const restoredTime = savedCurrentTimeRef.current;
-
-    setPlayerState(prev => ({
-      ...prev,
-      playlist: restoredPlaylist,
-      currentTrack: restoredTrack,
-      isPlaying: false,
-      currentTime: restoredTime,
-    }));
-
-    // 清理保存的状态
-    savedPersonalPlaylistRef.current = null;
-    savedCurrentTrackRef.current = null;
-    savedCurrentTimeRef.current = 0;
-
-    // 清理房间歌单状态
-    roomDataRef.current = { playlist: [], permissions: { isOwner: false, canControl: false } };
-    roomPlaylistRef.current = [];
-    isRoomOwnerRef.current = false;
-    isRoomListenModeRef.current = false;
-    canControlRef.current = false;
-
-    // 切换回个人模式
-    setPlaylistSource('personal');
-    setIsInRoomMode(false);
-    addToast({
-      type: 'info',
-      message: '已恢复个人播放列表',
-      duration: 2000,
-    });
-  }, [playlistSource, isInRoomMode, addToast]);
-
-  // 设置房间歌单（兼容旧API，用于房主自动播放下一首）
-  const setRoomPlaylistForAutoPlay = useCallback((playlist: RoomPlaylistItem[], isOwner: boolean, isListenMode: boolean, canControl?: boolean) => {
-    console.log('[PlayerContext] setRoomPlaylistForAutoPlay (旧API), isListenMode:', isListenMode, 'playlistSource:', playlistSource);
-
-    // 更新新的数据结构
-    roomDataRef.current = {
-      playlist,
-      permissions: { isOwner, canControl: canControl || false }
-    };
-
-    // 同步到旧的 ref
-    roomPlaylistRef.current = playlist;
-    isRoomOwnerRef.current = isOwner;
-    isRoomListenModeRef.current = isListenMode;
-    canControlRef.current = canControl || false;
-
-    // 根据 isListenMode 同步 playlistSource
-    if (isListenMode && playlistSource !== 'room') {
-      // 切换到房间模式前，先保存个人播放列表（如果还没保存过）
-      if (savedPersonalPlaylistRef.current === null) {
-        console.log('[PlayerContext] 保存个人播放列表, 长度:', playerState.playlist.length);
-        savedPersonalPlaylistRef.current = [...playerState.playlist];
-        savedCurrentTrackRef.current = playerState.currentTrack;
-        savedCurrentTimeRef.current = audioRef.current?.currentTime || 0;
-      }
-      setPlaylistSource('room');
-    } else if (!isListenMode && playlistSource === 'room') {
-      setPlaylistSource('personal');
-    }
-  }, [playlistSource, playerState.playlist, playerState.currentTrack]);
-
-  // 监听 RoomContext 派发的歌单更新事件（解决切换页面后无法自动播放下一首的问题）
-  // 使用 ref 获取最新的 playerState 以避免闭包问题
   const playerStateRef = React.useRef(playerState);
   playerStateRef.current = playerState;
 
-  const playlistSourceRef = React.useRef(playlistSource);
-  playlistSourceRef.current = playlistSource;
+  const savePersonalSnapshot = useCallback(() => {
+    const { playlist, currentTrack } = playerStateRef.current;
+    personalSnapshotRef.current = { playlist: [...playlist], track: currentTrack, time: audio.currentTime };
+  }, [audio]);
 
+  // 用户在房间页进入听歌模式：暂停个人播放，播放器里的列表让位给房间
+  const enterRoomMode = useCallback(() => {
+    if (personalSnapshotRef.current) return;
+    savePersonalSnapshot();
+    audio.pause();
+    setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false, currentTime: 0 }));
+    addToast({ type: 'info', message: '已切换到房间播放列表', duration: 2000 });
+  }, [audio, savePersonalSnapshot, addToast]);
+
+  // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态
+  const exitRoomMode = useCallback(() => {
+    const snapshot = personalSnapshotRef.current;
+    if (!snapshot) return;
+    personalSnapshotRef.current = null;
+    audio.pause();
+    setPlayerState(prev => ({
+      ...prev,
+      playlist: snapshot.playlist,
+      currentTrack: snapshot.track,
+      isPlaying: false,
+      currentTime: snapshot.time,
+    }));
+    addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
+  }, [audio, addToast]);
+
+  // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
+  // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
+  const confirmedListenModeRef = React.useRef(false);
+  const handleRoomPlaylistUpdate = ({ playlist, isOwner, isListenMode, canControl }: RoomPlaylistUpdate) => {
+    roomDataRef.current = { playlist, permissions: { isOwner, canControl } };
+
+    if (isListenMode === confirmedListenModeRef.current) return;
+    confirmedListenModeRef.current = isListenMode;
+    if (!isListenMode) {
+      exitRoomMode();
+    } else if (!personalSnapshotRef.current) {
+      savePersonalSnapshot();
+    }
+  };
+  const handleRoomPlaylistUpdateRef = React.useRef(handleRoomPlaylistUpdate);
+  handleRoomPlaylistUpdateRef.current = handleRoomPlaylistUpdate;
+
+  // 监听器只在挂载时注册一次：事件由子组件 RoomProvider 的 effect 派发，而同一次提交里子组件的 effect 先于父组件执行，
+  // 监听器若随依赖重新注册，在 cleanup 与重新注册之间派发的事件会直接丢失
   useEffect(() => {
-    const handleRoomPlaylistUpdate = (event: CustomEvent<{ playlist: RoomPlaylistItem[]; isOwner: boolean; isListenMode: boolean; canControl?: boolean }>) => {
-      const { playlist, isOwner, isListenMode, canControl } = event.detail;
-
-      // 更新新的数据结构
-      roomDataRef.current = {
-        playlist,
-        permissions: { isOwner, canControl: canControl || false }
-      };
-
-      // 同步到旧的 ref
-      roomPlaylistRef.current = playlist;
-      isRoomOwnerRef.current = isOwner;
-      isRoomListenModeRef.current = isListenMode;
-      canControlRef.current = canControl || false;
-
-      // 根据 isListenMode 同步 playlistSource
-      if (isListenMode && playlistSourceRef.current !== 'room') {
-        // 切换到房间模式前，先保存个人播放列表（如果还没保存过）
-        if (savedPersonalPlaylistRef.current === null) {
-          const currentState = playerStateRef.current;
-          console.log('[PlayerContext] 事件处理：保存个人播放列表, 长度:', currentState.playlist.length);
-          savedPersonalPlaylistRef.current = [...currentState.playlist];
-          savedCurrentTrackRef.current = currentState.currentTrack;
-          savedCurrentTimeRef.current = audioRef.current?.currentTime || 0;
-        }
-        setPlaylistSource('room');
-      } else if (!isListenMode && playlistSourceRef.current === 'room') {
-        setPlaylistSource('personal');
-      }
-    };
-
-    window.addEventListener('room-playlist-update', handleRoomPlaylistUpdate as EventListener);
-    return () => {
-      window.removeEventListener('room-playlist-update', handleRoomPlaylistUpdate as EventListener);
-    };
+    const listener = (event: Event) => handleRoomPlaylistUpdateRef.current((event as CustomEvent<RoomPlaylistUpdate>).detail);
+    window.addEventListener('room-playlist-update', listener);
+    return () => window.removeEventListener('room-playlist-update', listener);
   }, []);
 
   // 获取当前歌曲ID
@@ -1439,16 +1170,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           }
         },
         currentSongId,
-        // 新 API
-        playlistSource,
-        activateRoomPlaylist,
-        deactivateRoomPlaylist,
-        updateRoomPlaylist,
-        // 兼容旧 API
         enterRoomMode,
         exitRoomMode,
-        isInRoomMode,
-        setRoomPlaylistForAutoPlay,
       }}
     >
       {children}

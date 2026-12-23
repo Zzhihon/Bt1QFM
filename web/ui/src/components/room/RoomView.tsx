@@ -27,7 +27,7 @@ import { streamPlaylistUrl } from '../../utils/stream';
 const RoomView: React.FC = () => {
   useAuth();
   const { addToast } = useToast();
-  const { enterRoomMode, exitRoomMode, isInRoomMode, playerState, playTrack, seekTo, pauseTrack, resumeTrack, audioRef, setRoomPlaylistForAutoPlay } = usePlayer();
+  const { enterRoomMode, exitRoomMode, playerState, playTrack, seekTo, pauseTrack, resumeTrack, audioRef } = usePlayer();
   const {
     currentRoom,
     members,
@@ -83,9 +83,6 @@ const RoomView: React.FC = () => {
     if (isOwner) {
       // 房主自动切换到听歌模式
       enterRoomMode();
-      // 立即设置房间歌单信息，确保 isRoomListenModeRef 被正确设置
-      const canControl = myMember?.canControl || false;
-      setRoomPlaylistForAutoPlay(playlist, isOwner, true, canControl);
       switchMode('listen');
       addToast({
         type: 'info',
@@ -100,7 +97,7 @@ const RoomView: React.FC = () => {
         duration: 5000,
       });
     }
-  }, [currentRoom, myMember, isConnected, isOwner, enterRoomMode, switchMode, addToast, playlist, setRoomPlaylistForAutoPlay]);
+  }, [currentRoom, myMember, isConnected, isOwner, enterRoomMode, switchMode, addToast]);
 
   // 离开房间时重置自动切换标记
   useEffect(() => {
@@ -125,10 +122,7 @@ const RoomView: React.FC = () => {
   // 离开房间
   const handleLeaveRoom = async () => {
     setShowLeaveConfirm(false);
-    // 如果在房间模式中，先恢复个人播放列表
-    if (isInRoomMode) {
-      exitRoomMode();
-    }
+    exitRoomMode();
     await leaveRoom();
     addToast({ type: 'info', message: '已离开房间', duration: 2000 });
   };
@@ -137,10 +131,7 @@ const RoomView: React.FC = () => {
   const handleDisbandRoom = async () => {
     setShowLeaveConfirm(false);
     try {
-      // 如果在房间模式中，先恢复个人播放列表
-      if (isInRoomMode) {
-        exitRoomMode();
-      }
+      exitRoomMode();
       await disbandRoom();
       addToast({ type: 'info', message: '房间已解散', duration: 2000 });
     } catch (err) {
@@ -151,15 +142,11 @@ const RoomView: React.FC = () => {
   // 切换模式
   const handleSwitchMode = async () => {
     const newMode = myMember?.mode === 'listen' ? 'chat' : 'listen';
-    const canControl = myMember?.canControl || false;
 
-    // 切换播放列表模式
+    // 不等服务端确认就切换播放列表，切换后立即点下一首也按新模式走
     if (newMode === 'listen') {
       // 进入听歌模式 - 切换到房间播放列表
       enterRoomMode();
-      // 立即设置房间歌单信息，不等待 myMember.mode 更新
-      // 这样可以确保在 enterRoomMode 后立即点击下一首能正确工作
-      setRoomPlaylistForAutoPlay(playlist, isOwner, true, canControl);
     } else {
       // 退出听歌模式 - 恢复个人播放列表
       exitRoomMode();
@@ -180,13 +167,6 @@ const RoomView: React.FC = () => {
       duration: 2000,
     });
   };
-
-  // 同步房间歌单到 PlayerContext（用于房主在其他页面时自动播放下一首）
-  useEffect(() => {
-    const isListenMode = myMember?.mode === 'listen';
-    const canControl = myMember?.canControl || false;
-    setRoomPlaylistForAutoPlay(playlist, isOwner, isListenMode, canControl);
-  }, [playlist, isOwner, myMember?.mode, myMember?.canControl, setRoomPlaylistForAutoPlay]);
 
   // 构建同步数据的辅助函数
   const buildSyncData = useCallback(() => {
@@ -341,10 +321,7 @@ const RoomView: React.FC = () => {
   useEffect(() => {
     const handleRoomDisbanded = () => {
       console.log('[房间] 房间被解散');
-      // 恢复个人播放列表
-      if (isInRoomMode) {
-        exitRoomMode();
-      }
+      exitRoomMode();
       addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
     };
 
@@ -352,7 +329,7 @@ const RoomView: React.FC = () => {
     return () => {
       window.removeEventListener('room-disbanded', handleRoomDisbanded);
     };
-  }, [isInRoomMode, exitRoomMode, addToast]);
+  }, [exitRoomMode, addToast]);
 
   // 监听房主请求事件（房主收到后立即上报）
   useEffect(() => {
@@ -372,7 +349,7 @@ const RoomView: React.FC = () => {
     };
   }, [isOwner, buildSyncData, reportMasterPlayback]);
 
-  // 房间模式下的上一首/下一首与房主的自动下一首都由 PlayerContext（handleRoomNext/handleRoomPrevious）处理
+  // 房间模式下的上一首/下一首与房主的自动下一首都由 PlayerContext（handleRoomStep）处理
   // PlayerContext 会通过 player-song-change 事件通知 RoomContext 发送 WebSocket 消息
 
   // 处理房主同步消息的回调

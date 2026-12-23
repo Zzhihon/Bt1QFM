@@ -7,6 +7,7 @@ import {
   RoomInfo,
   RoomPlaybackState,
   RoomPlaylistItem,
+  RoomPlaylistUpdate,
   RoomWSMessage,
   RoomWSMessageType,
   MasterSyncData,
@@ -916,20 +917,13 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // 计算是否是房主
   const isOwner = currentRoom?.ownerId === currentUser?.id;
 
-  // 当房间歌单变化时，派发事件通知 PlayerContext 更新（用于房主自动播放下一首）
+  // 房间、歌单、我的模式或权限变化时通知 PlayerContext（不在房间页时也要按房间歌单切歌）；
+  // 不在房间时同样派发，PlayerContext 据此退出听歌模式
   useEffect(() => {
-    if (!currentRoom) return;
-
-    const isListenMode = myMember?.mode === 'listen';
-    const canControl = myMember?.canControl || false;
-    const eventData = {
-      playlist,
-      isOwner,
-      isListenMode,
-      canControl,
-    };
-
-    window.dispatchEvent(new CustomEvent('room-playlist-update', { detail: eventData }));
+    const detail: RoomPlaylistUpdate = currentRoom
+      ? { playlist, isOwner, isListenMode: myMember?.mode === 'listen', canControl: myMember?.canControl || false }
+      : { playlist: [], isOwner: false, isListenMode: false, canControl: false };
+    window.dispatchEvent(new CustomEvent('room-playlist-update', { detail }));
   }, [currentRoom, playlist, isOwner, myMember?.mode, myMember?.canControl]);
 
   // 监听 PlayerContext 派发的切歌事件，发送 WebSocket 消息给其他用户同步

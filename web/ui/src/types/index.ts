@@ -51,9 +51,6 @@ export enum PlayMode {
   SHUFFLE = 'shuffle',       // 随机播放
 }
 
-// 播放列表来源
-export type PlaylistSource = 'personal' | 'room';
-
 // 房间播放列表权限
 export interface RoomPlaylistPermissions {
   isOwner: boolean;
@@ -244,6 +241,15 @@ export interface RoomPlaylistItem {
   position: number;
   addedBy: number;
   addedAt: number;
+}
+
+// RoomContext → PlayerContext 的 'room-playlist-update' 事件内容：当前房间歌单、我的切歌权限与是否在听歌模式；
+// 不在房间时 playlist 为空、各项为 false
+export interface RoomPlaylistUpdate {
+  playlist: RoomPlaylistItem[];
+  isOwner: boolean;
+  isListenMode: boolean;
+  canControl: boolean;
 }
 
 // 房间消息

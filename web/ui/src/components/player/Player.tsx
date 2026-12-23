@@ -682,7 +682,8 @@ const Player: React.FC = () => {
             {/* 播放控制 - 移动端增大按钮 */}
             <div className="flex items-center justify-center space-x-4 md:space-x-3 px-2">
               <button 
-                onClick={handlePrevious} 
+                onClick={handlePrevious}
+                aria-label="上一首"
                 className="text-cyber-secondary hover:text-cyber-primary transition-colors p-2 md:p-0"
                 disabled={playerState.playlist.length < 2}
               >
@@ -702,7 +703,8 @@ const Player: React.FC = () => {
               </button>
               
               <button 
-                onClick={handleNext} 
+                onClick={handleNext}
+                aria-label="下一首"
                 className="text-cyber-secondary hover:text-cyber-primary transition-colors p-2 md:p-0"
                 disabled={playerState.playlist.length < 2}
               >

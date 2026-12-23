@@ -38,6 +38,39 @@ async function scriptsContainingHls(urls) {
 
 const storedPlayer = `JSON.parse(localStorage.getItem('playerState') || 'null')`;
 
+// 房间歌单 [本地歌曲 1（3 秒）, 网易云歌曲 2（30 秒）]，与夹具的流路径对应
+const ROOM_PLAYLIST = [
+  { songId: 'local_1', name: 'room-local', artist: 'e2e', cover: '', duration: 3, position: 0 },
+  { songId: 'netease_2', name: 'room-netease', artist: 'e2e', cover: '', duration: 30, position: 1 },
+];
+
+// 本地歌曲 1（3 秒，也在房间歌单里）与 3（20 秒）
+const LOCAL_SHORT = { id: '1', title: 'room-local', artist: 'e2e', source: 'local' };
+const LOCAL_LONG = { id: '3', title: 'personal-long', artist: 'e2e', source: 'local' };
+
+// 以 tracks 为个人播放列表（顺序播放），从播放列表点第一首开始播放；记录派发的 player-song-change
+async function openPlayingLocalTrack(chrome, app, tracks) {
+  const playlist = tracks.map((track, position) => ({ ...track, position }));
+  const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
+  const page = await chrome.newPage({
+    blockedUrls,
+    initScript: `window.__songChanges = []; window.addEventListener('player-song-change', (e) => window.__songChanges.push(e.detail.songId));`
+      + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+  });
+  await page.goto(`${app}${BASE}/music-library`);
+  await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+  await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+  await page.waitFor(`document.querySelectorAll('[data-playlist-item] .cursor-pointer').length === ${playlist.length}`, '播放列表展开');
+  await page.evaluate(`document.querySelector('[data-playlist-item] .cursor-pointer').click()`);
+  await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${playlist[0].title}'`, '开始播放第一首');
+  return page;
+}
+
+// 模拟 RoomContext 派发的房间状态（RoomPlaylistUpdate）
+function dispatchRoomUpdate(page, detail) {
+  return page.evaluate(`window.dispatchEvent(new CustomEvent('room-playlist-update', { detail: ${JSON.stringify(detail)} }))`);
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
@@ -167,29 +200,10 @@ const tests = [
   {
     name: '房间模式：房主的歌结束后切到房间歌单的下一首，只切一次',
     async run({ chrome, app, backendLog }) {
-      // 本地歌曲 1（3 秒）在个人播放列表里；播放途中才收到房间歌单 [local_1, netease_2]，
-      // 与离开房间页后 RoomContext 派发的更新同一路径
-      const local = { id: '1', title: 'room-local', artist: 'e2e', source: 'local', position: 0 };
-      const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [local] };
-      const page = await chrome.newPage({
-        blockedUrls,
-        initScript: `window.__songChanges = []; window.addEventListener('player-song-change', (e) => window.__songChanges.push(e.detail.songId));`
-          + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
-      });
-      await page.goto(`${app}${BASE}/music-library`);
-      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
-      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
-      await page.waitFor(`document.querySelectorAll('[data-playlist-item] .cursor-pointer').length === 1`, '播放列表展开');
-      await page.evaluate(`document.querySelector('[data-playlist-item] .cursor-pointer').click()`);
-      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'room-local'`, '开始播放本地歌曲');
-
-      await page.evaluate(`window.dispatchEvent(new CustomEvent('room-playlist-update', { detail: {
-        playlist: [
-          { songId: 'local_1', name: 'room-local', artist: 'e2e', cover: '', duration: 3, position: 0 },
-          { songId: 'netease_2', name: 'room-netease', artist: 'e2e', cover: '', duration: 30, position: 1 },
-        ],
-        isOwner: true, isListenMode: true, canControl: true,
-      } }))`);
+      // 播放途中才收到房间歌单，与重新加入一个我仍在听歌模式的房间时 RoomContext 派发的更新同一路径
+      const since = backendLog.length;
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_SHORT]);
+      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: true, isListenMode: true, canControl: true });
 
       await page.waitFor(
         `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'room-netease' && Math.round(s.duration) === 30; })()`,
@@ -201,8 +215,38 @@ const tests = [
       await sleep(1000);
       const changes = await page.evaluate('window.__songChanges');
       assert(JSON.stringify(changes) === '["2"]', `应只派发一次切歌事件（songId 2），实际：${JSON.stringify(changes)}`);
-      const heads = backendLog.filter((r) => r.method === 'HEAD' && r.path === '/streams/netease/2/playlist.m3u8');
+      const heads = backendLog.slice(since).filter((r) => r.method === 'HEAD' && r.path === '/streams/netease/2/playlist.m3u8');
       assert(heads.length === 1, `下一首只应发起一次播放（HEAD 一次），实际 ${heads.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间模式：房间消失后退出听歌模式，暂停并按个人播放列表切歌',
+    async run({ chrome, app, backendLog }) {
+      const since = backendLog.length;
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_LONG, LOCAL_SHORT]);
+      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: true, isListenMode: true, canControl: true });
+      // 听歌模式下只有歌单变化：仍在听歌模式，不打断播放
+      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST.slice(0, 1), isOwner: true, isListenMode: true, canControl: true });
+      await sleep(300);
+      assert(await page.evaluate(`${storedPlayer}.isPlaying`), '歌单更新不应打断播放');
+
+      // 不在房间：RoomContext 派发空歌单与 isListenMode=false（在其他页面时离开了房间）。
+      // 20 秒的歌离放完还早，暂停只能来自退出听歌模式
+      await dispatchRoomUpdate(page, { playlist: [], isOwner: false, isListenMode: false, canControl: false });
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return !s.isPlaying && s.currentTrack?.title === 'personal-long' && s.playlist.length === 2; })()`,
+        '暂停并恢复个人播放状态',
+      );
+
+      // 下一首按个人列表走（仍在听歌模式时，没有切歌权限会什么都不做）
+      await page.evaluate(`document.querySelector('button[aria-label="下一首"]').click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'room-local'`, '切到个人列表的下一首');
+      const changes = await page.evaluate('window.__songChanges');
+      assert(changes.length === 0, `不应派发房间切歌事件，实际：${JSON.stringify(changes)}`);
+      const roomHeads = backendLog.slice(since).filter((r) => r.path === '/streams/netease/2/playlist.m3u8');
+      assert(roomHeads.length === 0, `不应请求房间歌单里的歌，实际 ${roomHeads.length} 次`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -308,6 +352,7 @@ async function main() {
       { name: 'b', seconds: 30, frequency: 880 },
       // 与后端 model.StreamKey 相同的路径：应用里的相对流地址经 preview 代理到这里（生产环境是 nginx → 后端）
       { name: 'streams/1', seconds: 3, frequency: 660 },
+      { name: 'streams/3', seconds: 20, frequency: 550 },
       { name: 'streams/netease/2', seconds: 30, frequency: 990 },
     ]);
     const fixtureServer = await serveStatic(join(tmp, 'fixtures'));

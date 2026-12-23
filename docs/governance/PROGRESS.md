@@ -784,3 +784,66 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机，1 分钟负载约 10.8）：`make go-check` 退出码 0（gofmt、build、vet、`go test -race`、deadcode、archtest）。
 未验证：MinIO 与 Redis 命中路径（测试环境没有这两个服务），生产 nginx 在后端之前是否另做路径规范化（配置不在仓库中）。
+
+## 批次 28：房间听歌模式只有一个状态（2026-12-24）
+
+**问题**（T-WEB-12）：
+1. **一份状态，三条写入通道，两个标志。**
+   - 写入通道：
+     - RoomView 调 `enterRoomMode`/`exitRoomMode`；
+     - RoomView 的 effect 里调 `setRoomPlaylistForAutoPlay`；
+     - RoomContext 派发 `room-playlist-update`，由 PlayerContext 的监听器处理，处理逻辑与 `setRoomPlaylistForAutoPlay` 逐行相同。
+   - 三路都写 `playlistSource`，只有第一路写 `isInRoomMode`。
+   - 标为"新 API"的 `activateRoomPlaylist`/`deactivateRoomPlaylist`/`updateRoomPlaylist` 没有任何调用方；`roomPlaylistRef`/`isRoomOwnerRef`/`isRoomListenModeRef`/`canControlRef` 只写不读。
+2. **两个标志不一致导致的错误。**
+   - 重新加入一个我仍在听歌模式的房间（如刷新后从"我的房间"进入）时，走事件那一路，只置 `playlistSource='room'`。之后点离开，RoomView 判断 `isInRoomMode` 为 false，不调 `exitRoomMode`，离开房间后上一首/下一首仍按旧房间歌单走。
+   - 事件那一路退出时只翻转来源、不恢复也不清理快照，过期的快照会在下一次退出时被恢复。
+3. **乐观切换被撤回。** RoomView 同步 effect 的依赖里有 `setRoomPlaylistForAutoPlay`，它的身份随 `playlistSource` 与播放器状态变化。所以 `handleSwitchMode` 乐观切换后，这个 effect 立刻带着服务端尚未确认的旧模式重跑，把切换撤回；等确认到达，再改回来。
+
+**改动**：
+- **状态只有一个**：`personalSnapshotRef` 非空即处于听歌模式。上一首/下一首与 `ended` 监听都读这个 ref，`ended` 监听 effect 不再依赖模式，批次 26 那类闭包过期问题从结构上消失。
+- **入口只有两类**：
+  - RoomView 在用户操作时调用 `enterRoomMode`/`exitRoomMode`，不等服务端确认，两者都可重复调用；
+  - RoomContext 事件带来服务端确认的模式，**只在确认模式变化时**进入或退出（边沿触发），乐观切换期间的歌单与权限更新不会撤回切换。
+  - 删除 `setRoomPlaylistForAutoPlay`、RoomView 的同步 effect 与三处多余调用（房间歌单与权限一直由事件同步，与模式无关）；RoomView 的 `exitRoomMode` 改为无条件调用。
+- **不在房间时也派发事件**（空歌单、`isListenMode=false`）：在别的页面时房间消失，也会退出听歌模式。事件内容的类型 `RoomPlaylistUpdate` 定义在 `types`，由派发方和接收方共用。
+- `handleRoomNext`/`handleRoomPrevious` 合并为 `handleRoomStep(±1)`，序号换算与原来逐一等价（当前为 -1、0、中间、末尾四种情况）。
+- 删除未使用的 `PlaylistSource` 类型；播放器条的上一首/下一首补上 `aria-label`。
+
+**独立审查发现的回归，已修复**：
+- 第一版的事件监听 effect 依赖 `exitRoomMode`，`exitRoomMode` 又依赖没有 memo 的 `addToast`，每弹一次 toast 监听器就重新注册一次。
+- React 提交时先跑完所有 cleanup，再按"子先于父"执行 effect。RoomProvider 是子组件，它在同一次提交里派发的事件正好落在监听器的空窗期，直接丢失。拖拽排序、手动切换模式后的确认事件都会因此丢掉。
+- 审查者在真实 Chrome + React 18.3.1 上复现了这个问题。
+- 修复：
+  - 监听器只在挂载时注册一次，处理函数经 ref 读取最新值；
+  - `ToastContext` 的 `addToast`/`removeToast` 改用 `useCallback`，身份稳定，所有把 `addToast` 放进依赖的 effect 不再随 toast 重跑。
+- 修复后由审查者用同一套复现再验证一遍：esbuild 打包，在无头 Chrome 里运行，用真实的 `AuthProvider`/`ToastProvider`/`PlayerProvider`，子组件按 `RoomContext` 的写法派发。
+
+| 场景 | 修复后 | 只回滚 Toast 的 memo | 对照：依赖改回修复前 |
+|---|---|---|---|
+| 同步批次（更新 + toast） | 收到 | 收到 | 丢失 |
+| await 后弹 toast | 收到 | 收到 | 丢失 |
+| await 后切到聊天 + toast | 收到 | 收到 | 丢失 |
+
+  挂载那一次派发总会丢（监听器还没注册）。那时 RoomContext 的 `currentRoom` 一定是 null，派发的是空更新，和 `confirmedListenModeRef` 的初值一致，所以没有影响。
+
+**防回归**（e2e，共 12 个用例）：
+- 两个房间用例共用 `openPlayingLocalTrack`/`dispatchRoomUpdate`/`ROOM_PLAYLIST`；
+- `backendLog` 改为只看本用例开始之后的请求（之前依赖用例顺序）；
+- 新增 20 秒的本地夹具 `streams/3`；
+- 新用例"房间消失后退出听歌模式，暂停并按个人播放列表切歌"：
+  1. 进入听歌模式后，只有歌单变化不打断播放；
+  2. 收到"不在房间"后立即暂停（20 秒的歌离放完还早），并恢复个人列表；
+  3. 点下一首按个人列表切歌，不派发房间切歌事件，也不请求房间歌单里的歌。
+
+| 变异 | 结果 |
+|---|---|
+| 事件里 `isListenMode=false` 时不退出 | 失败：`暂停并恢复个人播放状态` 等待超时 |
+| `handleRoomStep` 不派发切歌事件 | 失败：批次 26 用例 `应只派发一次切歌事件（songId 2），实际：[]` |
+
+第一版新用例在"不退出"变异下仍然通过：退出事件同时把 `isOwner` 置为 false，歌曲放完后无论在不在房间模式都会走个人列表的处理，所以那一版用例分不出两种状态。现在改用"立即暂停"和"下一首"来区分。
+
+**验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，12/12 通过。
+**未验证**：
+- RoomView 挂载时（需要后端 WebSocket）的乐观切换与确认流程；
+- 边沿触发相对于电平触发的差别（把边沿判断改成电平判断的变异不会被现有用例发现，差别只出现在乐观切换后、确认到达前的窗口里）。
