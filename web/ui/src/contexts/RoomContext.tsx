@@ -53,7 +53,8 @@ interface RoomContextType {
   disbandRoom: () => Promise<void>; // 解散房间（仅房主）
 
   // 模式切换
-  switchMode: (mode: 'chat' | 'listen') => Promise<void>;
+  // 切换我在房间里的模式；服务端确认后才更新 myMember，返回是否成功
+  switchMode: (mode: 'chat' | 'listen') => Promise<boolean>;
 
   // 歌单操作
   addSong: (song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => void;
@@ -746,8 +747,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [authToken, currentRoom, cleanup]);
 
   // 切换模式
-  const switchMode = useCallback(async (mode: 'chat' | 'listen'): Promise<void> => {
-    if (!authToken || !currentRoom) return;
+  const switchMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
+    if (!authToken || !currentRoom) return false;
 
     try {
       const response = await fetch('/api/rooms/mode', {
@@ -758,13 +759,16 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         },
         body: JSON.stringify({ roomId: currentRoom.id, mode }),
       });
-
-      if (response.ok) {
-        setMyMember(prev => prev ? { ...prev, mode } : null);
-        sendWSMessage('mode_sync', { mode });
+      if (!response.ok) {
+        console.error('切换模式失败:', response.status);
+        return false;
       }
+      setMyMember(prev => prev ? { ...prev, mode } : null);
+      sendWSMessage('mode_sync', { mode });
+      return true;
     } catch (err) {
       console.error('切换模式失败:', err);
+      return false;
     }
   }, [authToken, currentRoom, sendWSMessage]);
 

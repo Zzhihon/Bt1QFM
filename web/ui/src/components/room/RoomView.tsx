@@ -68,6 +68,17 @@ const RoomView: React.FC = () => {
     }
   }, [error, addToast]);
 
+  // 切换我在房间里的模式：先切换播放器（不等服务端确认，切换后立即点下一首也按新模式走），
+  // 再通知服务端；请求失败时撤销切换，让播放器与服务端保持一致
+  const changeMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
+    const applyToPlayer = (listen: boolean) => (listen ? enterRoomMode() : exitRoomMode());
+    applyToPlayer(mode === 'listen');
+    if (await switchMode(mode)) return true;
+    applyToPlayer(mode !== 'listen');
+    addToast({ type: 'error', message: '切换模式失败，请重试', duration: 3000 });
+    return false;
+  }, [enterRoomMode, exitRoomMode, switchMode, addToast]);
+
   // 进入房间后自动处理模式切换
   const hasAutoSwitchedRef = useRef(false);
   useEffect(() => {
@@ -82,12 +93,8 @@ const RoomView: React.FC = () => {
 
     if (isOwner) {
       // 房主自动切换到听歌模式
-      enterRoomMode();
-      switchMode('listen');
-      addToast({
-        type: 'info',
-        message: '已自动切换到一起听模式',
-        duration: 3000,
+      changeMode('listen').then((ok) => {
+        if (ok) addToast({ type: 'info', message: '已自动切换到一起听模式', duration: 3000 });
       });
     } else {
       // 其他用户提示切换
@@ -97,7 +104,7 @@ const RoomView: React.FC = () => {
         duration: 5000,
       });
     }
-  }, [currentRoom, myMember, isConnected, isOwner, enterRoomMode, switchMode, addToast]);
+  }, [currentRoom, myMember, isConnected, isOwner, changeMode, addToast]);
 
   // 离开房间时重置自动切换标记
   useEffect(() => {
@@ -142,17 +149,7 @@ const RoomView: React.FC = () => {
   // 切换模式
   const handleSwitchMode = async () => {
     const newMode = myMember?.mode === 'listen' ? 'chat' : 'listen';
-
-    // 不等服务端确认就切换播放列表，切换后立即点下一首也按新模式走
-    if (newMode === 'listen') {
-      // 进入听歌模式 - 切换到房间播放列表
-      enterRoomMode();
-    } else {
-      // 退出听歌模式 - 恢复个人播放列表
-      exitRoomMode();
-    }
-
-    await switchMode(newMode);
+    if (!(await changeMode(newMode))) return;
 
     // 如果切换到听歌模式且不是房主，请求房主当前播放状态
     if (newMode === 'listen' && !isOwner) {
@@ -285,14 +282,8 @@ const RoomView: React.FC = () => {
       // 如果房主切换到聊天模式，且当前用户在听歌模式，自动切换到聊天模式
       if (mode === 'chat' && myMember?.mode === 'listen') {
         console.log('[房间] 房主退出听歌模式，自动切换到聊天模式');
-        // 恢复个人播放列表
-        exitRoomMode();
-        // 通知后端切换模式
-        switchMode('chat');
-        addToast({
-          type: 'info',
-          message: '房主已退出听歌模式，已自动切换到聊天模式',
-          duration: 3000,
+        changeMode('chat').then((ok) => {
+          if (ok) addToast({ type: 'info', message: '房主已退出听歌模式，已自动切换到聊天模式', duration: 3000 });
         });
       } else if (mode === 'chat') {
         // 用户本身在聊天模式，但也提示房主状态变化
@@ -315,7 +306,7 @@ const RoomView: React.FC = () => {
     return () => {
       window.removeEventListener('room-master-mode-change', handleMasterModeChange as EventListener);
     };
-  }, [myMember?.mode, isOwner, exitRoomMode, switchMode, addToast]);
+  }, [myMember?.mode, isOwner, changeMode, addToast]);
 
   // 监听房间解散事件
   useEffect(() => {

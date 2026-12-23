@@ -948,3 +948,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 消息类型的联合类型 `RoomWSMessageType` 保持不变，后端的 WS 处理与 HTTP 端点也保持不变：它们属于对外协议。当前前端已不再触发后端 `RoomManager.UpdatePlayback` 这条路径。
 
 **验证**（本机）：`make web-check` 退出码 0（类型检查证明没有残留引用），`make web-e2e` 13/13 通过。只删不加，没有新增测试。
+
+## 批次 32：切换模式失败时撤销（2026-12-24）
+
+**问题**（T-WEB-15，批次 28 审查时指出，改动前就存在）：`RoomContext.switchMode` 吞掉请求错误，什么也不返回。RoomView 在调用它之前已经乐观地切换了播放器，之后无论成败都弹"已切换"。
+- chat→listen 失败：播放器停在房间模式，房主的自动下一首继续广播切歌，服务端却认为他在聊天模式。
+- listen→chat 失败：个人播放状态已恢复，但 `myMember.mode` 仍是 listen，`master_sync` 继续把房间歌曲播进个人播放器。
+
+"先切播放器、再通知服务端"在 RoomView 里写了三遍：房主进房自动切换、用户手动切换、房主退出听歌后听众跟随切换。
+
+**改动**：
+- `switchMode(mode): Promise<boolean>`：请求非 2xx 或网络错误时返回 false，成功后才更新 `myMember` 并发送 `mode_sync`（与原来相同）。
+- RoomView 新增 `changeMode`，是"切换播放器 + 通知服务端"唯一的写法：
+  - 先调 `enterRoomMode`/`exitRoomMode`（不等确认，切换后立即点下一首也按新模式走）；
+  - 请求失败时做反向操作撤销，并提示"切换模式失败，请重试"。
+  - 三处调用都改用它，原来的成功提示只在成功后弹出。
+- 撤销后服务端模式没有变化，不会有确认事件，PlayerContext 的边沿触发状态（批次 28）也保持不变，两边一致。
+
+**验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
+**未验证**：RoomView 需要后端 WebSocket 与房间接口，e2e 覆盖不到。失败分支靠类型检查与代码阅读确认。
