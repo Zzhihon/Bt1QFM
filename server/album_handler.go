@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"Bt1QFM/logger"
-	"context"
 
 	"github.com/gorilla/mux"
 
@@ -685,7 +684,7 @@ func (h *APIHandler) processTrackStreamAsync(trackID int64, fileBuffer *bytes.Bu
 	streamID := strconv.FormatInt(trackID, 10) // 只使用trackID数字，去掉"track_"前缀
 
 	// 启动流处理
-	if err := h.streamProcessor.StreamProcess(context.Background(), streamID, tempFilePath, false); err != nil {
+	if err := h.streamProcessor.StartLocal(streamID, tempFilePath); err != nil {
 		logger.Error("流处理失败",
 			logger.Int64("trackId", trackID),
 			logger.ErrorField(err))

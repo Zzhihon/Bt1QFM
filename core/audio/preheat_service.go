@@ -2,37 +2,24 @@ package audio
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"net/http"
-	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"Bt1QFM/cache"
-	"Bt1QFM/config"
 	"Bt1QFM/logger"
 )
 
-// SongURLProvider 获取歌曲 URL 的函数类型
-type SongURLProvider func(songID string) (string, error)
-
 // PreheatService 预热服务
-// 监控当前歌曲播放进度，在即将结束时预处理下一首歌曲
+// 监控当前歌曲播放进度，在即将结束时让 StreamProcessor 提前准备下一首歌曲
 type PreheatService struct {
 	streamProcessor *StreamProcessor
-	locks           *ProcessingLocks
 	roomCache       *cache.RoomCache
-	cfg             *config.Config
 
-	// 歌曲 URL 获取函数
-	getSongURL SongURLProvider
-
-	// 预热状态追踪
-	preheatMu       sync.RWMutex
-	preheatedSongs  map[string]bool // 已预热的歌曲 ID
-	preheatProgress map[string]bool // 正在预热中的歌曲 ID
+	// 已尝试预热的歌曲 ID：每首歌在 PreheatCacheTTL 内只尝试一次，避免每个监控周期重复发起
+	preheatMu      sync.Mutex
+	preheatedSongs map[string]bool
 
 	// 控制
 	stopChan chan struct{}
@@ -60,21 +47,11 @@ var DefaultPreheatConfig = PreheatConfig{
 }
 
 // NewPreheatService 创建预热服务
-func NewPreheatService(
-	streamProcessor *StreamProcessor,
-	locks *ProcessingLocks,
-	roomCache *cache.RoomCache,
-	cfg *config.Config,
-	getSongURL SongURLProvider,
-) *PreheatService {
+func NewPreheatService(streamProcessor *StreamProcessor, roomCache *cache.RoomCache) *PreheatService {
 	return &PreheatService{
 		streamProcessor: streamProcessor,
-		locks:           locks,
 		roomCache:       roomCache,
-		cfg:             cfg,
-		getSongURL:      getSongURL,
 		preheatedSongs:  make(map[string]bool),
-		preheatProgress: make(map[string]bool),
 		stopChan:        make(chan struct{}),
 	}
 }
@@ -219,197 +196,48 @@ func (ps *PreheatService) checkRoomPlayback(ctx context.Context, roomID string) 
 		return
 	}
 
-	nextSong := playlist[nextIndex]
-	ps.preheatSong(ctx, &nextSong, roomID)
+	ps.preheat(&playlist[nextIndex], "room:"+roomID)
 }
 
-// preheatSong 预热单首歌曲
-func (ps *PreheatService) preheatSong(ctx context.Context, song *cache.PlaylistItem, roomID string) {
-	// 确定歌曲 ID
-	var songID string
-	var isNetease bool
-
-	if song.NeteaseID != 0 {
-		songID = strconv.FormatInt(song.NeteaseID, 10)
-		isNetease = true
-	} else if song.SongID != "" {
-		songID = song.SongID
-		isNetease = true // 假设 SongID 为网易云
-	} else if song.TrackID != 0 {
-		songID = strconv.FormatInt(song.TrackID, 10)
-		isNetease = false
-	} else {
+// preheat 让 StreamProcessor 提前准备即将播放的歌曲；owner 标明是哪个房间或用户的下一首（仅用于日志）。
+// 只有网易云歌曲需要预热：本地上传在上传时已经转码；流已存在时 StartNetease 会直接结束。
+func (ps *PreheatService) preheat(song *cache.PlaylistItem, owner string) {
+	songID, ok := neteaseSongID(song)
+	if !ok {
 		return
 	}
 
-	// 检查是否已预热或正在预热
 	ps.preheatMu.Lock()
-	if ps.preheatedSongs[songID] || ps.preheatProgress[songID] {
+	tried := ps.preheatedSongs[songID]
+	ps.preheatedSongs[songID] = true
+	ps.preheatMu.Unlock()
+	if tried {
+		return
+	}
+
+	if !ps.streamProcessor.StartNetease(songID) {
+		// 正被点播处理：不算尝试过，那一轮若失败，下个监控周期还能重试
+		ps.preheatMu.Lock()
+		delete(ps.preheatedSongs, songID)
 		ps.preheatMu.Unlock()
 		return
 	}
-	ps.preheatProgress[songID] = true
-	ps.preheatMu.Unlock()
-
-	// 检查是否已经有 HLS 分片（不需要预热）
-	hlsState := GetProgressiveHLSManager().GetState(songID)
-	if hlsState != nil && hlsState.HasEnoughSegmentsToPlay() {
-		ps.markPreheated(songID)
-		return
-	}
-
-	// 检查是否正在处理中
-	if ps.locks.IsProcessing(songID) {
-		ps.clearPreheatProgress(songID)
-		return
-	}
-
-	logger.Info("开始预热歌曲",
-		logger.String("roomId", roomID),
-		logger.String("songId", songID),
-		logger.String("title", song.Title),
-		logger.Bool("isNetease", isNetease))
-
-	// 异步预热
-	go ps.doPreheat(songID, isNetease, song.Title)
+	logger.Info("开始预热歌曲", logger.String("owner", owner), logger.String("songId", songID), logger.String("title", song.Title))
 }
 
-// doPreheat 执行预热操作
-func (ps *PreheatService) doPreheat(songID string, isNetease bool, title string) {
-	defer ps.markPreheated(songID)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	if isNetease {
-		ps.preheatNeteaseSong(ctx, songID, title)
-	} else {
-		ps.preheatLocalSong(ctx, songID, title)
+// neteaseSongID 返回播放列表项对应的网易云歌曲 ID；本地歌曲返回 false。
+// 房间歌单的 SongID 由前端写成 "netease_<id>" / "local_<id>"；不带前缀的按网易云 ID 处理。
+func neteaseSongID(song *cache.PlaylistItem) (string, bool) {
+	switch {
+	case song.NeteaseID != 0:
+		return strconv.FormatInt(song.NeteaseID, 10), true
+	case strings.HasPrefix(song.SongID, "local_"):
+		return "", false
+	case song.SongID != "":
+		return strings.TrimPrefix(song.SongID, "netease_"), true
+	default:
+		return "", false
 	}
-}
-
-// preheatNeteaseSong 预热网易云歌曲
-func (ps *PreheatService) preheatNeteaseSong(ctx context.Context, songID, title string) {
-	// 尝试获取处理锁
-	acquired := ps.locks.TryLock(songID, true)
-	if !acquired {
-		logger.Debug("预热歌曲已被其他进程处理",
-			logger.String("songId", songID))
-		return
-	}
-
-	defer ps.locks.Release(songID)
-
-	// 检查是否有 URL 获取函数
-	if ps.getSongURL == nil {
-		logger.Warn("预热：未配置歌曲URL获取函数",
-			logger.String("songId", songID))
-		return
-	}
-
-	// 获取网易云歌曲 URL
-	songURL, err := ps.getSongURL(songID)
-	if err != nil {
-		logger.Warn("预热：获取网易云歌曲URL失败",
-			logger.String("songId", songID),
-			logger.ErrorField(err))
-		return
-	}
-
-	if songURL == "" {
-		logger.Warn("预热：网易云歌曲URL为空",
-			logger.String("songId", songID))
-		return
-	}
-
-	// 下载到临时文件
-	tempFile, err := os.CreateTemp("", fmt.Sprintf("preheat_%s_*.mp3", songID))
-	if err != nil {
-		logger.Warn("预热：创建临时文件失败",
-			logger.String("songId", songID),
-			logger.ErrorField(err))
-		return
-	}
-	tempFilePath := tempFile.Name()
-	tempFile.Close()
-	defer os.Remove(tempFilePath)
-
-	if err := ps.downloadFile(songURL, tempFilePath); err != nil {
-		logger.Warn("预热：下载歌曲失败",
-			logger.String("songId", songID),
-			logger.ErrorField(err))
-		return
-	}
-
-	// 验证文件
-	fileInfo, err := os.Stat(tempFilePath)
-	if err != nil || fileInfo.Size() == 0 {
-		logger.Warn("预热：下载的文件为空",
-			logger.String("songId", songID))
-		return
-	}
-
-	// 执行流处理
-	if err := ps.streamProcessor.StreamProcessSync(ctx, songID, tempFilePath, true); err != nil {
-		logger.Warn("预热：流处理失败",
-			logger.String("songId", songID),
-			logger.ErrorField(err))
-		return
-	}
-
-	logger.Info("预热歌曲完成",
-		logger.String("songId", songID),
-		logger.String("title", title))
-}
-
-// preheatLocalSong 预热本地歌曲
-func (ps *PreheatService) preheatLocalSong(ctx context.Context, trackID, title string) {
-	// 本地歌曲通常已经处理好了，这里主要是确保 HLS 分片存在
-	// 如果需要，可以从数据库获取音频文件路径并处理
-
-	logger.Debug("本地歌曲预热跳过（通常已处理）",
-		logger.String("trackId", trackID))
-}
-
-// downloadFile 下载文件
-func (ps *PreheatService) downloadFile(url, filepath string) error {
-	client := &http.Client{Timeout: 3 * time.Minute}
-
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载请求失败，状态码: %d", resp.StatusCode)
-	}
-
-	out, err := os.Create(filepath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, resp.Body)
-	return err
-}
-
-// markPreheated 标记歌曲已预热
-func (ps *PreheatService) markPreheated(songID string) {
-	ps.preheatMu.Lock()
-	defer ps.preheatMu.Unlock()
-
-	ps.preheatedSongs[songID] = true
-	delete(ps.preheatProgress, songID)
-}
-
-// clearPreheatProgress 清除预热进度标记
-func (ps *PreheatService) clearPreheatProgress(songID string) {
-	ps.preheatMu.Lock()
-	defer ps.preheatMu.Unlock()
-
-	delete(ps.preheatProgress, songID)
 }
 
 // cleanupPreheatCache 清理预热缓存
@@ -473,56 +301,5 @@ func (ps *PreheatService) checkUserPlayback(ctx context.Context, userID int64) {
 		return
 	}
 
-	ps.preheatUserSong(ctx, nextSong, userID)
-}
-
-// preheatUserSong 预热用户播放列表中的歌曲
-func (ps *PreheatService) preheatUserSong(ctx context.Context, song *cache.PlaylistItem, userID int64) {
-	// 确定歌曲 ID
-	var songID string
-	var isNetease bool
-
-	if song.NeteaseID != 0 {
-		songID = strconv.FormatInt(song.NeteaseID, 10)
-		isNetease = true
-	} else if song.SongID != "" {
-		songID = song.SongID
-		isNetease = true
-	} else if song.TrackID != 0 {
-		songID = strconv.FormatInt(song.TrackID, 10)
-		isNetease = false
-	} else {
-		return
-	}
-
-	// 检查是否已预热或正在预热
-	ps.preheatMu.Lock()
-	if ps.preheatedSongs[songID] || ps.preheatProgress[songID] {
-		ps.preheatMu.Unlock()
-		return
-	}
-	ps.preheatProgress[songID] = true
-	ps.preheatMu.Unlock()
-
-	// 检查是否已经有 HLS 分片
-	hlsState := GetProgressiveHLSManager().GetState(songID)
-	if hlsState != nil && hlsState.HasEnoughSegmentsToPlay() {
-		ps.markPreheated(songID)
-		return
-	}
-
-	// 检查是否正在处理中
-	if ps.locks.IsProcessing(songID) {
-		ps.clearPreheatProgress(songID)
-		return
-	}
-
-	logger.Info("开始预热用户歌曲",
-		logger.Int64("userId", userID),
-		logger.String("songId", songID),
-		logger.String("title", song.Title),
-		logger.Bool("isNetease", isNetease))
-
-	// 异步预热
-	go ps.doPreheat(songID, isNetease, song.Title)
+	ps.preheat(nextSong, "user:"+strconv.FormatInt(userID, 10))
 }

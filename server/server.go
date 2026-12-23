@@ -89,8 +89,10 @@ func Start() {
 	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
 	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
 
-	processingLocks := audio.NewProcessingLocks()
-	streamProcessor := audio.NewStreamProcessor(cfg)
+	// 网易云客户端：流处理器用它解析歌曲下载地址
+	neteaseClient := netease.NewClient()
+	neteaseClient.SetBaseURL(cfg.NeteaseAPIURL)
+	streamProcessor := audio.NewStreamProcessor(cfg, neteaseClient.GetSongURL)
 	trackRepo := repository.NewMySQLTrackRepository()
 	userRepo := repository.NewMySQLUserRepository(db.DB)
 	albumRepo := repository.NewMySQLAlbumRepository(db.DB)
@@ -141,12 +143,7 @@ func Start() {
 
 	// 🔥 初始化预热服务
 	logger.Info("初始化预热服务...")
-	// 创建网易云歌曲 URL 获取函数
-	neteaseClient := netease.NewClient()
-	getSongURLFunc := func(songID string) (string, error) {
-		return neteaseClient.GetSongURL(songID)
-	}
-	preheatService := audio.NewPreheatService(streamProcessor, processingLocks, roomCache, cfg, getSongURLFunc)
+	preheatService := audio.NewPreheatService(streamProcessor, roomCache)
 	preheatService.Start()
 	logger.Info("预热服务初始化完成")
 
@@ -230,7 +227,7 @@ func Start() {
 	RegisterRoomRoutes(router, roomHandler, requireAuth)
 
 	// 🎵 流媒体服务路由
-	streamHandler := NewStreamHandler(streamProcessor, processingLocks, cfg)
+	streamHandler := NewStreamHandler(streamProcessor)
 	router.PathPrefix("/streams/").Handler(streamHandler)
 
 	// 📦 MinIO 静态文件服务路由
@@ -265,21 +262,6 @@ func Start() {
 
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Fatal("服务器启动失败", logger.ErrorField(err))
-		}
-	}()
-
-	// 启动定期清理过期处理状态的协程
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ticker.C:
-				processingLocks.CleanupExpired(15 * time.Minute)
-			case <-stop:
-				return
-			}
 		}
 	}()
 

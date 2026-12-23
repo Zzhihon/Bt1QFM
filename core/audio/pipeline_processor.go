@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -144,8 +143,8 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 
 	outputM3U8 := filepath.Join(tempDir, hlsPlaylistName)
 	segmentPattern := filepath.Join(tempDir, hlsSegmentPattern)
-	duration, ffmpegErr := p.ffmpeg.ProcessToHLS(inputPath, outputM3U8, segmentPattern,
-		streamBaseURL(streamID, isNetease), "192k", strconv.Itoa(hlsSegmentSeconds))
+	duration, ffmpegErr := p.ffmpeg.ProcessToHLS(ctx, inputPath, outputM3U8, segmentPattern,
+		streamBaseURL(streamID, isNetease), hlsSegmentSeconds)
 
 	// ffmpeg 已退出：所有分片都已关闭。停止监听，再用一次目录扫描投递其余分片（含最后一个）
 	watcher.Close()
@@ -165,7 +164,7 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 		return nil, fmt.Errorf("流水线被取消: %w", err)
 	}
 
-	run.persistPlaylist()
+	run.persistPlaylist(ctx)
 	run.hls.MarkComplete(float64(duration))
 
 	result := &PipelineResult{
@@ -280,7 +279,7 @@ func (r *pipelineRun) worker(ctx context.Context, workerID int) {
 			r.hls.AddSegment(segmentIndex, hlsSegmentSeconds)
 		}
 
-		if !r.p.storeStreamFile(task.StreamID, task.SegmentName, data, r.isNetease) {
+		if !r.p.storeStreamFile(ctx, task.StreamID, task.SegmentName, data, r.isNetease) {
 			atomic.AddInt32(&r.failed, 1)
 		}
 
@@ -296,7 +295,7 @@ func (r *pipelineRun) worker(ctx context.Context, workerID int) {
 //
 // 不变式：MinIO 中存在播放列表 ⇒ 全部分片都已在 MinIO。
 // 有任何分片缺失时宁可不保存——播放列表 404 会触发重新处理自愈，而指向缺失分片的播放列表只会播放失败。
-func (r *pipelineRun) persistPlaylist() {
+func (r *pipelineRun) persistPlaylist(ctx context.Context) {
 	failed := atomic.LoadInt32(&r.failed)
 	enqueued := int(atomic.LoadInt32(&r.enqueued))
 	if contiguous := r.hls.GetCompletedSegmentCount(); failed > 0 || contiguous != enqueued || enqueued == 0 {
@@ -313,7 +312,7 @@ func (r *pipelineRun) persistPlaylist() {
 		logger.Warn("读取最终播放列表失败", logger.String("streamId", r.streamID), logger.ErrorField(err))
 		return
 	}
-	r.p.storeStreamFile(r.streamID, hlsPlaylistName, data, r.isNetease)
+	r.p.storeStreamFile(ctx, r.streamID, hlsPlaylistName, data, r.isNetease)
 }
 
 // parseSegmentIndex 从分片文件名解析索引
@@ -331,7 +330,7 @@ func parseSegmentIndex(segmentName string) int {
 
 // storeStreamFile 并行写入 Redis 缓存与 MinIO；返回 MinIO（持久存储）是否写入成功。
 // Redis 只是缓存，失败只记日志。
-func (p *PipelineProcessor) storeStreamFile(streamID, fileName string, data []byte, isNetease bool) bool {
+func (p *PipelineProcessor) storeStreamFile(ctx context.Context, streamID, fileName string, data []byte, isNetease bool) bool {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -344,13 +343,13 @@ func (p *PipelineProcessor) storeStreamFile(streamID, fileName string, data []by
 		}
 	}()
 
-	stored := p.uploadToMinIO(streamID, fileName, data, isNetease)
+	stored := p.uploadToMinIO(ctx, streamID, fileName, data, isNetease)
 	wg.Wait()
 	return stored
 }
 
-// uploadToMinIO 上传单个流文件到 MinIO
-func (p *PipelineProcessor) uploadToMinIO(streamID, fileName string, data []byte, isNetease bool) bool {
+// uploadToMinIO 上传单个流文件到 MinIO；受处理 ctx 约束，处理超时后不再上传
+func (p *PipelineProcessor) uploadToMinIO(ctx context.Context, streamID, fileName string, data []byte, isNetease bool) bool {
 	client := storage.GetMinioClient()
 	if client == nil {
 		return false
@@ -361,7 +360,7 @@ func (p *PipelineProcessor) uploadToMinIO(streamID, fileName string, data []byte
 		minioPath = fmt.Sprintf("streams/netease/%s/%s", streamID, fileName)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	opts := minio.PutObjectOptions{
@@ -375,85 +374,4 @@ func (p *PipelineProcessor) uploadToMinIO(streamID, fileName string, data []byte
 		return false
 	}
 	return true
-}
-
-// ProcessToHLSWithProgress FFmpeg 处理并实时报告进度
-func (p *PipelineProcessor) ProcessToHLSWithProgress(
-	ctx context.Context,
-	inputPath, outputM3U8, segmentPattern, hlsBaseURL string,
-	progressChan chan<- float64,
-) (float32, error) {
-	// 先获取总时长
-	duration, err := p.ffmpeg.GetAudioDuration(inputPath)
-	if err != nil {
-		return 0, err
-	}
-
-	// 构建 FFmpeg 命令（带进度输出）
-	// 使用多线程加速转码：-threads 0 表示自动检测 CPU 核心数
-	args := []string{
-		"-threads", "0", // 自动使用所有可用 CPU 核心
-		"-progress", "pipe:1", // 进度输出到 stdout
-		"-i", inputPath,
-		"-c:a", "aac",
-		"-b:a", "192k",
-		"-hls_time", "4",
-		"-hls_playlist_type", "vod",
-		"-hls_list_size", "0",
-		"-hls_segment_filename", segmentPattern,
-		"-hls_base_url", hlsBaseURL,
-		"-f", "hls",
-		outputM3U8,
-	}
-
-	cmd := exec.CommandContext(ctx, p.ffmpeg.FFmpegPath(), args...)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return 0, err
-	}
-
-	if err := cmd.Start(); err != nil {
-		return 0, err
-	}
-
-	// 解析进度输出
-	go func() {
-		defer close(progressChan)
-		buf := make([]byte, 1024)
-		var currentTime float64
-
-		for {
-			n, err := stdout.Read(buf)
-			if err != nil {
-				return
-			}
-
-			output := string(buf[:n])
-			// 解析 out_time_ms=xxx
-			if strings.Contains(output, "out_time_ms=") {
-				for _, line := range strings.Split(output, "\n") {
-					if strings.HasPrefix(line, "out_time_ms=") {
-						var ms int64
-						fmt.Sscanf(line, "out_time_ms=%d", &ms)
-						currentTime = float64(ms) / 1000000.0
-						progress := currentTime / float64(duration) * 100
-						if progress > 100 {
-							progress = 100
-						}
-						select {
-						case progressChan <- progress:
-						default:
-						}
-					}
-				}
-			}
-		}
-	}()
-
-	if err := cmd.Wait(); err != nil {
-		return 0, err
-	}
-
-	return duration, nil
 }

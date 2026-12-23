@@ -486,7 +486,7 @@ func (h *APIHandler) processAudioFileAsync(fileBuffer *bytes.Buffer, trackHeader
 	}
 
 	// 启动流处理
-	if err := h.streamProcessor.StreamProcess(context.Background(), streamID, tempFilePath, false); err != nil {
+	if err := h.streamProcessor.StartLocal(streamID, tempFilePath); err != nil {
 		logger.Error("流处理失败",
 			logger.Int64("trackId", trackID),
 			logger.ErrorField(err))

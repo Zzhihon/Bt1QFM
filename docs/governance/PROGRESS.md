@@ -276,3 +276,52 @@ deadcode 从治理开始时的 58 个降到 0。
 **验证**：`make go-check` 退出码 0（本机）。
 
 **遗留**：T-PERF-05——前端为补专辑封面对每条结果再请求一次 `/song/detail`。
+
+## 批次 9：`StreamProcessor` 成为"音源 → HLS 流"的唯一入口（2026-12-23）
+
+**问题**
+
+- 网易云"解析地址 → 下载 → 转码"编排写了两份：`server/stream_handler.go`（点播：`reprocessNeteaseSong`/`asyncReprocess`/`downloadFile`）
+  与 `PreheatService`（预热：`preheatNeteaseSong`/`downloadFile`），超时（5 分钟 / 3 分钟）、临时文件命名、失败处理各不相同；
+  点播路径每次还现建一个 `netease.Client`。
+- "正在处理"有两张表：`ProcessingLocks`（覆盖下载 + 转码，由 server 注入）与 `StreamProcessor.processing`（只覆盖转码，条目从不删除）。
+- ffmpeg / ffprobe 用 `exec.Command`，不感知超时：卡住的转码会永久占住处理锁，于是又需要每 5 分钟一次的 `CleanupExpired` 兜底
+  ——兜底一旦触发，旧 ffmpeg 还在写目录，新一轮处理已经开始。
+- **真实缺陷**：执行 `CleanupExpired` 的协程与主流程同时 `<-stop`（同一个 `signal.Notify` 通道）。信号只投递给一个接收者：
+  大约一半的概率第一次 SIGTERM / Ctrl-C 被清理协程吞掉，主流程继续阻塞，服务无法优雅退出（容器只能等到 SIGKILL）。
+- 预热不检查流是否已持久化：已在 MinIO 里的歌每 30 分钟仍会被重新下载、转码一次。
+
+**改动**
+
+- `core/audio/stream_processor.go`（由 `stream_handler.go` 改名，原名与 `server/stream_handler.go` 撞名）：
+  `StartLocal(streamID, inputPath) error`（上传）与 `StartNetease(songID) bool`（点播 + 预热）共用一张私有 `processingLocks`，
+  锁在返回前同步占用，覆盖下载到转码结束的全程；每轮处理有 10 分钟上限，`defer` 释放锁。
+  `StartNetease` 持锁后先查流是否已存在，存在即结束——点播与预热重复调用都安全。下载只剩一份 `downloadToTemp`（带 ctx、超时、状态码检查，失败不留临时文件）。
+- `FFmpegProcessor`：ffmpeg / ffprobe 改为 `exec.CommandContext`；删除被忽略的 `audioBitrate` 参数、`FFmpegPath()`、
+  只有一个实现且无人按接口使用的 `Processor` 接口、零调用方的 `PipelineProcessor.ProcessToHLSWithProgress`（另一份 ffmpeg 参数）。
+- 删除 `CleanupExpired` 与抢 `stop` 信号的清理协程；`ProcessingLocks` 不再导出。
+- `PreheatService`：房间与用户两条几乎相同的预热路径合并为 `preheat()`；构造参数 5 个 → 2 个。
+- `server/stream_handler.go`：三个 100ms 轮询循环（其中两个逐字相同）合并为 `waitForPlayable` + `serveStored`；不再依赖 `core/netease`。
+- 删除 `GetMinimumSegmentsForPlayback`（只被删掉的日志行使用），其规则改由 `TestCompletedShortStreamIsPlayable` 直接锁定。
+
+**行为变化**（均为修正）：本地上传转码期间也进入处理中表，`/streams/<id>/playlist.m3u8` 在转码中走渐进式播放列表（此前直接 404）；
+已持久化的网易云歌曲不再被预热重复处理；转码中的播放列表请求在处理提前结束时立即回退到存储，而不是空等满 15 秒。
+
+**测试**：`core/audio/stream_processor_test.go`，真实 ffmpeg + 真实 MinIO + 本地 HTTP 服务充当网易云 CDN（返回真实音频）。
+锁定：处理中再次 `StartNetease` 返回 false、只下载一次、播放列表已持久化、已存在的流不再解析地址；下载中途断开时锁释放、不留临时文件、不进入转码。
+变异验证 4 项全部被捕获：去掉"已存在"检查、锁改到协程里占用、失败不删临时文件、出错不释放锁。
+
+**独立审查**（只读子代理，在导出的暂存快照上复跑 build / vet / race 测试）：无阻塞缺陷，修复了 2 个风险与 2 个缺口——
+
+- **旧缺陷：房间预热从未生效**。前端把房间歌单的 `SongID` 写成 `netease_<id>` / `local_<id>`，预热原样拿去解析网易云地址，必然失败；
+  `local_` 歌曲还白调一次网易云 API。`neteaseSongID` 现在去掉 `netease_` 前缀、跳过 `local_`（`TestNeteaseSongID`，变异验证）。
+- 预热遇到"正被点播处理"不再记为已尝试，那一轮若失败，下个监控周期可重试（`TestPreheatRetriesSongBusyWithOnDemandProcessing`，变异验证）。
+- MinIO 上传改用处理 ctx（此前 `context.Background()`），处理超时后不再继续上传，锁按时释放。
+- 测试：受控下载在请求取消时返回，测试提前失败不会卡到超时；"流已存在"检查改为先删本地 temp 目录、只靠 MinIO 副本验证（覆盖重启场景）；
+  新增 `StartLocal` 遇到处理中 streamID 返回错误且不释放他人锁。
+
+审查确认的其余结论：`handleNeteaseReprocess` 的超时、状态码、Cache-Control 与旧实现等价；`StartNetease` 同步占锁，与等待方轮询无竞态；
+持锁期间每一步都有上限（地址解析 30 s、Redis 5 s、MinIO 读 30 s、下载 5 min、ffmpeg 随 ctx）。
+已知未覆盖：`server/stream_handler.go` 仍无 handler 级测试；"超时杀掉 ffmpeg 并释放锁"未做端到端测试。
+
+**验证**：`make go-check` 退出码 0（本机，含 `go test -race`）。

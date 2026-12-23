@@ -172,13 +172,7 @@ func (s *ProgressiveHLSState) IsProcessing() bool {
 	return !s.complete
 }
 
-// GetMinimumSegmentsForPlayback 动态获取开始播放所需的最小分片数
-func (s *ProgressiveHLSState) GetMinimumSegmentsForPlayback() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.minimumLocked()
-}
-
+// minimumLocked 返回开始播放所需的最少连续分片数：转码完成后短音频只有 1 个分片也能播放
 func (s *ProgressiveHLSState) minimumLocked() int {
 	if s.complete {
 		return MinSegmentsWhenComplete

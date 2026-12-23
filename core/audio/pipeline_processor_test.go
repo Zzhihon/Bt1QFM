@@ -228,12 +228,12 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 
 	failedRun := newRun("incomplete")
 	failedRun.failed = 1
-	failedRun.persistPlaylist()
+	failedRun.persistPlaylist(context.Background())
 	if _, ok := readObject(t, "streams/incomplete/"+hlsPlaylistName); ok {
 		t.Fatal("有分片失败时不应保存播放列表")
 	}
 
-	newRun("complete").persistPlaylist()
+	newRun("complete").persistPlaylist(context.Background())
 	if _, ok := readObject(t, "streams/complete/"+hlsPlaylistName); !ok {
 		t.Fatal("分片齐全时应保存播放列表")
 	}

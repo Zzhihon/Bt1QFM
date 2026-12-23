@@ -1,0 +1,151 @@
+package audio
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"Bt1QFM/config"
+)
+
+// gatedAudioServer 充当网易云 CDN：返回一个真实音频文件，但在 gate 关闭前挂起每次下载，
+// 让测试能在"处理进行中"这一刻观察处理锁。
+type gatedAudioServer struct {
+	audio     string
+	gate      chan struct{}
+	downloads atomic.Int32
+}
+
+func (s *gatedAudioServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.downloads.Add(1)
+	select {
+	case <-s.gate:
+	case <-r.Context().Done(): // 测试提前失败时 srv.Close() 不会被挂起的下载卡住
+		return
+	}
+	http.ServeFile(w, r, s.audio)
+}
+
+func newTestStreamProcessor(t *testing.T, songURL SongURLProvider) *StreamProcessor {
+	t.Helper()
+	ffmpegPath := requireFFmpeg(t)
+	useRedis(t)
+	cfg := useMinIO(t)
+	cfg.FFmpegPath = ffmpegPath
+	cfg.StaticDir = t.TempDir()
+	return NewStreamProcessor(cfg, songURL)
+}
+
+func waitUntilIdle(t *testing.T, sp *StreamProcessor, streamID string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for sp.IsProcessing(streamID) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s 两分钟内没有处理完：处理锁未释放", streamID)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// 点播与预热共用 StartNetease：同一首歌同时只处理一次，处理完的流不会被重新下载转码。
+func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
+	var urlCalls atomic.Int32
+	cdn := &gatedAudioServer{gate: make(chan struct{})}
+	srv := httptest.NewServer(cdn)
+	defer srv.Close()
+
+	sp := newTestStreamProcessor(t, func(string) (string, error) {
+		urlCalls.Add(1)
+		return srv.URL + "/song.wav", nil
+	})
+	cdn.audio = sineWave(t, sp.cfg.FFmpegPath, 10)
+
+	// 每次运行用新 ID：TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
+	songID := fmt.Sprintf("start-netease-%d", time.Now().UnixNano())
+	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(songID) })
+
+	if !sp.StartNetease(songID) {
+		t.Fatal("首次 StartNetease 应启动处理")
+	}
+	if !sp.IsProcessing(songID) {
+		t.Fatal("StartNetease 返回后应立即处于处理中：等待方据此走渐进式播放")
+	}
+	if sp.StartNetease(songID) {
+		t.Fatal("处理进行中再次 StartNetease 应返回 false，不能重复下载")
+	}
+
+	close(cdn.gate)
+	waitUntilIdle(t, sp, songID)
+
+	if _, ok := readObject(t, "streams/netease/"+songID+"/"+hlsPlaylistName); !ok {
+		t.Fatal("处理结束后播放列表应已持久化到 MinIO")
+	}
+	if got := cdn.downloads.Load(); got != 1 {
+		t.Fatalf("下载了 %d 次，应只下载 1 次", got)
+	}
+
+	// 流已存在：再次启动（例如预热）应直接结束，不再解析地址或下载。
+	// 先删掉本地 temp 目录，模拟重启后只剩 MinIO 里的持久化副本。
+	if err := os.RemoveAll(filepath.Join(sp.cfg.StaticDir, "temp", "streams", songID)); err != nil {
+		t.Fatal(err)
+	}
+	if !sp.StartNetease(songID) {
+		t.Fatal("处理结束后锁应已释放")
+	}
+	waitUntilIdle(t, sp, songID)
+	if got := urlCalls.Load(); got != 1 {
+		t.Fatalf("解析了 %d 次下载地址：已存在的流被重新处理", got)
+	}
+}
+
+// 下载中途失败时：处理锁释放（下次请求可以自愈重试），且不留下写了一半的临时文件。
+func TestStartNeteaseReleasesLockAndCleansUpWhenDownloadFails(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	// 声明 1MB 却只发 10 字节就断开：临时文件已创建、写到一半时下载失败
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("truncated!"))
+	}))
+	defer srv.Close()
+
+	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.mp3", nil })
+	songID := fmt.Sprintf("start-netease-fail-%d", time.Now().UnixNano())
+
+	if !sp.StartNetease(songID) {
+		t.Fatal("首次 StartNetease 应启动处理")
+	}
+	waitUntilIdle(t, sp, songID)
+
+	if leftovers, _ := filepath.Glob(filepath.Join(tmp, "netease_*")); len(leftovers) != 0 {
+		t.Fatalf("下载失败后留下了临时文件: %v", leftovers)
+	}
+	if _, err := os.Stat(filepath.Join(sp.cfg.StaticDir, "temp", "streams", songID)); !os.IsNotExist(err) {
+		t.Fatalf("下载失败不应进入转码阶段（不应创建分片目录），stat err = %v", err)
+	}
+	if !sp.StartNetease(songID) {
+		t.Fatal("失败后锁应已释放，允许重试")
+	}
+	waitUntilIdle(t, sp, songID)
+}
+
+// 上传转码与网易云共用同一张处理中表：同一 streamID 正在处理时 StartLocal 返回错误，且不影响正在进行的那一轮。
+func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
+	sp := NewStreamProcessor(&config.Config{}, nil)
+	if !sp.locks.tryLock("42", false) {
+		t.Fatal("空表应能占用")
+	}
+	if err := sp.StartLocal("42", "/nonexistent.mp3"); err == nil {
+		t.Fatal("同一 streamID 正在处理时 StartLocal 应返回错误")
+	}
+	if !sp.IsProcessing("42") {
+		t.Fatal("被拒绝的 StartLocal 不应释放别人持有的锁")
+	}
+}

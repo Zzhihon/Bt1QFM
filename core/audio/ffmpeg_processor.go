@@ -2,17 +2,23 @@ package audio
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"Bt1QFM/logger"
 )
 
-// FFmpegProcessor implements the Processor interface using ffmpeg.
+// hlsAudioBitrate 是转码后 AAC 的码率：在音质与转码耗时之间取的折中。
+const hlsAudioBitrate = "192k"
+
+// FFmpegProcessor 封装 ffmpeg / ffprobe 两个外部命令。
+// 所有命令都绑定 ctx：超时或取消时子进程会被杀掉，持有的处理锁才能按时释放。
 type FFmpegProcessor struct {
 	ffmpegPath string
 }
@@ -22,62 +28,39 @@ func NewFFmpegProcessor(ffmpegPath string) *FFmpegProcessor {
 	return &FFmpegProcessor{ffmpegPath: ffmpegPath}
 }
 
-// FFmpegPath returns the path to the ffmpeg executable
-func (p *FFmpegProcessor) FFmpegPath() string {
-	return p.ffmpegPath
-}
-
-// ProcessToHLS transcodes an audio file to HLS format (M3U8 playlist and TS segments).
-// It returns the duration of the audio file in seconds.
-func (p *FFmpegProcessor) ProcessToHLS(inputFile, outputM3U8, segmentPattern, hlsBaseURL, audioBitrate, hlsSegmentTime string) (float32, error) {
-	log.Printf("Processing %s to HLS. Output M3U8: %s, Segments: %s, Base URL: %s", inputFile, outputM3U8, segmentPattern, hlsBaseURL)
-
-	// Ensure output directory for M3U8 exists
-	outputDir := filepath.Dir(outputM3U8)
-	if err := os.MkdirAll(outputDir, 0755); err != nil {
-		return 0, fmt.Errorf("failed to create output directory %s: %w", outputDir, err)
+// ProcessToHLS 把音频转码为 HLS（AAC 分片 + 播放列表），返回音频时长（秒）。
+// 时长取不到时只记日志并返回 0：转码本身不依赖它。
+func (p *FFmpegProcessor) ProcessToHLS(ctx context.Context, inputFile, outputM3U8, segmentPattern, hlsBaseURL string, segmentSeconds int) (float32, error) {
+	if err := os.MkdirAll(filepath.Dir(outputM3U8), 0755); err != nil {
+		return 0, fmt.Errorf("failed to create output directory for %s: %w", outputM3U8, err)
 	}
 
-	// Get audio duration first
-	duration, err := p.GetAudioDuration(inputFile)
+	duration, err := p.GetAudioDuration(ctx, inputFile)
 	if err != nil {
-		log.Printf("Warning: could not get audio duration for %s: %v. Proceeding without duration.", inputFile, err)
+		logger.Warn("获取音频时长失败，继续转码", logger.String("input", inputFile), logger.ErrorField(err))
 	}
 
-	// 构建FFmpeg参数
-	// 使用多线程加速转码：-threads 0 表示自动检测 CPU 核心数
 	args := []string{
 		"-threads", "0", // 自动使用所有可用 CPU 核心
 		"-i", inputFile,
 		"-c:a", "aac",
-	}
-
-	// 统一使用192k比特率，在音质和性能之间取得平衡
-	// 移除FLAC特殊处理，减少编码开销
-	args = append(args, "-b:a", "192k")
-
-	// 添加HLS相关参数
-	args = append(args,
-		"-hls_time", hlsSegmentTime,
+		"-b:a", hlsAudioBitrate,
+		"-hls_time", strconv.Itoa(segmentSeconds),
 		"-hls_playlist_type", "vod",
 		"-hls_list_size", "0",
 		"-hls_segment_filename", segmentPattern,
 		"-hls_base_url", hlsBaseURL,
 		"-f", "hls",
 		outputM3U8,
-	)
-
-	cmd := exec.Command(p.ffmpegPath, args...)
+	}
+	cmd := exec.CommandContext(ctx, p.ffmpegPath, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	log.Printf("Executing FFmpeg command: %s %s", p.ffmpegPath, strings.Join(args, " "))
-
+	logger.Debug("执行 ffmpeg", logger.String("cmd", p.ffmpegPath+" "+strings.Join(args, " ")))
 	if err := cmd.Run(); err != nil {
 		return 0, fmt.Errorf("ffmpeg execution failed for %s: %w\nFFmpeg Error: %s", inputFile, err, stderr.String())
 	}
-
-	log.Printf("Successfully transcoded %s to HLS: %s", inputFile, outputM3U8)
 	return duration, nil
 }
 
@@ -89,23 +72,19 @@ type ffprobeOutput struct {
 }
 
 // GetAudioDuration uses ffprobe to get the duration of an audio file in seconds.
-func (p *FFmpegProcessor) GetAudioDuration(inputFile string) (float32, error) {
+func (p *FFmpegProcessor) GetAudioDuration(ctx context.Context, inputFile string) (float32, error) {
 	ffprobePath := strings.Replace(p.ffmpegPath, "ffmpeg", "ffprobe", 1)
 
-	args := []string{
+	cmd := exec.CommandContext(ctx, ffprobePath,
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "json",
 		inputFile,
-	}
-
-	cmd := exec.Command(ffprobePath, args...)
+	)
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
-
-	// log.Printf("Executing FFprobe command: %s %s", ffprobePath, strings.Join(args, " "))
 
 	if err := cmd.Run(); err != nil {
 		return 0, fmt.Errorf("ffprobe execution failed for %s: %w\nFFprobe Error: %s", inputFile, err, stderr.String())

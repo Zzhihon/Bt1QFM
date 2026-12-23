@@ -25,8 +25,8 @@
 | T-REL-03 | P1 | DONE | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 批次 3：只认连续前缀；同时修复分片丢失、半截分片上传、最终播放列表从未持久化 |
 | T-REL-04 | P1 | DONE | 三个独立的 `MP3Processor` 实例 = 三张互不相通的"处理锁"表，外加 4 个空转 worker 协程 | `server/server.go`、`server/track_handlers.go:56`、`core/netease/netease_handler.go:35` | 批次 1 删一个、批次 6 删一个；剩下的更名为 `audio.ProcessingLocks`，进程内唯一实例 |
 | T-REL-05 | P1 | DONE | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 批次 5：配置只在 `server/server.go`、`cmd/` 加载并注入（archtest 约束）；超时在构造时确定 |
-| T-REL-06 | P2 | TODO | 同一首歌的 temp 目录固定为 `temp/streams/<id>`，`processStream` 在 900 s 后无条件删除它：期间重新处理会被旧的清理协程删掉新目录；`ProgressiveHLSState` 完成后从不移除；ffmpeg 不感知 ctx，取消后仍要等它跑完 | `core/audio/stream_handler.go` `processStream`、`core/audio/ffmpeg_processor.go` | 每次处理用独立目录（`os.MkdirTemp`），完成后由流水线自己清理并移除状态；ffmpeg 用 `exec.CommandContext` |
-| T-REL-07 | P2 | TODO | "正在处理"仍有两张表：`ProcessingLocks`（预热、重新处理、流请求判断渐进式）与 `StreamProcessor.processing`（内部去重，条目从不删除）；网易云"下载 + 转码"编排在 `server/stream_handler.go` 与 `PreheatService` 各写一份 | `server/stream_handler.go` `reprocessNeteaseSong`、`core/audio/preheat_service.go` `doPreheat` | 收敛为 `StreamProcessor` 上的一个 `EnsureNeteaseStream(ctx, songID)`，内部持锁、下载、转码 |
+| T-REL-06 | P2 | DOING | 同一首歌的 temp 目录固定为 `temp/streams/<id>`，`processStream` 在 900 s 后无条件删除它：期间重新处理会被旧的清理协程删掉新目录；`ProgressiveHLSState` 完成后从不移除；ffmpeg 不感知 ctx，取消后仍要等它跑完 | `core/audio/stream_handler.go` `processStream`、`core/audio/ffmpeg_processor.go` | 批次 9 已完成 ffmpeg/ffprobe `exec.CommandContext` 与 10 分钟处理上限；仍待：每次处理独立 temp 目录、完成后移除 `ProgressiveHLSState` |
+| T-REL-07 | P2 | DONE | "正在处理"仍有两张表：`ProcessingLocks`（预热、重新处理、流请求判断渐进式）与 `StreamProcessor.processing`（内部去重，条目从不删除）；网易云"下载 + 转码"编排在 `server/stream_handler.go` 与 `PreheatService` 各写一份 | `server/stream_handler.go` `reprocessNeteaseSong`、`core/audio/preheat_service.go` `doPreheat` | 批次 9：`StreamProcessor.StartLocal` / `StartNetease` 是唯一入口，一张 `processingLocks` 覆盖下载 + 转码全程；`CleanupExpired` 及其抢 `stop` 信号的协程删除 |
 
 ## 性能（PERF）
 
@@ -45,10 +45,10 @@
 |---|---|---|---|---|
 | T-AUD-01 | P2 | DONE | `StreamProcessor` 的 legacy 模式（`processStreamLegacy`/`storeSegmentsToRedis`/`uploadToMinIO`/`SetPipelineMode`）从未启用 | 删除 |
 | T-AUD-02 | P2 | DONE | `MP3Processor` 预处理 worker 池（`PreprocessSong`/`OptimizeMP3`/`worker`）无调用方 | 批次 6：整个 `mp3_processor.go` 删除，锁表职责由 `processing_locks.go` 承担 |
-| T-AUD-03 | P2 | TODO | ffmpeg HLS 转码有 4 份参数不同的实现：`FFmpegProcessor.ProcessToHLS`、`MP3Processor.ProcessToHLS`、`PipelineProcessor.ProcessToHLSWithProgress`、`ws_stream.go` | 收敛为一个 |
-| T-AUD-04 | P2 | DOING | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 批次 3 已合并 worker；ffprobe 仍有 2 份 |
+| T-AUD-03 | P2 | DONE | ffmpeg HLS 转码有 4 份参数不同的实现：`FFmpegProcessor.ProcessToHLS`、`MP3Processor.ProcessToHLS`、`PipelineProcessor.ProcessToHLSWithProgress`、`ws_stream.go` | 批次 6、9：只剩 `FFmpegProcessor.ProcessToHLS` 一份（`MP3Processor`、`ProcessToHLSWithProgress`、`ws_stream.go` 均已删除） |
+| T-AUD-04 | P2 | DONE | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 批次 3 合并 worker；批次 6 删除 `MP3Processor` 后 ffprobe 只剩 `GetAudioDuration` 一份 |
 | T-AUD-05 | P2 | DOING | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型；批次 3 已把 `core/audio` 内的 Content-Type 收敛为 `streamContentType`、URL 前缀收敛为 `streamBaseURL` |
-| T-AUD-06 | P2 | TODO | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 留一份带超时与状态码检查的实现 |
+| T-AUD-06 | P2 | DONE | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 批次 6、9：只剩 `StreamProcessor.downloadToTemp`（带 ctx、超时、状态码检查，失败不留临时文件） |
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
 | T-DEAD-01 | P2 | DONE | deadcode 报告 58 个不可达函数 | 批次 2–7 分批删除至 0；`make go-dead` 纳入闸门，新增不可达函数即失败 |
