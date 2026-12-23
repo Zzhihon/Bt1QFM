@@ -753,8 +753,9 @@ const Player: React.FC = () => {
               </button>
               
               {/* 播放列表按钮 */}
-              <button 
-                onClick={() => setShowPlaylist(!showPlaylist)} 
+              <button
+                onClick={() => setShowPlaylist(!showPlaylist)}
+                aria-label="播放列表"
                 className={`text-cyber-secondary hover:text-cyber-primary transition-colors p-2 md:p-1 ${showPlaylist ? 'text-cyber-primary' : ''}`}
               >
                 <ListMusic className="h-5 w-5 md:h-4 md:w-4" />

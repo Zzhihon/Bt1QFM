@@ -2,6 +2,7 @@
 // 由 scripts/check-conventions.mjs 强制。
 import type Hls from 'hls.js';
 import type { ErrorData, HlsConfig } from 'hls.js';
+import { seekWhenLoaded } from './media';
 
 type HlsClass = typeof Hls;
 
@@ -28,12 +29,6 @@ const HLS_CONFIG: Partial<HlsConfig> = {
   maxMaxBufferLength: 600,
   maxBufferSize: 60 * 1000 * 1000,
   maxBufferHole: 0.5,
-};
-
-/** 媒体数据就绪后跳到 startAt 秒（用于原生播放；hls.js 用 startPosition）。 */
-export const seekWhenLoaded = (media: HTMLMediaElement, startAt: number): void => {
-  if (startAt <= 0) return;
-  media.addEventListener('loadeddata', () => { media.currentTime = startAt; }, { once: true });
 };
 
 /**

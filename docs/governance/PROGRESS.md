@@ -605,3 +605,44 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS，Node 24.9，Chrome 159）：`make web-e2e` 退出码 0，6/6 通过，总耗时约 7 秒。
 未验证：CI（GitHub Actions 上的 Node 20 + Ubuntu Chrome）尚未实际运行过；harness 只用了 Node 18+ 的 API（`fetch`、私有字段）。
+
+## 批次 23：修复批次 20/21 独立审查发现的问题（2026-12-23）
+
+**问题**（T-WEB-09，只读子代理审查 `fe2c066` 与 `2a26dfb` 得出，均已复现或用变异确认）：
+1. **播错歌（批次 21 引入）**：`playTrack` 的 HEAD 探测在 `HlsAttachment` 的代次保护之外。
+   先点 A 再点 B，B 的 HEAD 先返回并挂上 B，A 的 HEAD 后到，又领了一个更新的代次，把 B 顶掉。
+   结果界面和房主上报的都是 B，实际出声的是 A。
+   现实触发：连点下一首；房间模式下 `PlayerContext` 与 `RoomView` 的 `ended` 监听同时调用 `playTrack`。
+   改动前后到的 `loadSource` 打在已销毁的实例上，等于什么都不做。
+2. **登出后继续出声（批次 20 引入）**：改动前，`Player` 卸载时它渲染的 `<audio>` 被移出文档，浏览器会自动暂停。
+   现在播放元素不在 DOM 里，登出（含 401 被动登出）后音乐继续播放，登录页上没有任何控件能停。
+3. **已有问题**：
+   - `seekWhenLoaded` 的一次性监听在换源后仍然有效：恢复的音源若一直没有触发 `loadeddata`，下一首会被跳到旧进度。
+   - 等待 `canplay` 的监听与 10 秒定时器从不清理：被取代的调用会被新歌的 `canplay` 唤醒，或者超时后把新歌的 `isPlaying` 置为 false。
+4. **规则漏洞**：`check-conventions` 漏检 `new Audio()`、`createElement('audio'|'video')`、hls.js 子路径导入与 `export … from`；
+   并把 `import { type X } from 'hls.js'`（编译后会被删除）误判为值导入。
+
+**改动**：
+- `playTrack` 每次调用领一个序号（`playSeqRef`）。HEAD 返回后、挂载后、可播放后、`play()` 之后都检查序号，变了就直接返回；
+  `catch` 里也先检查，被取代的调用不改状态、也不抛错。这是调用方层面的"后发起者胜"；`HlsAttachment` 的代次只保证同一元素上挂载与卸下的顺序。
+- 登出时作废进行中的 `playTrack` 并暂停（与"登录后加载播放列表"合并在同一个 `currentUser` effect 里）。
+- 新增 `src/utils/media.ts`：
+  - `seekWhenLoaded` 从 `hls.ts` 移入，只在源未变时跳转；
+  - `waitUntilPlayable` 替换 `playTrack` 内联的 Promise，结束时清理监听与定时器，元素已可播放时立即返回。
+- `check-conventions.mjs` 重构为 `report(node, message)` 加逐条判定，补齐上述漏检，按"编译后是否仍加载模块"判断导入。
+  探针：一个 12 行的反例文件逐行命中；类型导入、转导出类型、`createElement('div')` 和持有者文件都不误报；
+  旧规则对批次 11、16 之前的文件仍分别命中 9 处与 4 处。
+- e2e 新增 2 个用例，共 8 个：
+  - "登出后停止出声"；
+  - "连续切歌：前一首迟到的 HEAD 不能把它挂回来"：夹具服务支持 `?delay=`，并像开了 CORS 的后端一样响应预检。
+- 播放列表按钮加上 `aria-label`。
+
+| 变异（逐个植入） | 结果 |
+|---|---|
+| 去掉 HEAD 之后的序号检查 | 竞态用例失败：界面显示 fixture-b，时长 20.04 秒（实际在播 A），与审查描述的场景一致 |
+| 登出时不暂停 | 登出用例失败：等不到 `isPlaying=false` |
+
+**发现**（写 e2e 时暴露，未修）：`authInterceptor` 给所有 `fetch` 加 `Authorization` 头，包括第三方源，记为 T-SEC-08；
+恢复路径下载 hls.js 失败时播放器无声，记为 T-WEB-10。
+
+**验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，8/8 通过。

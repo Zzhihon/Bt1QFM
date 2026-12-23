@@ -3,6 +3,7 @@
 // 覆盖播放这条核心链路上真实出过的回归：
 // - 首屏不带 hls.js，懒加载路由按需拉取（批次 19、21）
 // - 刷新后恢复上次的歌曲与进度，点播放能出声并从原进度继续（批次 20）
+// - 登出后停止出声；连续切歌时迟到的请求不能把前一首挂回来（批次 23）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -68,16 +69,7 @@ const tests = [
   {
     name: '刷新后恢复进度，点播放从原进度继续',
     async run({ chrome, app, fixtures }) {
-      const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
-      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 20, playMode: 'sequential', playlist: [track] };
-      const page = await chrome.newPage({
-        blockedUrls,
-        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
-      });
-      await page.goto(`${app}${BASE}/music-library`);
-      await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '播放按钮出现');
-      // 等恢复路径把音源挂好（时长被写回即表示元数据已就绪），再像用户一样点播放
-      await page.waitFor(`${storedPlayer}?.duration > 19`, '恢复的音源加载出元数据');
+      const page = await openResumedPlayer(chrome, app, fixtures);
       await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
       const progressed = await page.waitFor(
         `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTime > 8 ? s.currentTime : 0; })()`,
@@ -89,6 +81,54 @@ const tests = [
       assert(rendered === 0, `DOM 中不应渲染媒体元素，实际 ${rendered} 个`);
       const firstSegment = page.requests.find((r) => r.url.startsWith(`${fixtures}/a/`) && r.url.endsWith('.ts'));
       assert(firstSegment && !firstSegment.url.endsWith('/playlist0.ts'), `应从第 7 秒所在分片起拉，实际首个分片：${firstSegment?.url}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '登出后停止出声',
+    async run({ chrome, app, fixtures }) {
+      const page = await openResumedPlayer(chrome, app, fixtures);
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTime > 8`, '开始播放');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Logout').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/login' && ${storedPlayer}.isPlaying === false`, '登出并暂停');
+      const before = await page.evaluate(`${storedPlayer}.currentTime`);
+      await sleep(1000);
+      const after = await page.evaluate(`${storedPlayer}.currentTime`);
+      assert(before === after, `登出后进度仍在前进：${before} → ${after}`);
+      await page.close();
+    },
+  },
+  {
+    name: '连续切歌：前一首迟到的 HEAD 不能把它挂回来',
+    async run({ chrome, app, fixtures }) {
+      // A 的请求晚 800ms 返回：先点 A 再点 B，B 先挂上，A 的 HEAD 随后才到
+      const a = { id: 1, title: 'fixture-a', artist: 'e2e', url: `${fixtures}/a/playlist.m3u8?delay=800`, position: 0 };
+      const b = { id: 2, title: 'fixture-b', artist: 'e2e', url: `${fixtures}/b/playlist.m3u8`, position: 1 };
+      const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [a, b] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.querySelectorAll('[data-playlist-item] .cursor-pointer').length === 2`, '播放列表展开');
+      await page.evaluate(`(() => {
+        const items = document.querySelectorAll('[data-playlist-item] .cursor-pointer');
+        items[0].click();
+        items[1].click();
+      })()`);
+      const playingB = `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'fixture-b' && Math.round(s.duration) === 30; })()`;
+      await page.waitFor(playingB, '播放 B').catch(async (error) => {
+        const s = await page.evaluate(storedPlayer);
+        throw new Error(`${error.message}\n实际：${JSON.stringify({ title: s.currentTrack?.title, isPlaying: s.isPlaying, duration: s.duration, currentTime: s.currentTime })}\n页面异常：${page.exceptions.join(' | ')}`);
+      });
+      await sleep(2000); // A 的 HEAD 在 800ms 后到达；若它把 A 挂回来，时长会变成 20 秒
+      const s = await page.evaluate(storedPlayer);
+      assert(s.currentTrack?.title === 'fixture-b' && Math.round(s.duration) === 30 && s.isPlaying,
+        `应仍在播放 B（30 秒），实际：${s.currentTrack?.title}，时长 ${s.duration}，isPlaying=${s.isPlaying}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -138,6 +178,21 @@ const tests = [
     },
   },
 ];
+
+// 模拟刷新：已登录，上次播放夹具 A 到第 7 秒；返回时恢复的音源已加载出元数据。
+async function openResumedPlayer(chrome, app, fixtures) {
+  const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
+  const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 20, playMode: 'sequential', playlist: [track] };
+  const page = await chrome.newPage({
+    blockedUrls,
+    initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+  });
+  await page.goto(`${app}${BASE}/music-library`);
+  await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '播放按钮出现');
+  // 等恢复路径把音源挂好（时长被写回即表示元数据已就绪），再像用户一样点播放
+  await page.waitFor(`${storedPlayer}?.duration > 19`, '恢复的音源加载出元数据');
+  return page;
+}
 
 // 在全新页面（hls.js 尚未下载）里驱动生产构建的 HlsAttachment；body 内可用 audio 与 h。
 async function attachScenario({ chrome, harness, fixtures }, body) {

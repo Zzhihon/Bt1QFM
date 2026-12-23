@@ -5,7 +5,8 @@ import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
 import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
-import { HlsAttachment, seekWhenLoaded } from '../utils/hls';
+import { HlsAttachment } from '../utils/hls';
+import { seekWhenLoaded, waitUntilPlayable } from '../utils/media';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -57,6 +58,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [audio] = useState(() => new Audio());
   const audioRef = React.useRef(audio);
   const [hlsAttachment] = useState(() => new HlsAttachment());
+  // 每次 playTrack 领一个序号；任一 await 之后序号变了，说明又切了歌（或已登出），这次调用不再碰元素与状态
+  const playSeqRef = React.useRef(0);
 
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
   const [showPlaylist, setShowPlaylist] = useState(false);
@@ -269,17 +272,17 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   
   // 播放特定音乐
   const playTrack = useCallback(async (track: Track) => {
-    if (!audioRef.current) {
-      return;
-    }
+    const seq = ++playSeqRef.current;
+    const superseded = () => seq !== playSeqRef.current;
+    const audio = audioRef.current;
 
     try {
       // 卸下之前的HLS实例
       hlsAttachment.detach();
 
       // 停止当前播放
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+      audio.pause();
+      audio.currentTime = 0;
 
       // 更新当前歌曲
       setPlayerState(prevState => ({
@@ -321,41 +324,25 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         if (!probe.ok) {
           throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
         }
-        // 等待 hls.js 下载期间若又切了歌，这次播放作废
-        if (!(await hlsAttachment.attach(audioRef.current, playUrl))) return;
+        if (superseded()) return;
+        if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return;
       } else {
-        audioRef.current.src = playUrl;
+        audio.src = playUrl;
       }
 
-      // 等待音频可以播放
-      const audio = audioRef.current;
-      await new Promise<void>((resolve, reject) => {
-        const handleCanPlayResolve = () => {
-          resolve();
-        };
+      await waitUntilPlayable(audio, 10000);
+      if (superseded()) return;
+      await audio.play();
+      if (superseded()) return;
 
-        const handleErrorReject = () => {
-          reject(new Error('音频加载失败'));
-        };
-
-        audio.addEventListener('canplay', handleCanPlayResolve, { once: true });
-        audio.addEventListener('error', handleErrorReject, { once: true });
-
-        // 设置超时
-        setTimeout(() => {
-          reject(new Error('音频加载超时'));
-        }, 10000);
-      });
-
-      // 开始播放
-      await audioRef.current.play();
-      
       setPlayerState(prevState => ({
         ...prevState,
         isPlaying: true
       }));
 
     } catch (error: any) {
+      // 被取代的调用失败（如等待超时）与当前播放无关
+      if (superseded()) return;
       setPlayerState(prevState => ({
         ...prevState,
         isPlaying: false
@@ -363,7 +350,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       throw new Error(`播放失败: ${error.message}`);
     }
-  }, []);
+  }, [hlsAttachment]);
   
   // 随机选择一首歌
   const getRandomTrack = () => {
@@ -974,11 +961,16 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   };
   
-  // 加载播放列表
+  // 登录后加载播放列表；登出（含 401 被动登出）时停止出声：
+  // 播放元素不在 DOM 里，不会随 Player 卸载而自动暂停
   useEffect(() => {
     if (currentUser) {
       fetchPlaylist();
+      return;
     }
+    playSeqRef.current++;
+    audioRef.current.pause();
+    setPlayerState(prev => ({ ...prev, isPlaying: false }));
   }, [currentUser]);
   
   // 监听音频事件 - 确保事件监听器正确设置
