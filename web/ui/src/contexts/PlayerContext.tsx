@@ -399,10 +399,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 获取当前歌曲在房间歌单中的索引
   const getCurrentRoomIndex = (roomPlaylist: RoomPlaylistItem[]): number => {
     const currentTrackId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
-    return roomPlaylist.findIndex(item => {
-      const itemId = item.songId.replace('netease_', '').replace('local_', '');
-      return itemId === currentTrackId || item.songId === currentTrackId;
-    });
+    return roomPlaylist.findIndex(item => parseRoomSongId(item.songId).id === currentTrackId || item.songId === currentTrackId);
   };
 
   // 房间播放列表 - 下一首
@@ -1090,8 +1087,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.removeEventListener('canplay', handleCanPlay);
       audio.removeEventListener('error', handleError);
     };
-  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, isInRoomMode, playTrack]);
-  
+  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, isInRoomMode, playlistSource, playTrack]);
+
   // 组件卸载时卸下HLS实例
   useEffect(() => () => hlsAttachment.detach(), [hlsAttachment]);
   

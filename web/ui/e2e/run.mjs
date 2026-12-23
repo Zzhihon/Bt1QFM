@@ -5,6 +5,7 @@
 // - 刷新后恢复上次的歌曲与进度，点播放能出声并从原进度继续（批次 20）
 // - 登出后停止出声；连续切歌时迟到的请求不能把前一首挂回来（批次 23）
 // - 令牌只发给本站与后端；401 跳到带部署前缀的登录页（批次 24）
+// - 房主的歌曲结束后按房间歌单切到下一首，只切一次（批次 26）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -164,6 +165,49 @@ const tests = [
     },
   },
   {
+    name: '房间模式：房主的歌结束后切到房间歌单的下一首，只切一次',
+    async run({ chrome, app, backendLog }) {
+      // 本地歌曲 1（3 秒）在个人播放列表里；播放途中才收到房间歌单 [local_1, netease_2]，
+      // 与离开房间页后 RoomContext 派发的更新同一路径
+      const local = { id: '1', title: 'room-local', artist: 'e2e', source: 'local', position: 0 };
+      const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [local] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        initScript: `window.__songChanges = []; window.addEventListener('player-song-change', (e) => window.__songChanges.push(e.detail.songId));`
+          + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.querySelectorAll('[data-playlist-item] .cursor-pointer').length === 1`, '播放列表展开');
+      await page.evaluate(`document.querySelector('[data-playlist-item] .cursor-pointer').click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'room-local'`, '开始播放本地歌曲');
+
+      await page.evaluate(`window.dispatchEvent(new CustomEvent('room-playlist-update', { detail: {
+        playlist: [
+          { songId: 'local_1', name: 'room-local', artist: 'e2e', cover: '', duration: 3, position: 0 },
+          { songId: 'netease_2', name: 'room-netease', artist: 'e2e', cover: '', duration: 30, position: 1 },
+        ],
+        isOwner: true, isListenMode: true, canControl: true,
+      } }))`);
+
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'room-netease' && Math.round(s.duration) === 30; })()`,
+        '歌曲结束后切到房间歌单的下一首',
+      ).catch(async (error) => {
+        const s = await page.evaluate(storedPlayer);
+        throw new Error(`${error.message}\n实际：${JSON.stringify({ title: s.currentTrack?.title, isPlaying: s.isPlaying, duration: s.duration })}`);
+      });
+      await sleep(1000);
+      const changes = await page.evaluate('window.__songChanges');
+      assert(JSON.stringify(changes) === '["2"]', `应只派发一次切歌事件（songId 2），实际：${JSON.stringify(changes)}`);
+      const heads = backendLog.filter((r) => r.method === 'HEAD' && r.path === '/streams/netease/2/playlist.m3u8');
+      assert(heads.length === 1, `下一首只应发起一次播放（HEAD 一次），实际 ${heads.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: 'HlsAttachment：从指定秒数起播',
     async run({ chrome, harness, fixtures }) {
       const result = await attachScenario({ chrome, harness, fixtures }, `
@@ -262,6 +306,9 @@ async function main() {
     makeHlsFixtures(join(tmp, 'fixtures'), [
       { name: 'a', seconds: 20, frequency: 440 },
       { name: 'b', seconds: 30, frequency: 880 },
+      // 与后端 model.StreamKey 相同的路径：应用里的相对流地址经 preview 代理到这里（生产环境是 nginx → 后端）
+      { name: 'streams/1', seconds: 3, frequency: 660 },
+      { name: 'streams/netease/2', seconds: 30, frequency: 990 },
     ]);
     const fixtureServer = await serveStatic(join(tmp, 'fixtures'));
     cleanup.unshift(fixtureServer.close);
@@ -269,16 +316,16 @@ async function main() {
     cleanup.unshift(thirdPartyServer.close);
 
     // 两份生产构建：应用本身（验证分块与首屏行为），以及只暴露 HlsAttachment 的 harness 入口
-    const serveBuild = async (name, input) => {
+    const serveBuild = async (name, input, proxy) => {
       const outDir = join(tmp, name);
       // harness 入口不含 React，vite.config 里的 react-vendor 手动分块会是空块
       const onwarn = (warning, warn) => warning.message.includes('empty chunk') || warn(warning);
       await build({ root: webDir, logLevel: 'error', build: { outDir, emptyOutDir: true, rollupOptions: { onwarn, ...(input && { input }) } } });
-      const server = await preview({ root: webDir, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+      const server = await preview({ root: webDir, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0, proxy } });
       cleanup.unshift(() => new Promise((r) => server.httpServer.close(r)));
       return `http://127.0.0.1:${server.httpServer.address().port}`;
     };
-    const app = await serveBuild('app');
+    const app = await serveBuild('app', undefined, { '/streams': { target: fixtureServer.origin } });
     const harness = await serveBuild('harness', join(webDir, 'e2e', 'hls-harness.html'));
 
     const chrome = await launchChrome(join(tmp, 'chrome'));

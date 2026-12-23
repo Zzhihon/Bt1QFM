@@ -709,3 +709,37 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - `minio`（端点不可达）先在 stderr 打印兜底 logger 的两条 Info，再打印一次错误，以 1 退出，不附带用法说明。
 
 未验证：连真实 MySQL 时 GORM `Warn` 级别下的实际输出。
+
+## 批次 26：房主的自动下一首只有一处（2026-12-24）
+
+**问题**（T-WEB-11，批次 20/21 独立审查时指出）：
+1. **两路同时切歌。** 房主在听歌模式下一首歌结束时，同一个 `ended` 事件触发两路切歌：
+   - `PlayerContext.handleEnded` 调 `handleRoomNext`，它会 `playTrack(下一首)` 并派发 `player-song-change`，`RoomContext` 靠这个事件把切歌同步给房间。
+   - `RoomView` 自己的 `ended` 监听也调 `playTrack`。它只剥掉 `netease_` 前缀，对 `local_` 歌曲找不到当前位置，就会跳回第一首，而且不派发同步事件。
+   `RoomView.tsx` 里的注释写着"上一首/下一首逻辑已移至 PlayerContext"，这是迁移时漏删的副本。
+   目前结果大体正确，有两个原因：子组件的 effect 先注册，`PlayerContext` 那一路后执行；批次 23 又加了后发起者胜的序号机制。
+   但 `RoomView` 那一路每次都白白发一次 HEAD 并挂载一次，而且一旦注册顺序变了，就会播错歌、房间不同步。
+2. **监听器读到旧的 `playlistSource`。** `PlayerContext` 注册 `ended` 监听的 effect 依赖里没有 `playlistSource`。
+   播放途中经 `room-playlist-update` 事件切进房间模式（离开房间页后 `RoomContext` 就走这一路），其他依赖没有变化，
+   这首歌结束时 `handleEnded` 读到的仍是 `'personal'`，按个人模式处理。
+3. `getCurrentRoomIndex` 用 `.replace()` 去前缀，替换的是任意位置的第一次出现，与 `parseRoomSongId` 的规则不一致。
+
+**改动**：
+- 删除 `RoomView` 的 `ended` 监听（及其不再使用的 `roomItemToTrack` 导入），自动下一首只由 `PlayerContext.handleRoomNext` 处理。
+- `playlistSource` 加入监听 effect 的依赖。
+- `getCurrentRoomIndex` 改用 `parseRoomSongId`。
+
+**防回归**（e2e，共 11 个用例）：
+- 夹具新增与后端 `model.StreamKey` 相同路径的 `streams/1`（3 秒）与 `streams/netease/2`。
+- 应用构建的 preview 把 `/streams` 代理到夹具服务，与生产环境 nginx → 后端同构，应用里的相对流地址因此可以真实播放。
+- 新用例"房间模式：房主的歌结束后切到房间歌单的下一首，只切一次"：
+  1. 先从个人播放列表播放本地歌曲 1；
+  2. 播放途中派发 `room-playlist-update`（`[local_1, netease_2]`，房主、听歌模式）；
+  3. 断言歌曲结束后在播 `room-netease`（30 秒），`player-song-change` 只派发一次且 `songId` 为 `2`，下一首的 HEAD 只发了一次。
+
+| 变异 | 结果 |
+|---|---|
+| 从依赖中去掉 `playlistSource` | 失败：歌曲结束后停在 room-local，`isPlaying=false` |
+
+**验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，11/11 通过。
+未验证：`RoomView` 挂载时（需要后端 WebSocket）的房间同步。删除副本这一步靠代码阅读确认：`RoomView` 进入听歌模式时调用的 `enterRoomMode` 与 `setRoomPlaylistForAutoPlay` 会把 `playlistSource` 置为 `'room'`、写入房主权限，`PlayerContext` 那一路的触发条件因此覆盖了被删副本的条件（房主且听歌模式）。

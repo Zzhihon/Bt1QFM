@@ -22,7 +22,7 @@ import {
   Headphones,
   MessageCircle,
 } from 'lucide-react';
-import { roomItemToTrack, streamPlaylistUrl } from '../../utils/stream';
+import { streamPlaylistUrl } from '../../utils/stream';
 
 const RoomView: React.FC = () => {
   useAuth();
@@ -372,44 +372,7 @@ const RoomView: React.FC = () => {
     };
   }, [isOwner, buildSyncData, reportMasterPlayback]);
 
-  // 房主监听歌曲播放结束，自动播放下一首
-  useEffect(() => {
-    if (!isOwner || myMember?.mode !== 'listen') return;
-
-    const audio = audioRef?.current;
-    if (!audio) return;
-
-    const handleEnded = () => {
-      console.log('[房主] 歌曲播放结束，自动播放下一首');
-      // 查找当前歌曲在歌单中的位置
-      const currentTrackId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
-      const currentIndex = playlist.findIndex(item => {
-        const itemId = item.songId.replace('netease_', '');
-        return itemId === currentTrackId || item.songId === currentTrackId;
-      });
-
-      if (currentIndex >= 0 && currentIndex < playlist.length - 1) {
-        // 播放下一首
-        const nextItem = playlist[currentIndex + 1];
-        const nextTrack: Track = { ...roomItemToTrack(nextItem), position: 0 };
-        console.log('[房主] 播放下一首:', nextTrack.title);
-        playTrack(nextTrack);
-      } else if (playlist.length > 0) {
-        // 已经是最后一首，循环播放第一首
-        const firstItem = playlist[0];
-        const firstTrack: Track = { ...roomItemToTrack(firstItem), position: 0 };
-        console.log('[房主] 循环播放第一首:', firstTrack.title);
-        playTrack(firstTrack);
-      }
-    };
-
-    audio.addEventListener('ended', handleEnded);
-    return () => {
-      audio.removeEventListener('ended', handleEnded);
-    };
-  }, [isOwner, myMember?.mode, audioRef, playerState.currentTrack, playlist, playTrack]);
-
-  // 注意：房间模式下的上一首/下一首逻辑已移至 PlayerContext 中直接处理
+  // 房间模式下的上一首/下一首与房主的自动下一首都由 PlayerContext（handleRoomNext/handleRoomPrevious）处理
   // PlayerContext 会通过 player-song-change 事件通知 RoomContext 发送 WebSocket 消息
 
   // 处理房主同步消息的回调
