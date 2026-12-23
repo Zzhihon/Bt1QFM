@@ -14,8 +14,10 @@ type PlaybackSubscription struct {
 	mu sync.RWMutex
 	// 房间ID -> 订阅者集合 (userID -> Client)
 	subscribers map[string]map[int64]*Client
-	// 房间ID -> 房主Client (用于快速访问)
-	masters map[string]*Client
+	// 房间ID -> 处于听歌模式的房主 userID。
+	// 记录的是"房主选择了听歌模式"这一状态而非连接：房主断线重连不应清除它，
+	// 只有房主主动切回聊天模式（ClearMaster）或房间解散（CleanupRoom）才清除。
+	masters map[string]int64
 }
 
 // 全局订阅管理器实例
@@ -27,7 +29,7 @@ func GetSubscriptionManager() *PlaybackSubscription {
 	subscriptionOnce.Do(func() {
 		subscriptionManager = &PlaybackSubscription{
 			subscribers: make(map[string]map[int64]*Client),
-			masters:     make(map[string]*Client),
+			masters:     make(map[string]int64),
 		}
 	})
 	return subscriptionManager
@@ -72,6 +74,20 @@ func (s *PlaybackSubscription) Unsubscribe(roomID string, userID int64) {
 	}
 }
 
+// detach 在连接断开时移除该连接的订阅。
+// 按连接指针比较：同一用户已被新连接替换时，不能误删新连接的订阅。
+func (s *PlaybackSubscription) detach(roomID string, client *Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if subs := s.subscribers[roomID]; subs[client.UserID] == client {
+		delete(subs, client.UserID)
+		if len(subs) == 0 {
+			delete(s.subscribers, roomID)
+		}
+	}
+}
+
 // SetMaster 设置房主为发布者
 // 当房主进入 listen 模式时调用
 func (s *PlaybackSubscription) SetMaster(roomID string, client *Client) {
@@ -82,7 +98,7 @@ func (s *PlaybackSubscription) SetMaster(roomID string, client *Client) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.masters[roomID] = client
+	s.masters[roomID] = client.UserID
 	logger.Info("房主进入一起听模式",
 		logger.String("roomId", roomID),
 		logger.Int64("masterId", client.UserID),
@@ -95,26 +111,20 @@ func (s *PlaybackSubscription) ClearMaster(roomID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if master, ok := s.masters[roomID]; ok {
+	if masterID, ok := s.masters[roomID]; ok {
 		logger.Info("房主退出一起听模式",
 			logger.String("roomId", roomID),
-			logger.Int64("masterId", master.UserID))
+			logger.Int64("masterId", masterID))
 		delete(s.masters, roomID)
 	}
-}
-
-// GetMaster 获取房间的房主Client
-func (s *PlaybackSubscription) GetMaster(roomID string) *Client {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.masters[roomID]
 }
 
 // IsMasterInListenMode 检查房主是否在听歌模式
 func (s *PlaybackSubscription) IsMasterInListenMode(roomID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.masters[roomID] != nil
+	_, ok := s.masters[roomID]
+	return ok
 }
 
 // HasSubscribers 检查房间是否有订阅者
@@ -122,13 +132,6 @@ func (s *PlaybackSubscription) HasSubscribers(roomID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.subscribers[roomID]) > 0
-}
-
-// GetSubscriberCount 获取订阅者数量
-func (s *PlaybackSubscription) GetSubscriberCount(roomID string) int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.subscribers[roomID])
 }
 
 // Publish 发布播放状态给所有订阅者
@@ -177,50 +180,11 @@ func (s *PlaybackSubscription) Publish(roomID string, state *MasterSyncData, exc
 
 	// 发送给所有订阅者
 	for _, client := range clients {
-		select {
-		case client.Send <- msgBytes:
-			// 发送成功，不记录日志（太频繁）
-		default:
-			// 缓冲区满，跳过该用户
-			logger.Warn("订阅者发送缓冲区满",
+		if !client.trySend(msgBytes) {
+			logger.Warn("订阅者发送缓冲区满或连接已关闭",
 				logger.String("roomId", roomID),
 				logger.Int64("userId", client.UserID))
 		}
-	}
-}
-
-// PublishToUser 发布播放状态给单个用户
-// 用于新用户订阅时立即同步当前状态
-func (s *PlaybackSubscription) PublishToUser(roomID string, userID int64, state *MasterSyncData) {
-	s.mu.RLock()
-	subs := s.subscribers[roomID]
-	client := subs[userID]
-	s.mu.RUnlock()
-
-	if client == nil {
-		return
-	}
-
-	data, err := json.Marshal(state)
-	if err != nil {
-		return
-	}
-
-	msg := &WSMessage{
-		Type:      MsgTypeMasterSync,
-		RoomID:    roomID,
-		UserID:    state.MasterID,
-		Username:  state.MasterName,
-		Data:      data,
-		Timestamp: time.Now().UnixMilli(),
-	}
-	msgBytes, _ := json.Marshal(msg)
-
-	select {
-	case client.Send <- msgBytes:
-		// 发送成功，不记录日志（太频繁）
-	default:
-		// 缓冲区满
 	}
 }
 
@@ -234,31 +198,4 @@ func (s *PlaybackSubscription) CleanupRoom(roomID string) {
 	delete(s.masters, roomID)
 
 	logger.Info("房间订阅已清理", logger.String("roomId", roomID))
-}
-
-// GetRoomStatus 获取房间订阅状态（用于调试）
-func (s *PlaybackSubscription) GetRoomStatus(roomID string) map[string]interface{} {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	status := map[string]interface{}{
-		"roomId":          roomID,
-		"subscriberCount": len(s.subscribers[roomID]),
-		"hasMaster":       s.masters[roomID] != nil,
-	}
-
-	if master := s.masters[roomID]; master != nil {
-		status["masterId"] = master.UserID
-		status["masterName"] = master.Username
-	}
-
-	subscriberIDs := make([]int64, 0)
-	if subs, ok := s.subscribers[roomID]; ok {
-		for uid := range subs {
-			subscriberIDs = append(subscriberIDs, uid)
-		}
-	}
-	status["subscriberIds"] = subscriberIDs
-
-	return status
 }

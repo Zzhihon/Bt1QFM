@@ -19,8 +19,8 @@
 
 | ID | P | 状态 | 问题 | 证据 | 方案 |
 |---|---|---|---|---|---|
-| T-REL-01 | P0 | TODO | RoomHub 自死锁：`Run` 循环里的 `broadcastToRoom`（发送缓冲满时）与 `performHealthCheck`（心跳超时时）向无缓冲的 `h.unregister` 发送，而唯一的接收者就是 `Run` 自己 → 所有房间永久卡死 | `core/room/hub.go` | 在 Run 循环内直接调用 `unregisterClient`；补并发测试 |
-| T-REL-02 | P1 | TODO | 数据竞争：`broadcastToRoom` 无锁读 `client.Mode`；`sendConnectionState` 无锁读 `LastHeartbeat`；`registerClient` 持有 hub 全局锁做 Redis I/O | `core/room/hub.go` | 用 `GetMode()` 等加锁访问器；Redis I/O 移出锁 |
+| T-REL-01 | P0 | DONE | RoomHub 自死锁：`Run` 循环里的 `broadcastToRoom`（发送缓冲满时）与 `performHealthCheck`（心跳超时时）向无缓冲的 `h.unregister` 发送，而唯一的接收者就是 `Run` 自己 → 所有房间永久卡死 | `core/room/hub.go` | 批次 2：Run 内部直接调用幂等的 `removeClient`；`core/room/hub_test.go` 回归（已做变异验证） |
+| T-REL-02 | P1 | DONE | 数据竞争：`broadcastToRoom` 无锁读 `client.Mode`；`sendConnectionState` 无锁读 `LastHeartbeat`；`registerClient` 持有 hub 全局锁做 Redis I/O | `core/room/hub.go` | 批次 2：`send`/`mode`/心跳改为私有字段 + 加锁方法，`trySend` 杜绝向已关闭通道发送；只写不读的 Redis presence 整体删除 |
 | T-REL-03 | P1 | TODO | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 只输出从 0 开始的连续前缀；补单测 |
 | T-REL-04 | P1 | TODO | 三个独立的 `MP3Processor` 实例 = 三张互不相通的"处理锁"表，外加 4 个空转 worker 协程 | `server/server.go`、`server/track_handlers.go:56`、`core/netease/netease_handler.go:35` | 只保留 server.go 注入的一个 |
 | T-REL-05 | P1 | TODO | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 配置启动时加载一次并注入；Client 超时在构造时确定 |
@@ -45,7 +45,7 @@
 | T-AUD-06 | P2 | TODO | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 留一份带超时与状态码检查的实现 |
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
-| T-DEAD-01 | P2 | TODO | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0） | 分批删除 |
+| T-DEAD-01 | P2 | DOING | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0）；批次 2 后剩 34 个 | 分批删除；`core/room`、`cache/room_cache.go` 已清零 |
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
 | T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |

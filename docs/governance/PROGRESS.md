@@ -62,3 +62,65 @@
 **行为变化**（均为修复）：房间 WebSocket 现在要求有效 token；token 过期的用户连接房间会收到 401。
 
 **待确认**：`T-SEC-D1`——生产配置 `JWT_SECRET`（会使旧 token 失效一次）；种子账号密码已在 git 历史中，需要轮换。
+
+## 批次 2：RoomHub 自死锁与数据竞争（2026-12-23）
+
+**问题**
+
+- `RoomHub.Run` 是唯一消费 `register/unregister/broadcast` 的协程，但它调用的 `broadcastToRoom`（客户端发送缓冲满时）
+  和 `performHealthCheck`（心跳超时时）都会向无缓冲的 `h.unregister` 发送——等待自己，所有房间永久卡死。
+  触发条件很日常：一个网络差的客户端，或一个 90 秒没发心跳的标签页。
+- `Client.Send` 是公开字段，订阅管理器和 Hub 都直接 `client.Send <- msg`，而 `removeClient` 会 `close(client.Send)`：
+  并发时 `send on closed channel` 让整个进程 panic。
+- `client.Mode`、`LastHeartbeat` 在多个协程间无锁读写；`registerClient` 持有 Hub 全局锁做 Redis I/O。
+- 同一用户重连时，旧连接被替换后它的 ReadPump 再注销，会把**新连接**的 `userClients` 映射和播放订阅一起删掉。
+- 听歌模式成员刷新页面或断线重连后，新连接默认是聊天模式且没有订阅；前端看到成员模式仍是 `listen` 不会再切换，
+  于是"一起听"静默中断（收不到 `OnlyMode=listen` 的切歌广播与 master_sync）。批次前就存在，独立审查发现。
+
+**改动**
+
+- `Client`：`send`、`mode`、心跳、`closed` 改为私有字段；唯一发送入口 `trySend`（读锁内检查 `closed` + 非阻塞发送），
+  `closeSend` 幂等；`NewClient` 是唯一构造方式（`server/room_handler.go` 已迁移）。
+- `RoomHub`：`Run` 内部只调用 `removeClient`（幂等，按连接指针判断是否为当前连接），从不向自己的通道发送；
+  `Register/Unregister/Broadcast` 在 Hub 停止后不再阻塞调用方；心跳参数成为字段，测试可缩短。
+- 订阅管理器新增 `detach`：断线时按连接指针移除订阅，替代原先按 userID 的 `Unsubscribe`。
+  `masters` 从连接指针改为房主 userID——它表达的是"房主选择了听歌模式"，房主断线重连不清除（与 `LeaveRoom` 的既有约定一致）。
+- `RoomManager.Connect`：新连接先从成员持久化状态恢复听歌模式与订阅，再注册到 Hub。
+- 删除只写不读的 Redis presence（`room:%s:presence:%d`、`room:%s:online_users` 及其 6 个读写函数）：
+  读取方 `GetActiveOnlineCount` 等全部无调用方，每次心跳却要新建 `RoomCache` 并做一次 Redis pipeline。
+- Client 上的 `role` 字段只写不读（权威角色在 Redis/DB 成员信息），连同 `UpdateClientRole` 一起删除。
+- 删除 `core/room`、`cache/room_cache.go` 中全部不可达函数（11 个，含 `syncPlaybackToUser`、`PublishToUser`、
+  `GetNextSong` 等），deadcode 总数 58 → 34。
+
+**防回归**：`core/room/hub_test.go`
+
+| 测试 | 锁定的行为 |
+|---|---|
+| `TestBroadcastToSlowClientDoesNotDeadlock` | 慢客户端被移除，Hub 继续接受注册 |
+| `TestHeartbeatTimeoutDoesNotDeadlock` | 心跳超时清理不卡死 Hub |
+| `TestLateUnregisterOfReplacedClientKeepsNewOne` | 旧连接迟到的注销不影响新连接的映射、订阅、发布者身份；房主断线后订阅管理器无残留 |
+| `TestBroadcastFiltersAndEvictsFullClients` | `ExcludeID`、`OnlyMode` 过滤；缓冲满的客户端被移除 |
+| `TestStoppedHubDoesNotBlockCallers` | Stop 之后调用方不阻塞 |
+| `TestConcurrentSendAndCloseDoesNotPanic` | `trySend` 与 `closeSend` 并发安全 |
+| `TestReconnectedListenerKeepsReceivingListenBroadcasts` | 听歌模式成员重连后继续收到 listen 广播并重新订阅 |
+| `TestOnlySendPrimitivesTouchSendChannel` | AST 约束：包内只有 `NewClient/trySend/closeSend/WritePump` 能访问 `Client.send` |
+
+变异验证（每项单独植入、确认失败、恢复）：
+
+| 植入的回退 | 失败的测试 |
+|---|---|
+| 广播缓冲满时向 `h.unregister` 发送 | `TestBroadcastToSlowClientDoesNotDeadlock`、`TestBroadcastFiltersAndEvictsFullClients`（2 秒超时） |
+| 心跳超时向 `h.unregister` 发送 | `TestHeartbeatTimeoutDoesNotDeadlock` |
+| `Publish` 里直接 `client.send <-` | `TestOnlySendPrimitivesTouchSendChannel` |
+| 断线时清除 master | `TestLateUnregisterOfReplacedClientKeepsNewOne` |
+
+私有字段让 `core/room` 以外的代码无法绕过 `trySend`（编译器保证）；包内由上面的 AST 测试保证。
+
+**独立审查**：子代理只读审查后报告 1 个回退（断线清除 master，已修复）、3 处测试偏弱（"已移除"断言可能在注册完成前空过、
+直接调用的用例回退时卡死而非失败、缺少包内约束，均已修复），以及上面的重连模式问题（已修复）。
+`RoomManager.Connect` 的数据库查询路径需要 MySQL，本机不可用，只测了 `restoreMode`。
+
+**验证**：`make go-check`（`go build`、`go vet`、`go test -race -count=1 ./...`）退出码 0；`go test -race -count=5 ./core/room/` 通过。
+
+**行为变化**：无对外协议变化；听歌模式成员重连后不再静默掉出"一起听"。Redis 中不再写入 `room:*:presence:*` 与 `room:*:online_users` 键（无读取方）；
+已存在的旧键会按原 TTL 自然过期。

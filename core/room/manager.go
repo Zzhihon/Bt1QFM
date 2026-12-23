@@ -337,10 +337,6 @@ func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUser
 	m.cache.UpdateMemberControl(ctx, roomID, fromUserID, false)
 	m.cache.UpdateMemberControl(ctx, roomID, toUserID, true)
 
-	// 更新 Hub 中的客户端状态
-	m.hub.UpdateClientRole(roomID, fromUserID, model.RoomRoleMember)
-	m.hub.UpdateClientRole(roomID, toUserID, model.RoomRoleOwner)
-
 	// 广播角色变更
 	m.broadcastRoleUpdate(roomID, toUserID, model.RoomRoleOwner)
 	m.broadcastRoleUpdate(roomID, fromUserID, model.RoomRoleMember)
@@ -513,26 +509,6 @@ func (m *RoomManager) UpdatePlayback(ctx context.Context, roomID string, userID 
 // GetPlayback 获取播放状态
 func (m *RoomManager) GetPlayback(ctx context.Context, roomID string) (*model.RoomPlaybackState, error) {
 	return m.cache.GetPlaybackState(ctx, roomID)
-}
-
-// syncPlaybackToUser 向用户同步当前播放状态
-func (m *RoomManager) syncPlaybackToUser(ctx context.Context, roomID string, userID int64) {
-	state, err := m.cache.GetPlaybackState(ctx, roomID)
-	if err != nil || state == nil {
-		return
-	}
-
-	client := m.hub.GetClient(roomID, userID)
-	if client == nil {
-		return
-	}
-
-	data, _ := json.Marshal(state)
-	msg := &WSMessage{
-		Type: MsgTypeSync,
-		Data: data,
-	}
-	client.SendMessage(msg)
 }
 
 // ========== 歌单管理 ==========
@@ -1034,6 +1010,33 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 	}
 }
 
+// Connect 把新建立的 WebSocket 连接接入房间。
+//
+// 连接默认是聊天模式；成员持久化的模式若是听歌模式，要先恢复再注册——
+// 否则刷新页面或断线重连后，前端仍显示"一起听"，服务端却不再向它推送同步与切歌。
+func (m *RoomManager) Connect(ctx context.Context, client *Client) {
+	member, err := m.repo.GetMember(ctx, client.RoomID, client.UserID)
+	if err != nil {
+		logger.Warn("查询成员模式失败，按聊天模式接入",
+			logger.String("roomId", client.RoomID),
+			logger.Int64("userId", client.UserID),
+			logger.ErrorField(err))
+	}
+	if member != nil {
+		restoreMode(client, member.Mode)
+	}
+	m.hub.Register(client)
+}
+
+// restoreMode 让新连接继承成员已选择的模式
+func restoreMode(client *Client, mode string) {
+	if mode != model.RoomModeListen {
+		return
+	}
+	client.setMode(model.RoomModeListen)
+	GetSubscriptionManager().Subscribe(client.RoomID, client)
+}
+
 // GetHub 获取 Hub 实例
 func (m *RoomManager) GetHub() *RoomHub {
 	return m.hub
@@ -1308,7 +1311,7 @@ func (m *RoomManager) broadcastSongChange(roomID string, songData *SongChangeDat
 		logger.Info("房间客户端状态",
 			logger.String("roomID", roomID),
 			logger.Int64("userID", c.UserID),
-			logger.String("mode", c.Mode),
+			logger.String("mode", c.GetMode()),
 			logger.Bool("isOwner", c.UserID == room.OwnerID))
 	}
 
@@ -1327,7 +1330,7 @@ func (m *RoomManager) broadcastSongChange(roomID string, songData *SongChangeDat
 		if ownerClient != nil {
 			logger.Info("房主客户端信息",
 				logger.Int64("ownerID", room.OwnerID),
-				logger.String("ownerMode", ownerClient.Mode))
+				logger.String("ownerMode", ownerClient.GetMode()))
 		}
 
 		ownerMsg := &WSMessage{

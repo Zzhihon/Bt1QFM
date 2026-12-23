@@ -519,19 +519,9 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 创建客户端
-	client := &room.Client{
-		Hub:      h.manager.GetHub(),
-		Conn:     conn,
-		Send:     make(chan []byte, 256),
-		RoomID:   roomID,
-		UserID:   userID,
-		Username: username,
-		Mode:     model.RoomModeChat,
-		Role:     model.RoomRoleMember,
-	}
+	client := room.NewClient(h.manager.GetHub(), conn, roomID, userID, username)
 
-	// 注册客户端
-	h.manager.GetHub().Register(client)
+	h.manager.Connect(ctx, client)
 
 	// 启动读写协程
 	go client.WritePump()

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"Bt1QFM/cache"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 
 	"github.com/gorilla/websocket"
 )
@@ -32,20 +32,20 @@ const (
 	MsgTypeSongSearch MessageType = "song_search" // 歌曲搜索结果
 
 	// 播放控制消息
-	MsgTypePlay          MessageType = "play"           // 播放
-	MsgTypePause         MessageType = "pause"          // 暂停
-	MsgTypeSeek          MessageType = "seek"           // 跳转
-	MsgTypeNext          MessageType = "next"           // 下一首
-	MsgTypePrev          MessageType = "prev"           // 上一首
-	MsgTypePlayback      MessageType = "playback"       // 播放状态更新
-	MsgTypeSongAdd       MessageType = "song_add"       // 添加歌曲
-	MsgTypeSongDel       MessageType = "song_del"       // 删除歌曲
-	MsgTypePlaylist      MessageType = "playlist"       // 歌单更新
+	MsgTypePlay            MessageType = "play"             // 播放
+	MsgTypePause           MessageType = "pause"            // 暂停
+	MsgTypeSeek            MessageType = "seek"             // 跳转
+	MsgTypeNext            MessageType = "next"             // 下一首
+	MsgTypePrev            MessageType = "prev"             // 上一首
+	MsgTypePlayback        MessageType = "playback"         // 播放状态更新
+	MsgTypeSongAdd         MessageType = "song_add"         // 添加歌曲
+	MsgTypeSongDel         MessageType = "song_del"         // 删除歌曲
+	MsgTypePlaylist        MessageType = "playlist"         // 歌单更新
 	MsgTypePlaylistReorder MessageType = "playlist_reorder" // 歌单重排序
-	MsgTypeModeSync      MessageType = "mode_sync"      // 模式同步
-	MsgTypeMasterSync    MessageType = "master_sync"    // 房主播放状态同步（房主 -> 其他用户）
-	MsgTypeMasterReport  MessageType = "master_report"  // 房主上报播放状态（房主 -> 服务端）
-	MsgTypeMasterRequest MessageType = "master_request" // 请求房主播放状态（用户 -> 服务端 -> 房主）
+	MsgTypeModeSync        MessageType = "mode_sync"        // 模式同步
+	MsgTypeMasterSync      MessageType = "master_sync"      // 房主播放状态同步（房主 -> 其他用户）
+	MsgTypeMasterReport    MessageType = "master_report"    // 房主上报播放状态（房主 -> 服务端）
+	MsgTypeMasterRequest   MessageType = "master_request"   // 请求房主播放状态（用户 -> 服务端 -> 房主）
 
 	// 订阅相关消息
 	MsgTypeMasterModeChange MessageType = "master_mode" // 房主模式变更通知
@@ -106,17 +106,17 @@ type PlaybackData struct {
 
 // MasterSyncData 房主播放同步数据
 type MasterSyncData struct {
-	SongID      string  `json:"songId"`              // 当前歌曲ID
-	SongName    string  `json:"songName"`            // 歌曲名称
-	Artist      string  `json:"artist"`              // 艺术家
-	Cover       string  `json:"cover,omitempty"`     // 封面
-	Duration    int     `json:"duration"`            // 歌曲总时长（毫秒）
-	Position    float64 `json:"position"`            // 当前播放位置（秒）
-	IsPlaying   bool    `json:"isPlaying"`           // 是否正在播放
-	HlsURL      string  `json:"hlsUrl,omitempty"`    // HLS 播放地址
-	ServerTime  int64   `json:"serverTime"`          // 服务器时间戳（毫秒）
-	MasterID    int64   `json:"masterId"`            // 房主用户ID
-	MasterName  string  `json:"masterName"`          // 房主用户名
+	SongID     string  `json:"songId"`           // 当前歌曲ID
+	SongName   string  `json:"songName"`         // 歌曲名称
+	Artist     string  `json:"artist"`           // 艺术家
+	Cover      string  `json:"cover,omitempty"`  // 封面
+	Duration   int     `json:"duration"`         // 歌曲总时长（毫秒）
+	Position   float64 `json:"position"`         // 当前播放位置（秒）
+	IsPlaying  bool    `json:"isPlaying"`        // 是否正在播放
+	HlsURL     string  `json:"hlsUrl,omitempty"` // HLS 播放地址
+	ServerTime int64   `json:"serverTime"`       // 服务器时间戳（毫秒）
+	MasterID   int64   `json:"masterId"`         // 房主用户ID
+	MasterName string  `json:"masterName"`       // 房主用户名
 }
 
 // SongData 歌曲操作数据
@@ -160,21 +160,103 @@ type ConnectionStateData struct {
 	ServerTime    int64  `json:"serverTime"`              // 服务器时间
 }
 
-// Client WebSocket 客户端
+// Client 是一个房间内的 WebSocket 连接。
+//
+// 并发约定：mode/lastHeartbeat/closed 只能通过方法在 mu 保护下读写；
+// 向客户端发消息只能用 trySend——它保证不会向已关闭的 send 通道写入（否则整个进程 panic）。
 type Client struct {
-	Hub           *RoomHub
-	Conn          *websocket.Conn
-	Send          chan []byte
-	RoomID        string
-	UserID        int64
-	Username      string
-	Mode          string // chat, listen
-	Role          string // owner, admin, member
-	LastHeartbeat int64  // 最后心跳时间（毫秒时间戳）
+	Hub      *RoomHub
+	Conn     *websocket.Conn
+	RoomID   string
+	UserID   int64
+	Username string
+
+	send chan []byte
+
 	mu            sync.RWMutex
+	mode          string // chat, listen（角色以 Redis/DB 中的成员信息为准，不在连接上冗余）
+	lastHeartbeat int64  // 最后心跳时间（毫秒时间戳）
+	closed        bool
 }
 
-// RoomHub 房间 WebSocket 管理中心
+// clientSendBuffer 是每个连接的待发送消息缓冲。缓冲写满说明客户端消费不过来，会被断开。
+const clientSendBuffer = 256
+
+// NewClient 创建一个默认处于聊天模式的客户端。
+func NewClient(hub *RoomHub, conn *websocket.Conn, roomID string, userID int64, username string) *Client {
+	return &Client{
+		Hub:      hub,
+		Conn:     conn,
+		RoomID:   roomID,
+		UserID:   userID,
+		Username: username,
+		send:     make(chan []byte, clientSendBuffer),
+		mode:     model.RoomModeChat,
+	}
+}
+
+// trySend 非阻塞地投递消息；客户端已关闭或缓冲已满时返回 false。
+func (c *Client) trySend(msg []byte) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
+		return false
+	}
+	select {
+	case c.send <- msg:
+		return true
+	default:
+		return false
+	}
+}
+
+// closeSend 关闭发送通道（幂等），WritePump 随之退出并关闭连接。
+func (c *Client) closeSend() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
+}
+
+// GetMode 获取客户端模式（线程安全）
+func (c *Client) GetMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.mode
+}
+
+func (c *Client) setMode(mode string) {
+	c.mu.Lock()
+	c.mode = mode
+	c.mu.Unlock()
+}
+
+func (c *Client) touchHeartbeat() int64 {
+	now := time.Now().UnixMilli()
+	c.mu.Lock()
+	c.lastHeartbeat = now
+	c.mu.Unlock()
+	return now
+}
+
+func (c *Client) heartbeat() int64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastHeartbeat
+}
+
+// 心跳检查参数：前端每 20 秒发一次 ping，允许丢失 4 次。
+const (
+	defaultHealthCheckInterval = 30 * time.Second
+	defaultHeartbeatTimeout    = 90 * time.Second
+)
+
+// RoomHub 房间 WebSocket 管理中心。
+//
+// rooms/userClients 只在 Run 所在的 goroutine 里修改（mu 供其他 goroutine 读取）。
+// Run 内部绝不能再向 register/unregister 通道发送：那会等待自己，导致所有房间永久卡死。
 type RoomHub struct {
 	// 房间 -> 客户端集合
 	rooms map[string]map[*Client]bool
@@ -182,48 +264,44 @@ type RoomHub struct {
 	// 用户 -> 客户端（一个用户在一个房间只能有一个连接）
 	userClients map[string]*Client // key: roomID:userID
 
-	// 注册/注销通道
 	register   chan *Client
 	unregister chan *Client
+	broadcast  chan *BroadcastMessage
 
-	// 广播通道
-	broadcast chan *BroadcastMessage
-
-	// 互斥锁
 	mu sync.RWMutex
 
-	// 关闭信号
 	done chan struct{}
 
-	// 健康检查定时器
-	healthCheckTicker *time.Ticker
+	healthCheckInterval time.Duration
+	heartbeatTimeout    time.Duration
 }
 
 // BroadcastMessage 广播消息
 type BroadcastMessage struct {
 	RoomID    string
 	Message   []byte
-	ExcludeID int64 // 排除的用户ID（用于不向发送者回发）
+	ExcludeID int64  // 排除的用户ID（用于不向发送者回发）
 	OnlyMode  string // 只发送给特定模式的用户（listen/chat）
 }
 
 // NewRoomHub 创建房间 Hub
 func NewRoomHub() *RoomHub {
 	return &RoomHub{
-		rooms:             make(map[string]map[*Client]bool),
-		userClients:       make(map[string]*Client),
-		register:          make(chan *Client),
-		unregister:        make(chan *Client),
-		broadcast:         make(chan *BroadcastMessage, 256),
-		done:              make(chan struct{}),
-		healthCheckTicker: nil, // 在 Run 中启动
+		rooms:               make(map[string]map[*Client]bool),
+		userClients:         make(map[string]*Client),
+		register:            make(chan *Client),
+		unregister:          make(chan *Client),
+		broadcast:           make(chan *BroadcastMessage, 256),
+		done:                make(chan struct{}),
+		healthCheckInterval: defaultHealthCheckInterval,
+		heartbeatTimeout:    defaultHeartbeatTimeout,
 	}
 }
 
 // Run 启动 Hub 主循环
 func (h *RoomHub) Run() {
-	// 启动健康检查定时器，每 30 秒检查一次
-	h.healthCheckTicker = time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(h.healthCheckInterval)
+	defer ticker.Stop()
 
 	for {
 		select {
@@ -231,12 +309,12 @@ func (h *RoomHub) Run() {
 			h.registerClient(client)
 
 		case client := <-h.unregister:
-			h.unregisterClient(client)
+			h.removeClient(client)
 
 		case msg := <-h.broadcast:
 			h.broadcastToRoom(msg)
 
-		case <-h.healthCheckTicker.C:
+		case <-ticker.C:
 			h.performHealthCheck()
 
 		case <-h.done:
@@ -248,230 +326,143 @@ func (h *RoomHub) Run() {
 
 // Stop 停止 Hub
 func (h *RoomHub) Stop() {
-	if h.healthCheckTicker != nil {
-		h.healthCheckTicker.Stop()
-	}
 	close(h.done)
 }
 
-// performHealthCheck 执行健康检查，清理超时连接
+// performHealthCheck 断开心跳超时的连接（在 Run goroutine 中执行）
 func (h *RoomHub) performHealthCheck() {
-	h.mu.RLock()
-	// 复制客户端列表避免长时间持有锁
-	var clientsToCheck []*Client
-	for _, clients := range h.rooms {
-		for client := range clients {
-			clientsToCheck = append(clientsToCheck, client)
-		}
-	}
-	h.mu.RUnlock()
-
 	now := time.Now().UnixMilli()
-	// 心跳超时阈值：90 秒（前端 20 秒发一次心跳，允许 4 次丢失）
-	heartbeatTimeout := int64(90 * 1000)
+	timeout := h.heartbeatTimeout.Milliseconds()
 
-	for _, client := range clientsToCheck {
-		client.mu.RLock()
-		lastHeartbeat := client.LastHeartbeat
-		client.mu.RUnlock()
-
-		// 如果从未收到心跳（LastHeartbeat 为 0），跳过检查
-		if lastHeartbeat == 0 {
+	for _, client := range h.allClients() {
+		last := client.heartbeat()
+		if last == 0 || now-last <= timeout {
 			continue
 		}
+		logger.Warn("client heartbeat timeout, closing connection",
+			logger.String("room", client.RoomID),
+			logger.Int64("user", client.UserID),
+			logger.Int64("lastHeartbeat", last),
+			logger.Int64("timeout", timeout))
+		h.sendConnectionState(client, "disconnected", "heartbeat_timeout")
+		h.removeClient(client)
+	}
+}
 
-		if now-lastHeartbeat > heartbeatTimeout {
-			logger.Warn("client heartbeat timeout, closing connection",
-				logger.String("room", client.RoomID),
-				logger.Int64("user", client.UserID),
-				logger.Int64("lastHeartbeat", lastHeartbeat),
-				logger.Int64("timeout", heartbeatTimeout))
-
-			// 发送断线通知给该用户（如果连接还可用）
-			h.sendConnectionState(client, "disconnected", "heartbeat_timeout")
-
-			// 触发注销
-			h.unregister <- client
+func (h *RoomHub) allClients() []*Client {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	var clients []*Client
+	for _, set := range h.rooms {
+		for client := range set {
+			clients = append(clients, client)
 		}
 	}
+	return clients
 }
 
 // sendConnectionState 发送连接状态通知
 func (h *RoomHub) sendConnectionState(client *Client, state, reason string) {
-	stateData := &ConnectionStateData{
+	now := time.Now().UnixMilli()
+	data, err := json.Marshal(&ConnectionStateData{
 		State:         state,
 		Reason:        reason,
-		LastHeartbeat: client.LastHeartbeat,
-		ServerTime:    time.Now().UnixMilli(),
-	}
-
-	data, err := json.Marshal(stateData)
+		LastHeartbeat: client.heartbeat(),
+		ServerTime:    now,
+	})
 	if err != nil {
 		return
 	}
-
-	msg := &WSMessage{
+	msg, err := json.Marshal(&WSMessage{
 		Type:      MsgTypeConnectionState,
 		RoomID:    client.RoomID,
 		UserID:    client.UserID,
 		Username:  client.Username,
 		Data:      data,
-		Timestamp: time.Now().UnixMilli(),
-	}
-
-	msgData, err := json.Marshal(msg)
+		Timestamp: now,
+	})
 	if err != nil {
 		return
 	}
-
-	select {
-	case client.Send <- msgData:
-	default:
-		// 发送失败，忽略
-	}
+	client.trySend(msg)
 }
 
-// registerClient 注册客户端
+// registerClient 注册客户端；同一用户在同一房间的旧连接会被替换（在 Run goroutine 中执行）
 func (h *RoomHub) registerClient(client *Client) {
+	if old := h.GetClient(client.RoomID, client.UserID); old != nil {
+		h.sendConnectionState(old, "disconnected", "replaced_by_new_connection")
+		h.removeClient(old)
+	}
+
+	client.touchHeartbeat()
+
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	roomID := client.RoomID
-	userKey := h.userKey(roomID, client.UserID)
-
-	// 检查用户是否已经在房间中，如果是则踢掉旧连接
-	if oldClient, exists := h.userClients[userKey]; exists {
-		// 发送断线通知给旧连接
-		h.sendConnectionState(oldClient, "disconnected", "replaced_by_new_connection")
-		h.removeClient(oldClient)
+	if h.rooms[client.RoomID] == nil {
+		h.rooms[client.RoomID] = make(map[*Client]bool)
 	}
+	h.rooms[client.RoomID][client] = true
+	h.userClients[h.userKey(client.RoomID, client.UserID)] = client
+	h.mu.Unlock()
 
-	// 初始化房间
-	if h.rooms[roomID] == nil {
-		h.rooms[roomID] = make(map[*Client]bool)
-	}
-
-	// 设置初始心跳时间
-	client.mu.Lock()
-	client.LastHeartbeat = time.Now().UnixMilli()
-	client.mu.Unlock()
-
-	// 添加客户端
-	h.rooms[roomID][client] = true
-	h.userClients[userKey] = client
-
-	// 更新 Redis 中的用户在线状态
-	ctx := context.Background()
-	roomCache := cache.NewRoomCache()
-	if err := roomCache.UpdateUserPresence(ctx, roomID, client.UserID); err != nil {
-		logger.Warn("failed to update user presence on register",
-			logger.ErrorField(err),
-			logger.String("room", roomID),
-			logger.Int64("user", client.UserID))
-	}
-
-	// 发送连接成功通知
 	h.sendConnectionState(client, "connected", "")
 
 	logger.Info("client registered",
-		logger.String("room", roomID),
+		logger.String("room", client.RoomID),
 		logger.Int64("user", client.UserID),
 		logger.String("username", client.Username))
 }
 
-// unregisterClient 注销客户端
-func (h *RoomHub) unregisterClient(client *Client) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	h.removeClient(client)
-}
-
-// removeClient 移除客户端（内部方法，需要持有锁）
+// removeClient 移除客户端（幂等，在 Run goroutine 中执行）。
+// 被新连接替换掉的旧连接稍后再注销时，不能误删新连接的映射与订阅。
 func (h *RoomHub) removeClient(client *Client) {
 	roomID := client.RoomID
 	userKey := h.userKey(roomID, client.UserID)
 
-	if _, ok := h.rooms[roomID]; ok {
-		if _, ok := h.rooms[roomID][client]; ok {
-			delete(h.rooms[roomID], client)
-			close(client.Send)
-
-			// 如果房间空了，删除房间
-			if len(h.rooms[roomID]) == 0 {
-				delete(h.rooms, roomID)
-			}
+	h.mu.Lock()
+	if set, ok := h.rooms[roomID]; ok {
+		delete(set, client)
+		if len(set) == 0 {
+			delete(h.rooms, roomID)
 		}
 	}
-
-	delete(h.userClients, userKey)
-
-	// 清理订阅管理器中的订阅（WebSocket 断开时自动清理）
-	GetSubscriptionManager().Unsubscribe(roomID, client.UserID)
-
-	// 移除 Redis 中的用户在线状态
-	ctx := context.Background()
-	roomCache := cache.NewRoomCache()
-	if err := roomCache.RemoveUserPresence(ctx, roomID, client.UserID); err != nil {
-		logger.Warn("failed to remove user presence on unregister",
-			logger.ErrorField(err),
-			logger.String("room", roomID),
-			logger.Int64("user", client.UserID))
+	if h.userClients[userKey] == client {
+		delete(h.userClients, userKey)
 	}
+	h.mu.Unlock()
+
+	client.closeSend()
+	GetSubscriptionManager().detach(roomID, client)
 
 	logger.Info("client unregistered",
 		logger.String("room", roomID),
 		logger.Int64("user", client.UserID))
 }
 
-// broadcastToRoom 向房间广播消息
+// broadcastToRoom 向房间广播消息（在 Run goroutine 中执行）
 func (h *RoomHub) broadcastToRoom(msg *BroadcastMessage) {
-	h.mu.RLock()
-	clients, ok := h.rooms[msg.RoomID]
-	if !ok {
-		h.mu.RUnlock()
-		return
-	}
-
-	// 复制客户端列表以避免长时间持有锁
-	clientList := make([]*Client, 0, len(clients))
-	for client := range clients {
-		clientList = append(clientList, client)
-	}
-	h.mu.RUnlock()
-
-	for _, client := range clientList {
-		// 排除指定用户
+	for _, client := range h.GetRoomClients(msg.RoomID) {
 		if msg.ExcludeID > 0 && client.UserID == msg.ExcludeID {
 			continue
 		}
-
-		// 只发送给特定模式的用户
-		if msg.OnlyMode != "" && client.Mode != msg.OnlyMode {
+		if msg.OnlyMode != "" && client.GetMode() != msg.OnlyMode {
 			continue
 		}
-
-		select {
-		case client.Send <- msg.Message:
-		default:
-			// 发送缓冲区满，移除客户端
-			h.unregister <- client
+		if !client.trySend(msg.Message) {
+			// 发送缓冲区满：客户端跟不上，断开它
+			h.removeClient(client)
 		}
 	}
 }
 
-// cleanup 清理所有连接
+// cleanup 关闭所有连接
 func (h *RoomHub) cleanup() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	for _, clients := range h.rooms {
-		for client := range clients {
-			close(client.Send)
-		}
+	for _, client := range h.allClients() {
+		client.closeSend()
 	}
+	h.mu.Lock()
 	h.rooms = make(map[string]map[*Client]bool)
 	h.userClients = make(map[string]*Client)
+	h.mu.Unlock()
 }
 
 // userKey 生成用户键
@@ -479,27 +470,32 @@ func (h *RoomHub) userKey(roomID string, userID int64) string {
 	return fmt.Sprintf("%s:%d", roomID, userID)
 }
 
-// Register 注册客户端
+// Register 注册客户端；Hub 已停止时直接关闭该客户端。
 func (h *RoomHub) Register(client *Client) {
-	h.register <- client
+	select {
+	case h.register <- client:
+	case <-h.done:
+		client.closeSend()
+	}
 }
 
-// Unregister 注销客户端
+// Unregister 注销客户端；Hub 已停止时直接返回，避免读协程永久阻塞。
 func (h *RoomHub) Unregister(client *Client) {
-	h.unregister <- client
+	select {
+	case h.unregister <- client:
+	case <-h.done:
+	}
 }
 
 // Broadcast 广播消息到房间
 func (h *RoomHub) Broadcast(roomID string, message []byte, excludeUserID int64, onlyMode string) {
-	h.broadcast <- &BroadcastMessage{
-		RoomID:    roomID,
-		Message:   message,
-		ExcludeID: excludeUserID,
-		OnlyMode:  onlyMode,
+	select {
+	case h.broadcast <- &BroadcastMessage{RoomID: roomID, Message: message, ExcludeID: excludeUserID, OnlyMode: onlyMode}:
+	case <-h.done:
 	}
 }
 
-// BroadcastMessage 广播 WSMessage
+// BroadcastWSMessage 广播 WSMessage
 func (h *RoomHub) BroadcastWSMessage(roomID string, msg *WSMessage, excludeUserID int64, onlyMode string) error {
 	msg.Timestamp = time.Now().UnixMilli()
 	data, err := json.Marshal(msg)
@@ -523,21 +519,6 @@ func (h *RoomHub) GetRoomClients(roomID string) []*Client {
 	return result
 }
 
-// GetRoomClientCount 获取房间客户端数量
-func (h *RoomHub) GetRoomClientCount(roomID string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	return len(h.rooms[roomID])
-}
-
-// GetRoomActiveOnlineCount 获取房间活跃在线人数（基于Redis心跳）
-func (h *RoomHub) GetRoomActiveOnlineCount(roomID string) (int64, error) {
-	ctx := context.Background()
-	roomCache := cache.NewRoomCache()
-	return roomCache.GetActiveOnlineCount(ctx, roomID)
-}
-
 // GetClient 获取指定用户的客户端
 func (h *RoomHub) GetClient(roomID string, userID int64) *Client {
 	h.mu.RLock()
@@ -548,10 +529,7 @@ func (h *RoomHub) GetClient(roomID string, userID int64) *Client {
 
 // SendToUser 发送消息给指定用户
 func (h *RoomHub) SendToUser(roomID string, userID int64, msg *WSMessage) error {
-	h.mu.RLock()
-	client := h.userClients[h.userKey(roomID, userID)]
-	h.mu.RUnlock()
-
+	client := h.GetClient(roomID, userID)
 	if client == nil {
 		return fmt.Errorf("user not found: %d", userID)
 	}
@@ -561,40 +539,20 @@ func (h *RoomHub) SendToUser(roomID string, userID int64, msg *WSMessage) error 
 	if err != nil {
 		return err
 	}
-
-	select {
-	case client.Send <- data:
-		return nil
-	default:
-		return fmt.Errorf("send buffer full for user: %d", userID)
+	if !client.trySend(data) {
+		return fmt.Errorf("send buffer full or closed for user: %d", userID)
 	}
+	return nil
 }
 
 // UpdateClientMode 更新客户端模式
 func (h *RoomHub) UpdateClientMode(roomID string, userID int64, mode string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if client := h.userClients[h.userKey(roomID, userID)]; client != nil {
-		client.mu.Lock()
-		client.Mode = mode
-		client.mu.Unlock()
+	if client := h.GetClient(roomID, userID); client != nil {
+		client.setMode(mode)
 	}
 }
 
-// UpdateClientRole 更新客户端角色
-func (h *RoomHub) UpdateClientRole(roomID string, userID int64, role string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
-	if client := h.userClients[h.userKey(roomID, userID)]; client != nil {
-		client.mu.Lock()
-		client.Role = role
-		client.mu.Unlock()
-	}
-}
-
-// ========== Client 方法 ==========
+// ========== Client 读写循环 ==========
 
 // ReadPump 读取消息循环
 func (c *Client) ReadPump(ctx context.Context, handler func(ctx context.Context, client *Client, msg *WSMessage)) {
@@ -615,65 +573,46 @@ func (c *Client) ReadPump(ctx context.Context, handler func(ctx context.Context,
 		case <-ctx.Done():
 			return
 		default:
-			_, message, err := c.Conn.ReadMessage()
-			if err != nil {
-				if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-					logger.Warn("websocket read error",
-						logger.ErrorField(err),
-						logger.String("room", c.RoomID),
-						logger.Int64("user", c.UserID))
-				}
-				return
-			}
-
-			var msg WSMessage
-			if err := json.Unmarshal(message, &msg); err != nil {
-				logger.Warn("invalid message format",
-					logger.ErrorField(err),
-					logger.String("room", c.RoomID))
-				continue
-			}
-
-			// 处理心跳
-			if msg.Type == MsgTypePing {
-				// 更新客户端心跳时间
-				c.mu.Lock()
-				c.LastHeartbeat = time.Now().UnixMilli()
-				c.mu.Unlock()
-
-				// 更新 Redis 中的用户在线状态
-				roomCache := cache.NewRoomCache()
-				if err := roomCache.UpdateUserPresence(ctx, c.RoomID, c.UserID); err != nil {
-					logger.Warn("failed to update user presence",
-						logger.ErrorField(err),
-						logger.String("room", c.RoomID),
-						logger.Int64("user", c.UserID))
-				}
-
-				// 回复 pong，携带服务器时间
-				pongData := &ConnectionStateData{
-					State:         "pong",
-					LastHeartbeat: c.LastHeartbeat,
-					ServerTime:    time.Now().UnixMilli(),
-				}
-				pongDataBytes, _ := json.Marshal(pongData)
-				pong := &WSMessage{
-					Type:      MsgTypePong,
-					Data:      pongDataBytes,
-					Timestamp: time.Now().UnixMilli(),
-				}
-				if data, err := json.Marshal(pong); err == nil {
-					select {
-					case c.Send <- data:
-					default:
-					}
-				}
-				continue
-			}
-
-			// 调用消息处理器
-			handler(ctx, c, &msg)
 		}
+
+		_, message, err := c.Conn.ReadMessage()
+		if err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
+				logger.Warn("websocket read error",
+					logger.ErrorField(err),
+					logger.String("room", c.RoomID),
+					logger.Int64("user", c.UserID))
+			}
+			return
+		}
+
+		var msg WSMessage
+		if err := json.Unmarshal(message, &msg); err != nil {
+			logger.Warn("invalid message format",
+				logger.ErrorField(err),
+				logger.String("room", c.RoomID))
+			continue
+		}
+
+		if msg.Type == MsgTypePing {
+			c.replyPong()
+			continue
+		}
+
+		handler(ctx, c, &msg)
+	}
+}
+
+// replyPong 记录心跳并回复 pong（携带服务器时间，前端用于校准时钟）
+func (c *Client) replyPong() {
+	beat := c.touchHeartbeat()
+	data, _ := json.Marshal(&ConnectionStateData{
+		State:         "pong",
+		LastHeartbeat: beat,
+		ServerTime:    time.Now().UnixMilli(),
+	})
+	if pong, err := json.Marshal(&WSMessage{Type: MsgTypePong, Data: data, Timestamp: time.Now().UnixMilli()}); err == nil {
+		c.trySend(pong)
 	}
 }
 
@@ -687,7 +626,7 @@ func (c *Client) WritePump() {
 
 	for {
 		select {
-		case message, ok := <-c.Send:
+		case message, ok := <-c.send:
 			c.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if !ok {
 				// Hub 关闭了通道
@@ -701,11 +640,11 @@ func (c *Client) WritePump() {
 			}
 			w.Write(message)
 
-			// 合并发送队列中的消息
-			n := len(c.Send)
+			// 合并发送队列中的消息（以换行分隔）
+			n := len(c.send)
 			for i := 0; i < n; i++ {
 				w.Write([]byte{'\n'})
-				w.Write(<-c.Send)
+				w.Write(<-c.send)
 			}
 
 			if err := w.Close(); err != nil {
@@ -719,34 +658,4 @@ func (c *Client) WritePump() {
 			}
 		}
 	}
-}
-
-// SendMessage 发送消息给客户端
-func (c *Client) SendMessage(msg *WSMessage) error {
-	msg.Timestamp = time.Now().UnixMilli()
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-
-	select {
-	case c.Send <- data:
-		return nil
-	default:
-		return nil // 缓冲区满，丢弃消息
-	}
-}
-
-// GetMode 获取客户端模式（线程安全）
-func (c *Client) GetMode() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.Mode
-}
-
-// GetRole 获取客户端角色（线程安全）
-func (c *Client) GetRole() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.Role
 }
