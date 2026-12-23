@@ -325,3 +325,26 @@ deadcode 从治理开始时的 58 个降到 0。
 已知未覆盖：`server/stream_handler.go` 仍无 handler 级测试；"超时杀掉 ffmpeg 并释放锁"未做端到端测试。
 
 **验证**：`make go-check` 退出码 0（本机，含 `go test -race`）。
+
+## 批次 10：零引用的导出方法与类型清零，补上 deadcode 的盲区（2026-12-23）
+
+**问题**：`make go-dead` 报告 0，但 `PipelineProcessor.ProcessToHLSWithProgress` 明明没有调用方。`deadcode -whylive` 的回答是
+"reachable only through reflection"：类型只要流经反射（`logger.Any`、JSON 编码），它的全部导出方法都被视为可达；deadcode 也根本不检查类型。
+`golangci-lint unused` 即使设 `exported-is-used: false` 也报 0。
+
+**盘点**：用 `go/packages` + `types.Info.Uses` 写一次性扫描器（不入库），找出没有任何引用的导出方法 6 个（批次 9 已删 3 个）、导出类型 11 个。
+
+**改动**
+
+- 删除 `netease.Client.SetCookie`（及只被它写入的 `Cookies` 字段）、`GetPlaylistDetail`、`GetPlaylistTracks`（整个 `playlist.go`；歌单接口由 `collections.go` 直接实现）。
+- 删除零引用类型：`agent.ToolCall`、`agent.SongSearchResult`、`model.AlbumTrack`、`model.AlbumWithTracks`、`model.UserAnnouncementRead`、
+  `model.ChatMessageResponse`、`model.NeteaseLyric`、`model.NeteasePlaylist`、`server.UploadResult`、`storage.BucketStats`、`storage.ObjectInfo`。
+  只删 Go 类型，不涉及任何表结构或数据。
+- `GetLyric` 改用共享的 30 s 超时客户端（T-NET-03）。
+
+**防回归**：archtest `TestExportedMethodsAndTypesAreReferenced`——生产代码里出现任何同名标识符（声明处除外）就算被引用，
+只会漏报、不会误报；经接口调用的方法：模块内接口自动豁免，模块外接口登记在 `externalInterfaceMethods`（目前只有实际存在的 4 个：
+`ServeHTTP`、`Scan`、`Value`、`TableName`）。与类型检查扫描器结果一致（`storage.ObjectInfo` 因与 `minio.ObjectInfo` 同名被保守放过，已手工删除）。
+变异验证：植入零引用的导出类型与方法各一个，测试失败。
+
+**验证**：`make go-check` 退出码 0（本机）。

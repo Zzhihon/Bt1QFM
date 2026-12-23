@@ -29,12 +29,6 @@ type ChatMessageRequest struct {
 	Content string `json:"content"`
 }
 
-// ChatMessageResponse represents the response for a chat message.
-type ChatMessageResponse struct {
-	UserMessage      *ChatMessage `json:"userMessage"`
-	AssistantMessage *ChatMessage `json:"assistantMessage"`
-}
-
 // ChatHistoryResponse represents the response for chat history.
 type ChatHistoryResponse struct {
 	Session  *ChatSession   `json:"session"`

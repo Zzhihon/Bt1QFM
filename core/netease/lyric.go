@@ -124,8 +124,8 @@ func (c *Client) GetLyric(songID string) (*LyricResponse, error) {
 		logger.String("url", url),
 		logger.String("songId", songID))
 
-	// 发送HTTP请求
-	resp, err := http.Get(url)
+	// 用共享客户端：带 30 s 超时，上游卡住时不会永久占住请求协程
+	resp, err := c.HTTPClient.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("请求歌词API失败: %w", err)
 	}

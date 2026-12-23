@@ -33,18 +33,6 @@ type MusicAgent struct {
 	musicPlugin plugin.MusicPlugin
 }
 
-// ToolCall 工具调用结构
-type ToolCall struct {
-	Name string                 `json:"name"`
-	Args map[string]interface{} `json:"args"`
-}
-
-// SongSearchResult 歌曲搜索结果回调
-type SongSearchResult struct {
-	Query string              `json:"query"`
-	Songs []plugin.PluginSong `json:"songs"`
-}
-
 // System prompt for the music agent.
 const MusicAgentSystemPrompt = `你是1QFM音乐电台的AI助手"小Q"。
 

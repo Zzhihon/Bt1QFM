@@ -90,13 +90,6 @@ func generateSafeFilenamePrefix(title, artist, album string) string {
 	return base
 }
 
-// UploadResult 表示上传操作的结果
-type UploadResult struct {
-	Success bool
-	Error   error
-	Path    string
-}
-
 // UploadConfig 定义上传配置
 type UploadConfig struct {
 	MaxFileSize   int64

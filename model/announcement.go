@@ -22,14 +22,6 @@ type Announcement struct {
 	IsRead bool `json:"isRead"`
 }
 
-// UserAnnouncementRead 用户公告已读记录
-type UserAnnouncementRead struct {
-	ID             uint      `json:"id"`
-	UserID         uint      `json:"userId"`
-	AnnouncementID string    `json:"announcementId"`
-	ReadAt         time.Time `json:"readAt"`
-}
-
 // CreateAnnouncementRequest 创建公告请求
 type CreateAnnouncementRequest struct {
 	Title   string `json:"title"`

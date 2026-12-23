@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"Bt1QFM/logger"
@@ -14,11 +13,6 @@ import (
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
-	Cookies    struct {
-		MUSIC_U string
-		NMTID   string
-		CSRF    string
-	}
 }
 
 // NewClient 创建新的客户端实例
@@ -40,21 +34,6 @@ func NewClient() *Client {
 // SetBaseURL 设置API的基础URL
 func (c *Client) SetBaseURL(url string) {
 	c.BaseURL = url
-}
-
-// SetCookie 设置Cookie
-func (c *Client) SetCookie(cookie string) {
-	cookies := strings.Split(cookie, ";")
-	for _, cookie := range cookies {
-		cookie = strings.TrimSpace(cookie)
-		if strings.HasPrefix(cookie, "MUSIC_U=") {
-			c.Cookies.MUSIC_U = strings.TrimPrefix(cookie, "MUSIC_U=")
-		} else if strings.HasPrefix(cookie, "NMTID=") {
-			c.Cookies.NMTID = strings.TrimPrefix(cookie, "NMTID=")
-		} else if strings.HasPrefix(cookie, "__csrf=") {
-			c.Cookies.CSRF = strings.TrimPrefix(cookie, "__csrf=")
-		}
-	}
 }
 
 // createRequest 创建一个HTTP请求

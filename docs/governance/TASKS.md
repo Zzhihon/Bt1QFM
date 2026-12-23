@@ -52,6 +52,8 @@
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
 | T-DEAD-01 | P2 | DONE | deadcode 报告 58 个不可达函数 | 批次 2–7 分批删除至 0；`make go-dead` 纳入闸门，新增不可达函数即失败 |
+| T-DEAD-02 | P2 | DONE | deadcode 的盲区：流经反射（日志字段、JSON）的类型，其导出方法全被视为可达；deadcode 也不检查类型。类型检查扫描发现 6 个零引用导出方法、11 个零引用导出类型 | 批次 10 全部删除；archtest `TestExportedMethodsAndTypesAreReferenced` 纳入 `make go-check` |
+| T-NET-03 | P2 | DONE | `GetLyric` 用 `http.Get`（默认客户端无超时）：上游卡住时请求协程永久挂起 | 批次 10：改用共享的 30 s 超时客户端 |
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-ARCH-D2 | P2 | DECIDE | 每个分片写 temp、Redis、MinIO 三份；Redis 缓存与分片的 `Cache-Control: max-age=31536000` 重复，且最占内存 | 去掉 Redis 分片缓存，改为 MinIO + HTTP 缓存；需确认部署是否有反向代理缓存。见 `FIRST_PRINCIPLES.md` §3.3 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |

@@ -12,22 +12,6 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// BucketStats 存储桶统计信息
-type BucketStats struct {
-	TotalObjects int64
-	TotalSize    int64
-	LastModified time.Time
-}
-
-// ObjectInfo 文件信息
-type ObjectInfo struct {
-	Key          string
-	Size         int64
-	LastModified time.Time
-	ContentType  string
-	ETag         string
-}
-
 // MinioClient 封装了 MinIO 客户端
 type MinioClient struct {
 	client     *minio.Client

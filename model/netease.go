@@ -33,25 +33,6 @@ type NeteaseSearchResult struct {
 	Total int           `json:"total"`
 }
 
-// NeteaseLyric 歌词信息
-type NeteaseLyric struct {
-	SongID     int64     `json:"songId"`
-	Lyric      string    `json:"lyric"`      // 原歌词
-	TransLyric string    `json:"transLyric"` // 翻译歌词
-	CreatedAt  time.Time `json:"createdAt"`
-}
-
-// NeteasePlaylist 歌单信息
-type NeteasePlaylist struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	CoverURL    string    `json:"coverUrl"`
-	TrackCount  int       `json:"trackCount"`
-	PlayCount   int       `json:"playCount"`
-	CreatedAt   time.Time `json:"createdAt"`
-}
-
 // NeteaseSongDB 用于数据库存储网易云音乐歌曲
 // 字段与netease_song表对应
 // 注意：与NeteaseSong区分，NeteaseSong用于API返回，NeteaseSongDB用于数据库
