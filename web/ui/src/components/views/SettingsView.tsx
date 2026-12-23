@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { UserCircle, Mail, Phone, CalendarDays, Palette, Moon, Sun, Monitor, ExternalLink, Music, Check } from 'lucide-react';
+import { UserCircle, Mail, Phone, CalendarDays, Palette, ExternalLink, Music, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 interface Theme {

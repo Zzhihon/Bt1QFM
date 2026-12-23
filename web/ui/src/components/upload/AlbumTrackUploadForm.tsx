@@ -48,7 +48,7 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
 
     const validFiles = Array.from(files).filter(file => {
       if (!validateFileType(file)) {
-        addToast(`不支持的文件类型: ${file.name}`, 'error');
+        addToast({ type: 'error', message: `不支持的文件类型: ${file.name}`, duration: 3000 });
         return false;
       }
       return true;
@@ -86,13 +86,13 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
         throw new Error('上传失败');
       }
 
-      const data = await response.json();
-      addToast('歌曲上传成功', 'success');
+      await response.json();
+      addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
       setSelectedFiles([]);
       onUploadSuccess?.();
     } catch (error) {
       console.error('Error uploading tracks:', error);
-      addToast('上传失败', 'error');
+      addToast({ type: 'error', message: '上传失败', duration: 3000 });
     } finally {
       setIsUploading(false);
     }

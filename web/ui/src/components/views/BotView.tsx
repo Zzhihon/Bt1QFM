@@ -4,7 +4,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import { retryWithDelay } from '../../utils/retry';
-import { Music2, Search, PlayCircle, Send, Bot, User, Hash, Plus, Settings, Headphones, Minus, Clock, X, Type, MessageSquare } from 'lucide-react';
+import type { Track } from '../../types';
+import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
 
 interface Message {
@@ -41,7 +42,6 @@ const BotView: React.FC = () => {
   const { 
     playTrack, 
     playerState, 
-    addToPlaylist,
     updatePlaylist,
     showPlaylist,
     setShowPlaylist 
@@ -303,7 +303,7 @@ const BotView: React.FC = () => {
       }, 30, 50); // 最多重试30次，每次间隔50ms
 
       // HLS流验证成功，构建播放轨道数据
-      const trackData = {
+      const trackData: Track = {
         id: song.id,
         neteaseId: song.id,
         title: song.name,
@@ -490,50 +490,6 @@ const BotView: React.FC = () => {
         addToast({
             type: 'error',
             message: errorMessage,
-            duration: 3000,
-        });
-    }
-  };
-
-  const handleRemoveFromPlaylist = async (song: NeteaseSong) => {
-    try {
-        // 检查歌曲是否在播放列表中
-        const isInPlaylist = playerState.playlist.some(track => track.id === song.id);
-        if (!isInPlaylist) {
-            addToast({
-                type: 'info',
-                message: '歌曲不在播放列表中',
-                duration: 2000,
-            });
-            return;
-        }
-
-        // 从播放列表中移除
-        const updatedPlaylist = playerState.playlist.filter(track => track.id !== song.id);
-        updatePlaylist(updatedPlaylist);
-
-        // 调用后端 API 移除歌曲，使用 neteaseId
-        const response = await fetch(`/api/playlist?neteaseId=${song.id}`, {
-            method: 'DELETE',
-            headers: {
-                'Authorization': `Bearer ${authToken}`,
-            },
-        });
-
-        if (!response.ok) {
-            throw new Error('从播放列表移除失败');
-        }
-
-        addToast({
-            type: 'success',
-            message: '已从播放列表移除',
-            duration: 2000,
-        });
-    } catch (error) {
-        console.error('Error removing from playlist:', error);
-        addToast({
-            type: 'error',
-            message: error instanceof Error ? error.message : '从播放列表移除失败',
             duration: 3000,
         });
     }

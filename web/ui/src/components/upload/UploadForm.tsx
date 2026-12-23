@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UploadCloud, Loader2, Music2, Image } from 'lucide-react';
+import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -18,12 +18,11 @@ interface TrackMetadata {
 }
 
 const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albumId, isBatch = false }) => {
-  const { currentUser, authToken } = useAuth();
+  const { authToken } = useAuth();
   const { addToast } = useToast();
   
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{[key: string]: number}>({});
   const [trackMetadata, setTrackMetadata] = useState<TrackMetadata>({
     title: '',
     artist: '',
@@ -57,7 +56,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
 
     const validFiles = Array.from(files).filter(file => {
       if (!validateFileType(file)) {
-        addToast(`不支持的文件类型: ${file.name}`, 'error');
+        addToast({ type: 'error', message: `不支持的文件类型: ${file.name}`, duration: 3000 });
         return false;
       }
       return true;
@@ -78,7 +77,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
     const file = e.target.files?.[0];
     if (file) {
       if (!file.type.startsWith('image/')) {
-        addToast('请选择图片文件', 'error');
+        addToast({ type: 'error', message: '请选择图片文件', duration: 3000 });
         return;
       }
       setTrackMetadata(prev => ({ ...prev, coverFile: file }));
@@ -127,8 +126,8 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
         throw new Error('上传失败');
       }
 
-      const data = await response.json();
-      addToast('歌曲上传成功', 'success');
+      await response.json();
+      addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
       setSelectedFiles([]);
       setTrackMetadata({
         title: '',
@@ -139,7 +138,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
       onUploadSuccess?.();
     } catch (error) {
       console.error('Error uploading tracks:', error);
-      addToast('上传失败', 'error');
+      addToast({ type: 'error', message: '上传失败', duration: 3000 });
     } finally {
       setIsUploading(false);
     }

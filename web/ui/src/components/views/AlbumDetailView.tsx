@@ -3,13 +3,13 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, Track } from '../../types';
-import { Music2, Trash2, Upload, Plus } from 'lucide-react';
+import { Music2, Upload, Plus } from 'lucide-react';
 import AlbumTrackUploadForm from '../upload/AlbumTrackUploadForm';
 import TrackListItem from '../common/TrackListItem';
 
 const AlbumDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { currentUser, authToken } = useAuth();
+  const { authToken } = useAuth();
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [album, setAlbum] = useState<Album | null>(null);
@@ -49,7 +49,7 @@ const AlbumDetailView: React.FC = () => {
       }
     } catch (error) {
       console.error('Error fetching album details:', error);
-      addToast('获取专辑详情失败', 'error');
+      addToast({ type: 'error', message: '获取专辑详情失败', duration: 3000 });
     } finally {
       setIsLoading(false);
     }
@@ -75,7 +75,7 @@ const AlbumDetailView: React.FC = () => {
       }
     } catch (error) {
       console.error('Error fetching album tracks:', error);
-      addToast('获取专辑歌曲失败', 'error');
+      addToast({ type: 'error', message: '获取专辑歌曲失败', duration: 3000 });
     }
   };
 
@@ -94,11 +94,11 @@ const AlbumDetailView: React.FC = () => {
         throw new Error('删除歌曲失败');
       }
 
-      addToast('歌曲已删除', 'success');
+      addToast({ type: 'success', message: '歌曲已删除', duration: 3000 });
       fetchAlbumTracks();
     } catch (error) {
       console.error('Error removing track:', error);
-      addToast('删除歌曲失败', 'error');
+      addToast({ type: 'error', message: '删除歌曲失败', duration: 3000 });
     }
   };
 

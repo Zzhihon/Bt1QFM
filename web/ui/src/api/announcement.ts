@@ -124,7 +124,7 @@ export const announcementApi = {
   },
 
   // 更新公告（管理员）
-  updateAnnouncement: async (id: string, data: CreateAnnouncementRequest): Promise<ApiResponse<Announcement>> => {
+  updateAnnouncement: async (id: string, data: CreateAnnouncementRequest): Promise<ApiResponse<Announcement | null>> => {
     try {
       const response = await fetch(`/api/announcements/${id}`, {
         method: 'PUT',

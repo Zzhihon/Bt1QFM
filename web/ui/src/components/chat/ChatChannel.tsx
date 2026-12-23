@@ -13,14 +13,6 @@ interface ChatMessage {
   songs?: SongCardData[]; // AI 推荐的歌曲
 }
 
-interface ChatSession {
-  id: number;
-  userId: number;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
 interface WebSocketMessage {
   type: 'start' | 'content' | 'end' | 'error' | 'slow' | 'timeout' | 'songs';
   content: string;
@@ -48,7 +40,7 @@ interface ChatChannelProps {
 }
 
 const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
-  const { authToken, currentUser } = useAuth();
+  const { authToken } = useAuth();
   const { addToast } = useToast();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -60,11 +52,11 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   const [slowHint, setSlowHint] = useState('');      // 慢响应提示
   const [showRetry, setShowRetry] = useState(false); // 显示重试按钮
   const [lastMessage, setLastMessage] = useState(''); // 保存最后发送的消息用于重试
-  const [pendingSongs, setPendingSongs] = useState<SongCardData[]>([]); // 待附加到消息的歌曲
+  const [, setPendingSongs] = useState<SongCardData[]>([]); // 待附加到消息的歌曲
 
   const wsRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isConnectingRef = useRef(false); // 防止重复连接
 
   // 滚动到底部

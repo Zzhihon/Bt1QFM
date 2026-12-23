@@ -6,7 +6,6 @@ import {
 } from 'lucide-react';
 import { PlayMode } from '../../types';
 import { usePlayer } from '../../contexts/PlayerContext';
-import Hls from 'hls.js';
 import debounce from 'lodash/debounce';
 
 // 获取后端 URL，提供默认值
@@ -36,15 +35,6 @@ interface NeteaseSongDetail {
 // 添加歌曲详情缓存
 const songDetailCache = new Map<string, NeteaseSongDetail>();
 
-// 添加动态封面接口
-interface DynamicCoverResponse {
-  code: number;
-  data: {
-    videoPlayUrl: string;
-  };
-  message: string;
-}
-
 const Player: React.FC = () => {
   const navigate = useNavigate();
   const {
@@ -69,11 +59,6 @@ const Player: React.FC = () => {
     updatePlaylist
   } = usePlayer();
   
-  // 初始化HLS实例
-  const hlsInstanceRef = useRef<Hls | null>(null);
-  const retryCountRef = useRef(0);
-  const MAX_RETRIES = 3;
-
   // 添加播放列表长度的ref，用于检测新增歌曲
   const prevPlaylistLengthRef = useRef(playerState.playlist.length);
   const processingDetailsRef = useRef<Set<string>>(new Set());

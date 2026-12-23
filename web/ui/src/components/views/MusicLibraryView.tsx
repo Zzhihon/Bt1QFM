@@ -3,7 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useRoom } from '../../contexts/RoomContext';
 import { Track } from '../../types';
-import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic, Plus, Check, CheckSquare, Square, Trash2, Filter } from 'lucide-react';
+import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic, Plus, Check, CheckSquare, Trash2, Filter } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import { authInterceptor } from '../../utils/authInterceptor';
@@ -22,7 +22,7 @@ declare global {
 }
 
 const MusicLibraryView: React.FC = () => {
-  const { currentUser, authToken, logout } = useAuth();
+  const { currentUser, authToken } = useAuth();
   const {
     playerState,
     playTrack,

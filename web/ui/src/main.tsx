@@ -16,7 +16,7 @@ const initializeTheme = () => {
   root.classList.remove('theme-cyberpunk', 'theme-minimal', 'theme-dark', 'theme-retro');
 
   if (savedTheme) {
-    const theme = JSON.parse(savedTheme);
+    const theme: { className: string; colors: Record<string, string> } = JSON.parse(savedTheme);
 
     // 添加存储的主题类
     root.classList.add(theme.className);

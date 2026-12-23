@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { LogIn, LogOut, Music, UserCircle, ListMusic, Disc, Bot, Settings, Mail, Phone, CalendarDays, Menu, Heart, Users } from 'lucide-react';
+import { LogIn, LogOut, Music, UserCircle, ListMusic, Disc, Bot, Settings, Phone, CalendarDays, Menu, Heart, Users } from 'lucide-react';
 import AnnouncementBell from '../announcement/AnnouncementBell';
 import AnnouncementModal from '../announcement/AnnouncementModal';
 import type { Announcement } from '../../types/announcement';

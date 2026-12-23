@@ -1,26 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
-import { Track, PlaylistItem, PlayMode, PlayerState, RoomPlaylistItem, PlaylistSource, RoomPlaylistPermissions } from '../types';
+import { Track, PlayMode, PlayerState, RoomPlaylistItem, PlaylistSource, RoomPlaylistPermissions } from '../types';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import Hls from 'hls.js';
 import { authInterceptor } from '../utils/authInterceptor';
-
-// 添加网易云音乐详情的接口定义
-interface NeteaseArtist {
-  name: string;
-}
-
-interface NeteaseAlbum {
-  name: string;
-  picUrl: string;
-}
-
-interface NeteaseSongDetail {
-  id: number;
-  name: string;
-  ar: NeteaseArtist[];
-  al: NeteaseAlbum;
-}
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -74,7 +57,7 @@ const getBackendUrl = () => {
 };
 
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { currentUser, authToken, logout } = useAuth();
+  const { currentUser, authToken } = useAuth();
   const { addToast } = useToast();
   const audioRef = React.useRef<HTMLAudioElement>(new Audio());
   const hlsInstanceRef = React.useRef<Hls | null>(null);
@@ -405,7 +388,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           hlsInstanceRef.current = hls;
 
           // HLS 错误监听（仅保留错误处理）
-          hls.on(Hls.Events.ERROR, (event, data) => {
+          hls.on(Hls.Events.ERROR, (_event, data) => {
             if (data.fatal) {
               console.error('❌ HLS致命错误:', data.type, data.details);
               switch (data.type) {
@@ -434,7 +417,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
               throw new Error(`HLS URL不可访问: ${testResponse.status} ${testResponse.statusText}`);
             }
           } catch (fetchError) {
-            throw new Error(`无法访问音频流: ${fetchError.message}`);
+            throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
           }
 
         } else if (audioRef.current.canPlayType('application/vnd.apple.mpegurl')) {
@@ -1241,82 +1224,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.removeEventListener('error', handleError);
     };
   }, [playerState.playMode, playerState.playlist, playerState.currentTrack, isInRoomMode, playTrack]);
-  
-  // 保存播放状态到localStorage - 确保保存播放进度
-  const savePlayerState = useCallback((state: PlayerState) => {
-    try {
-      // 创建一个最小化的状态对象，只保存必要信息
-      const stateToSave = {
-        currentTrack: state.currentTrack ? {
-          id: state.currentTrack.id,
-          title: state.currentTrack.title,
-          artist: state.currentTrack.artist,
-          album: state.currentTrack.album,
-          coverArtPath: state.currentTrack.coverArtPath,
-          position: state.currentTrack.position,
-          hlsPlaylistUrl: state.currentTrack.hlsPlaylistUrl, // 保存播放链接用于恢复
-          url: state.currentTrack.url, // 保存URL用于恢复
-          filePath: state.currentTrack.filePath, // 保存文件路径用于恢复
-          neteaseId: (state.currentTrack as any).neteaseId, // 保存网易云ID
-          source: (state.currentTrack as any).source, // 保存来源信息
-        } : null,
-        isPlaying: state.isPlaying,
-        volume: state.volume,
-        muted: state.muted,
-        currentTime: state.currentTime, // 重要：保存播放进度
-        duration: state.duration,
-        playMode: state.playMode,
-        playlist: state.playlist.map(item => ({
-          id: item.id,
-          title: item.title,
-          artist: item.artist,
-          album: item.album,
-          coverArtPath: item.coverArtPath,
-          position: item.position,
-          hlsPlaylistUrl: item.hlsPlaylistUrl, // 保存播放链接
-          neteaseId: (item as any).neteaseId, // 保存网易云ID
-          source: (item as any).source, // 保存来源信息
-        }))
-      };
-      localStorage.setItem('playerState', JSON.stringify(stateToSave));
-    } catch (error) {
-      console.error('保存播放状态失败:', error);
-    }
-  }, []);
-
-  // 从localStorage加载播放状态
-  const loadPlayerState = useCallback((): PlayerState => {
-    try {
-      const savedState = localStorage.getItem('playerState');
-      if (savedState) {
-        const parsedState = JSON.parse(savedState);
-        return {
-          ...parsedState,
-          // 确保所有必要的字段都有默认值
-          currentTrack: parsedState.currentTrack || null,
-          isPlaying: parsedState.isPlaying || false,
-          volume: parsedState.volume || 0.7,
-          muted: parsedState.muted || false,
-          currentTime: parsedState.currentTime || 0,
-          duration: parsedState.duration || 0,
-          playMode: parsedState.playMode || PlayMode.SEQUENTIAL,
-          playlist: parsedState.playlist || []
-        };
-      }
-    } catch (error) {
-      console.error('加载播放状态失败:', error);
-    }
-    return {
-      currentTrack: null,
-      isPlaying: false,
-      volume: 0.7,
-      muted: false,
-      currentTime: 0,
-      duration: 0,
-      playMode: PlayMode.SEQUENTIAL,
-      playlist: []
-    };
-  }, []);
   
   // 组件卸载时清理HLS实例
   useEffect(() => {

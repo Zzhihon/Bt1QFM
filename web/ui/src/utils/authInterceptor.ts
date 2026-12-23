@@ -43,7 +43,8 @@ class AuthInterceptor {
       
       // 处理401响应
       if (response.status === 401) {
-        const url = typeof args[0] === 'string' ? args[0] : args[0].url;
+        const input = args[0];
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         
         // 检查是否在排除路径中
         if (!this.shouldExclude(url)) {

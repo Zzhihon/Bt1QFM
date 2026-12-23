@@ -11,14 +11,13 @@ import {
   MoreVertical,
   UserCheck,
   UserX,
-  ArrowRightLeft,
 } from 'lucide-react';
 import { RoomMemberOnline } from '../../types';
 
 const RoomMembers: React.FC = () => {
   const { currentUser } = useAuth();
   const { addToast } = useToast();
-  const { members, myMember, transferOwner, grantControl } = useRoom();
+  const { members, myMember, grantControl } = useRoom();
   const [menuOpen, setMenuOpen] = useState<number | null>(null);
 
   // 检查是否是房主
@@ -43,17 +42,6 @@ const RoomMembers: React.FC = () => {
     ) : (
       <MessageCircle className="w-3 h-3 text-cyber-secondary" />
     );
-  };
-
-  // 处理转让房主
-  const handleTransferOwner = (targetUserId: number, username: string) => {
-    transferOwner(targetUserId);
-    setMenuOpen(null);
-    addToast({
-      type: 'success',
-      message: `已将房主转让给 ${username}`,
-      duration: 3000,
-    });
   };
 
   // 处理授权/取消授权控制

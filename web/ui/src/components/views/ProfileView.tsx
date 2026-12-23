@@ -1,19 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { UserCircle, Mail, Phone, CalendarDays, Music, Save, Loader2, Edit3, X, Check, User } from 'lucide-react';
+import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check, User } from 'lucide-react';
 
 interface NullString {
   String: string;
   Valid: boolean;
 }
-
-// 获取后端 URL，提供默认值
-const getBackendUrl = () => {
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
 
 const ProfileView: React.FC = () => {
   const { currentUser, logout } = useAuth();
@@ -310,97 +302,6 @@ const ProfileView: React.FC = () => {
       });
     }
     setUpdateMessage('');
-  };
-
-  // 只更新网易云信息的函数（保持向后兼容）
-  const handleUpdateNeteaseInfo = async () => {
-    // 网易云UID为必填项
-    if (editForm.neteaseUsername.trim() && !editForm.neteaseUID.trim()) {
-      setValidationErrors({neteaseUID: '绑定网易云账号时UID为必填项'});
-      setUpdateMessage('请填写网易云UID');
-      return;
-    }
-
-    setIsUpdating(true);
-    setUpdateMessage('');
-
-    try {
-      // 使用统一的 token 获取逻辑
-      let token = localStorage.getItem('authToken') || localStorage.getItem('token');
-      if (!token) {
-        setUpdateMessage('请先登录');
-        return;
-      }
-
-      const neteaseData = {
-        neteaseUsername: editForm.neteaseUsername.trim() || '', // 允许为空字符串
-        neteaseUID: editForm.neteaseUID.trim() || ''
-      };
-
-      console.log('📡 准备发起更新网易云信息请求:', {
-        endpoint: '/api/user/netease/update',
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token.substring(0, 20) + '...'
-        },
-        body: neteaseData,
-        fullUrl: window.location.origin + '/api/user/netease/update',
-        timestamp: new Date().toISOString()
-      });
-
-      // 使用绝对 API 路径，避免构建后的基路径影响
-      const response = await fetch('/api/user/netease/update', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(neteaseData)
-      });
-
-      console.log('📡 更新网易云信息响应状态:', {
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-        url: response.url,
-        headers: Object.fromEntries(response.headers.entries()),
-        timestamp: new Date().toISOString()
-      });
-
-      if (response.ok) {
-        const result = await response.json();
-        console.log('✅ 更新网易云信息响应数据:', result);
-        
-        if (result.success) {
-          setUpdateMessage('网易云信息更新成功！');
-          await fetchUserProfile();
-          setTimeout(() => setUpdateMessage(''), 3000);
-        } else {
-          console.error('❌ 网易云信息更新失败 - 服务器返回错误:', result);
-          setUpdateMessage('更新失败，请重试');
-        }
-      } else {
-        const errorText = await response.text();
-        console.error('❌ 更新网易云信息请求失败:', {
-          status: response.status,
-          statusText: response.statusText,
-          errorText: errorText,
-          url: response.url
-        });
-        setUpdateMessage('更新失败，请检查网络连接');
-      }
-    } catch (error) {
-      console.error('❌ 更新网易云信息失败 - 网络错误:', {
-        error: error,
-        message: error instanceof Error ? error.message : 'Unknown error',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: new Date().toISOString()
-      });
-      setUpdateMessage('更新失败，请重试');
-    } finally {
-      setIsUpdating(false);
-    }
   };
 
   if (!currentUser) {

@@ -7,9 +7,6 @@ import {
   Globe, 
   Clock,
   Settings,
-  Download,
-  Share,
-  Heart,
   Loader2,
   Eye,
   EyeOff
@@ -37,7 +34,7 @@ const LyricView: React.FC = () => {
   const [parsedLyrics, setParsedLyrics] = useState<ParsedLyricLine[]>([]);
   const [metadata, setMetadata] = useState<LyricMetadata>({});
   const [currentLineIndex, setCurrentLineIndex] = useState(-1);
-  const [currentWordIndex, setCurrentWordIndex] = useState(-1);
+  const [, setCurrentWordIndex] = useState(-1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lyricMode, setLyricMode] = useState<'yrc' | 'lrc' | 'translation'>('lrc');
@@ -46,10 +43,9 @@ const LyricView: React.FC = () => {
   
   // 新增：自动滚动控制
   const [autoScroll, setAutoScroll] = useState(true);
-  const [scrollOffset, setScrollOffset] = useState(50); // 改为50%，即屏幕正中间
   const [isUserScrolling, setIsUserScrolling] = useState(false);
-  const userScrollTimeoutRef = useRef<NodeJS.Timeout>();
-  const scrollCheckTimeoutRef = useRef<NodeJS.Timeout>();
+  const userScrollTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
+  const scrollCheckTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const lastAutoScrollTime = useRef<number>(0);
   
   // 播放器状态同步相关
@@ -161,7 +157,6 @@ const LyricView: React.FC = () => {
     // 优先使用逐字歌词(yrc)，否则使用普通歌词(lrc)
     const lyricSource = data.yrc?.lyric || data.lrc?.lyric || '';
     const translationSource = data.ytlrc?.lyric || data.tlyric?.lyric || '';
-    const romaSource = data.yromalrc?.lyric || data.romalrc?.lyric || '';
     
     if (!lyricSource) return lines;
     
@@ -516,7 +511,7 @@ const LyricView: React.FC = () => {
     if (!container) return;
     
     // 使用防抖处理滚动事件
-    let scrollTimeout: NodeJS.Timeout;
+    let scrollTimeout: ReturnType<typeof setTimeout>;
     
     const debouncedScrollHandler = () => {
       clearTimeout(scrollTimeout);
@@ -850,7 +845,7 @@ const LyricView: React.FC = () => {
             )}
             
             {/* 调试信息（开发环境） */}
-            {process.env.NODE_ENV === 'development' && (
+            {import.meta.env.DEV && (
               <div className="mt-3 p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
                 <div className="text-xs text-blue-500 space-y-1">
                   <div>当前页面歌曲ID: {id}</div>

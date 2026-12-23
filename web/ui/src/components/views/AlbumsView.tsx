@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, CreateAlbumRequest } from '../../types';
-import { Plus, Disc, Music2, Edit2, Trash2, UploadCloud, Upload } from 'lucide-react';
+import { Plus, Disc, Music2, Edit2, Trash2, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const AlbumsView: React.FC = () => {
@@ -52,7 +52,7 @@ const AlbumsView: React.FC = () => {
       setAlbums(data);
     } catch (error) {
       console.error('Error fetching albums:', error);
-      addToast(error instanceof Error ? error.message : '获取专辑列表失败', 'error');
+      addToast({ type: 'error', message: error instanceof Error ? error.message : '获取专辑列表失败', duration: 3000 });
     } finally {
       setIsLoading(false);
     }
@@ -85,7 +85,7 @@ const AlbumsView: React.FC = () => {
       return data.coverPath;
     } catch (error) {
       console.error('Error uploading cover:', error);
-      addToast('封面上传失败', 'error');
+      addToast({ type: 'error', message: '封面上传失败', duration: 3000 });
       return null;
     } finally {
       setIsUploadingCover(false);
@@ -130,14 +130,14 @@ const AlbumsView: React.FC = () => {
         releaseTime: new Date().toISOString().split('T')[0],
       });
       setSelectedCover(null);
-      addToast('专辑创建成功', 'success');
+      addToast({ type: 'success', message: '专辑创建成功', duration: 3000 });
       const albumId = (data.album && data.album.id) || data.id;
       if (albumId) {
         navigate(`/album/${albumId}`);
       }
     } catch (error) {
       console.error('Error creating album:', error);
-      addToast('创建专辑失败', 'error');
+      addToast({ type: 'error', message: '创建专辑失败', duration: 3000 });
     }
   };
 
@@ -157,10 +157,10 @@ const AlbumsView: React.FC = () => {
       }
 
       setAlbums(prev => prev.filter(album => album.id !== albumId));
-      addToast('专辑删除成功', 'success');
+      addToast({ type: 'success', message: '专辑删除成功', duration: 3000 });
     } catch (error) {
       console.error('Error deleting album:', error);
-      addToast('删除专辑失败', 'error');
+      addToast({ type: 'error', message: '删除专辑失败', duration: 3000 });
     }
   };
 

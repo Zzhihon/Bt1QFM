@@ -1,4 +1,3 @@
-import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/layout/Navbar';
 import LoginForm from './components/auth/LoginForm';
@@ -14,13 +13,11 @@ import Collections from './components/Collections';
 import { RoomView } from './components/room';
 import Player from './components/player/Player';
 import { useAuth } from './contexts/AuthContext';
-import { usePlayer } from './contexts/PlayerContext';
 import { Loader2 } from 'lucide-react';
 import LyricView from './components/views/LyricView';
 
 function App() {
   const { currentUser, isLoading: authIsLoading } = useAuth();
-  const { playerState } = usePlayer();
 
   if (authIsLoading) {
     return (

@@ -181,3 +181,27 @@
 遗留为 T-REL-06：temp 目录按歌曲 ID 复用导致的清理竞争、完成后状态不移除、ffmpeg 不感知 ctx。
 
 **行为变化**：转码完成的歌曲在 temp 清理后直接从 MinIO 播放，不再重新下载与转码；本地上传歌曲不再在 15 分钟后 404。
+
+## 批次 4：前端类型检查清零并纳入闸门（2026-12-23）
+
+**问题**：`tsc --noEmit` 90 个错误，`vite build` 只转译不检查，类型错误从不阻断构建。其中有真实缺陷：
+
+- **17 处错误提示从未显示**：`addToast('消息', 'error')` 与真实签名 `addToast({ type, message, duration })` 不符，
+  运行时 `duration` 为 `undefined`，toast 创建后立即被移除，用户看不到上传失败、获取专辑失败等错误。
+- 缺少 `vite-env.d.ts`，所有 `import.meta.env` 都是隐式 `any`（9 处）；`NodeJS.Timeout`、`process.env` 依赖并未安装的 Node 类型。
+- `authInterceptor` 对 `URL` 类型的 fetch 参数读取 `.url`（`undefined`）。
+
+**改动**
+
+- 17 处 `addToast` 调用改为对象形式（`duration: 3000`）；新增 `src/vite-env.d.ts`；计时器类型改为 `ReturnType<typeof setTimeout>`，
+  `process.env.NODE_ENV` 改为 `import.meta.env.DEV`；`Track` 构造处显式标注类型。
+- 删除无引用文件：`hooks/usePlayerSync.ts`、`utils/api.ts`、`web/static/js/auth-interceptor.js`、`web/templates/layout.html`
+  （Go 的静态目录是 `static/` 与 `web/ui`，不引用后两者）。
+- 51 个未使用标识符清理（子代理执行、本线程复核 diff），含未调用的 `handleUpdateNeteaseInfo`、`savePlayerState`/`loadPlayerState`、
+  `handleRemoveFromPlaylist`、`handleTransferOwner` 等；`App` 不再订阅从未读取的 `playerState`（少一次全局重渲染，渲染结果不变）。
+- `make web-check` = `yarn typecheck && yarn build`，CI 与部署共用。
+
+**验证**：`make web-install`、`make web-check` 退出码 0，`error TS` 0 个；产物 `index-*.js` 941.60 kB（未变，代码分割见 FIRST_PRINCIPLES §5）。
+未做浏览器内手工验证。
+
+**遗留**：`RoomMembers.tsx` 中被注释隐藏的"转让房主"按钮仍引用已删除的 `handleTransferOwner`，取消注释时需一并恢复。

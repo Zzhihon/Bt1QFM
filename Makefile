@@ -30,6 +30,6 @@ arch-check:
 web-install:
 	cd $(WEB_DIR) && yarn install --immutable
 
-# TODO(T-WEB-01): 前端 tsc 基线有 90 个错误，清零后在这里加上 `yarn typecheck`。
+# 类型检查是闸门的一部分：vite build 只转译不检查类型。
 web-check:
-	cd $(WEB_DIR) && yarn build
+	cd $(WEB_DIR) && yarn typecheck && yarn build

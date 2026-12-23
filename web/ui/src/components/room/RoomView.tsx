@@ -35,7 +35,6 @@ const RoomView: React.FC = () => {
     isConnected,
     isLoading,
     error,
-    reconnectAttempt,
     leaveRoom,
     disbandRoom,
     switchMode,
@@ -447,14 +446,10 @@ const RoomView: React.FC = () => {
     const syncData = event.detail;
     const audio = audioRef?.current;
 
-    // 标记是否需要执行同步操作
-    let needsSync = false;
-
     // 检查是否需要切换歌曲
     const currentSongId = String(playerState.currentTrack?.id || playerState.currentTrack?.neteaseId || '');
     if (syncData.songId !== currentSongId && syncData.songId) {
       // 需要切换歌曲 - 这是重要的同步操作
-      needsSync = true;
       setIsSyncing(true);
       console.log('[听歌模式] 切换歌曲:', syncData.songName);
       const trackData: Track = {
@@ -493,7 +488,6 @@ const RoomView: React.FC = () => {
         // 同步进度（差异 > 3 秒才同步，提高阈值减少频繁 seek）
         const positionDiff = Math.abs(playerState.currentTime - syncData.position);
         if (positionDiff > 3) {
-          needsSync = true;
           setIsSyncing(true);
           console.log('[听歌模式] 同步进度:', syncData.position);
           seekTo(syncData.position);

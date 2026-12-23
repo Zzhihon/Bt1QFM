@@ -3,6 +3,7 @@ import { useRoom } from '../../contexts/RoomContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
+import type { Track } from '../../types';
 import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
 
 interface SongCard {
@@ -163,9 +164,9 @@ const RoomChat: React.FC = () => {
         duration: 2000,
       });
 
-      const trackData = {
+      const trackData: Track = {
         id: song.id,
-        neteaseId: song.id,
+        neteaseId: Number(song.id),
         title: song.name,
         artist: artistStr,
         album: song.album || '未知专辑',
