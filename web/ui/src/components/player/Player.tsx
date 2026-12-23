@@ -17,6 +17,7 @@ const Player: React.FC = () => {
     handlePrevious,
     handleNext,
     canSkip,
+    isListenMode,
     toggleMute,
     setVolume,
     togglePlayMode,
@@ -31,6 +32,9 @@ const Player: React.FC = () => {
     movePlaylistItem
   } = usePlayer();
   
+  // 面板里的个人播放列表；听歌模式下播放跟着房间，不显示
+  const playlist = isListenMode ? [] : playerState.playlist;
+
   // 拖拽排序相关状态
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -322,7 +326,7 @@ const Player: React.FC = () => {
           
           <div className="fixed bottom-[100px] md:bottom-[84px] left-0 right-0 md:left-auto md:right-4 md:w-80 bg-cyber-bg-darker border-2 border-cyber-primary rounded-t-lg md:rounded-lg shadow-lg p-4 md:p-3 z-40 max-h-[70vh] md:max-h-none">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-cyber-primary">播放列表 ({playerState.playlist.length})</h3>
+              <h3 className="text-lg font-semibold text-cyber-primary">播放列表 ({playlist.length})</h3>
               <div className="flex space-x-2">
                 <button 
                   onClick={addAllTracksToPlaylist}
@@ -333,14 +337,14 @@ const Player: React.FC = () => {
                 </button>
                 <button 
                   onClick={clearPlaylist}
-                  disabled={playerState.playlist.length === 0}
+                  disabled={playlist.length === 0}
                   className="text-xs border border-cyber-red text-cyber-red px-3 py-2 md:px-2 md:py-1 rounded hover:bg-cyber-red hover:text-cyber-bg-darker transition-colors"
                 >
                   清空
                 </button>
                 <button 
                   onClick={shufflePlaylist}
-                  disabled={playerState.playlist.length < 2}
+                  disabled={playlist.length < 2}
                   className="text-xs border border-cyber-secondary text-cyber-secondary px-3 py-2 md:px-2 md:py-1 rounded hover:bg-cyber-secondary hover:text-cyber-bg-darker transition-colors"
                 >
                   打乱
@@ -358,7 +362,11 @@ const Player: React.FC = () => {
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-8 w-8 animate-spin text-cyber-primary" />
               </div>
-            ) : playerState.playlist.length === 0 ? (
+            ) : isListenMode ? (
+              <div className="text-center py-8 text-cyber-secondary">
+                听歌模式下播放跟随房间歌单，个人播放列表在离开听歌模式后显示
+              </div>
+            ) : playlist.length === 0 ? (
               <div className="text-center py-8 text-cyber-secondary">
                 播放列表为空，请添加歌曲
               </div>
@@ -367,7 +375,7 @@ const Player: React.FC = () => {
                 ref={playlistContainerRef}
                 className="max-h-[50vh] md:max-h-96 overflow-y-auto pr-2"
               >
-                {playerState.playlist.map((item, index) => {
+                {playlist.map((item, index) => {
                   const isCurrent = sameStream(item, playerState.currentTrack);
                   const isDraggedItem = draggedIndex === index || touchDragIndex === index;
                   const isDragOverItem = dragOverIndex === index;

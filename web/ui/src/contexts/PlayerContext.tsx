@@ -28,7 +28,7 @@ interface PlayerContextType {
   removeFromPlaylist: (track: Track) => Promise<void>;
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
-  /** 从服务端取回个人播放列表；返回取回的列表，失败时为 null。听歌模式下写进进房前的快照（退出时恢复），不替换播放器显示的房间状态 */
+  /** 从服务端取回个人播放列表；返回取回的列表，失败时为 null */
   fetchPlaylist: () => Promise<Track[] | null>;
   addAllTracksToPlaylist: () => Promise<void>;
   movePlaylistItem: (from: number, to: number) => Promise<void>; // 拖拽排序：把第 from 首移到第 to 首
@@ -42,6 +42,7 @@ interface PlayerContextType {
   resumeTrack: () => void;
   // 播放器条的上一首/下一首是否可用：个人模式下列表至少两首；听歌模式下是房主或有切歌权限，且房间歌单非空
   canSkip: boolean;
+  isListenMode: boolean; // 处于房间听歌模式：播放跟着房间，播放器面板不显示个人播放列表
   // 房间听歌模式：上一首/下一首与房主的自动下一首按房间歌单走。进入时保存个人播放状态，退出时恢复；重复调用无副作用
   enterRoomMode: () => void;
   exitRoomMode: () => void;
@@ -63,9 +64,9 @@ interface PendingLoad {
 // 流地址探测（HEAD）的超时：后端首次生成网易云的流可能较慢，但连接挂住时不能让加载一直不结束
 const PROBE_TIMEOUT_MS = 15000;
 
-// 进入房间听歌模式时保存的个人播放状态；进度取播放器显示的进度（音源没挂上时元素上的 currentTime 是 0）
+// 进入房间听歌模式时保存的个人播放状态，退出时恢复；进度取播放器显示的进度（音源没挂上时元素上的 currentTime 是 0）。
+// 个人播放列表不在这里：playerState.playlist 始终就是它，听歌模式下照常增删、取回
 interface PersonalSnapshot {
-  playlist: Track[];
   track: Track | null;
   progress: PlayerProgress;
 }
@@ -155,13 +156,13 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     playlist: [],
     permissions: { isOwner: false, canControl: false }
   });
-  // 上面两个 ref 中唯一需要渲染的结论：听歌模式下能否切歌；个人模式为 null。
-  // 进入、退出听歌模式与每次房间更新后都要调用 refreshRoomSkip
-  const [roomSkip, setRoomSkip] = useState<boolean | null>(null);
-  const refreshRoomSkip = useCallback(() => {
+  // 上面两个 ref 中需要渲染的结论：是否在听歌模式、在的话能否切歌；个人模式为 null。
+  // 进入、退出听歌模式与每次房间更新后都要调用 refreshRoomMode
+  const [roomMode, setRoomMode] = useState<{ canSkip: boolean } | null>(null);
+  const refreshRoomMode = useCallback(() => {
     const { playlist, permissions } = roomDataRef.current;
-    setRoomSkip(personalSnapshotRef.current
-      ? (permissions.isOwner || permissions.canControl) && playlist.length > 0
+    setRoomMode(personalSnapshotRef.current
+      ? { canSkip: (permissions.isOwner || permissions.canControl) && playlist.length > 0 }
       : null);
   }, []);
 
@@ -252,11 +253,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       const data = await response.json();
       const playlist: Track[] = data.playlist || [];
-      if (personalSnapshotRef.current) {
-        personalSnapshotRef.current.playlist = playlist;
-      } else {
-        setPlayerState(prev => ({ ...prev, playlist }));
-      }
+      setPlayerState(prev => ({ ...prev, playlist }));
       return playlist;
     } catch (error) {
       console.error('获取播放列表失败:', error);
@@ -399,7 +396,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     dispatchSongChangeEvent(item);
   };
 
-// 个人播放列表 - 下一首
+  // 个人播放列表 - 下一首
   const handlePersonalNext = (): boolean => {
     if (playerState.playlist.length === 0) return false;
 
@@ -672,8 +669,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         duration: 3000,
       });
 
-      // 如果删除的是当前播放的歌曲，切换到下一首
-      if (sameStream(playerState.currentTrack, track)) {
+      // 删的是正在放的歌就切到下一首；听歌模式下正在放的是房间的歌，与个人播放列表无关
+      if (!isInRoomMode() && sameStream(playerState.currentTrack, track)) {
         handleNext();
       }
     } catch (error) {
@@ -715,7 +712,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
   
   // 打乱个人播放列表（在服务端），然后按打乱后的顺序播放当前歌的下一首（当前歌不在列表里时从第一首开始）。
-  // 听歌模式下播放器跟着房间走，不打乱：重新加入仍在听歌模式的房间时，播放器仍显示个人列表，按钮可点
+  // 听歌模式下播放器跟着房间走，不打乱（面板此时不显示个人列表，按钮不可用）
   const handleShuffleNext = async () => {
     if (!currentUser || isInRoomMode()) return;
 
@@ -888,11 +885,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   // 拖拽排序：先在本地调整，再让服务端按来源与 ID 把这首歌移到第 to 首。
-  // 失败时提示，并在已排队的排序请求之后重新取服务端的列表（马上取的话，后面那些请求生效后界面又会对不上）。
-  // 听歌模式下不动：此时面板若显示个人列表（重新加入仍在听歌模式的房间），退出时会恢复进房前的快照，与打乱相同
+  // 失败时提示，并在已排队的排序请求之后重新取服务端的列表（马上取的话，后面那些请求生效后界面又会对不上）
   const movePlaylistItem = async (from: number, to: number) => {
     const track = playerStateRef.current.playlist[from];
-    if (!track || from === to || isInRoomMode()) return;
+    if (!track || from === to) return;
 
     setPlayerState(prev => {
       const index = prev.playlist.findIndex(item => sameStream(item, track));
@@ -933,20 +929,19 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // RoomContext 的 'room-playlist-update' 事件带来服务端确认的模式，覆盖不经过这两个调用的变化（重新加入一个我仍在听歌模式的房间、不在房间页时房间消失）。
 
   const savePersonalSnapshot = useCallback(() => {
-    const { playlist, currentTrack } = playerStateRef.current;
-    personalSnapshotRef.current = { playlist: [...playlist], track: currentTrack, progress: progress.get() };
+    personalSnapshotRef.current = { track: playerStateRef.current.currentTrack, progress: progress.get() };
   }, [progress]);
 
-  // 用户在房间页进入听歌模式：卸下个人歌曲的音源，播放器里的列表让位给房间
+  // 用户在房间页进入听歌模式：卸下个人歌曲的音源，等房间的歌
   const enterRoomMode = useCallback(() => {
     if (personalSnapshotRef.current) return;
     savePersonalSnapshot();
     releaseAudio();
-    setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false }));
+    setPlayerState(prev => ({ ...prev, currentTrack: null, isPlaying: false }));
     progress.set({ currentTime: 0, duration: 0 });
-    refreshRoomSkip();
+    refreshRoomMode();
     addToast({ type: 'info', message: '已切换到房间播放列表', duration: 2000 });
-  }, [releaseAudio, progress, savePersonalSnapshot, refreshRoomSkip, addToast]);
+  }, [releaseAudio, progress, savePersonalSnapshot, refreshRoomMode, addToast]);
 
   // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态。
   // 元素上还是房间歌曲的音源，一并卸下（进行中的房间歌曲加载随之作废）；再点播放时 resumeTrack 按恢复出的歌曲与进度重新加载
@@ -955,16 +950,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!snapshot) return;
     personalSnapshotRef.current = null;
     releaseAudio();
-    setPlayerState(prev => ({
-      ...prev,
-      playlist: snapshot.playlist,
-      currentTrack: snapshot.track,
-      isPlaying: false,
-    }));
+    setPlayerState(prev => ({ ...prev, currentTrack: snapshot.track, isPlaying: false }));
     progress.set(snapshot.progress);
-    refreshRoomSkip();
+    refreshRoomMode();
     addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
-  }, [releaseAudio, progress, refreshRoomSkip, addToast]);
+  }, [releaseAudio, progress, refreshRoomMode, addToast]);
 
   // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
   // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
@@ -980,7 +970,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         savePersonalSnapshot();
       }
     }
-    refreshRoomSkip();
+    refreshRoomMode();
   };
   const handleRoomPlaylistUpdateRef = React.useRef(handleRoomPlaylistUpdate);
   handleRoomPlaylistUpdateRef.current = handleRoomPlaylistUpdate;
@@ -1022,7 +1012,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         isPlaying: playerState.isPlaying,
         pauseTrack,
         resumeTrack,
-        canSkip: roomSkip ?? playerState.playlist.length >= 2,
+        canSkip: roomMode ? roomMode.canSkip : playerState.playlist.length >= 2,
+        isListenMode: roomMode !== null,
         enterRoomMode,
         exitRoomMode,
       }}

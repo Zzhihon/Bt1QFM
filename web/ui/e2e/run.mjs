@@ -15,9 +15,10 @@
 // - 刷新后音源没挂上、进出听歌模式后，点播放按显示的歌与进度重新加载，加载期间再点不重复加载；
 //   听歌模式切歌按切歌者的进度与播放状态加载，加载期间房主改变播放状态以最新的为准，退出听歌模式后不出声（批次 44）
 // - 播放列表与 Bot 页按来源与 ID 判断同一首歌，加入与移除都经过服务端（批次 45）
-// - 打乱播放列表后按服务端打乱后的顺序播放下一首；听歌模式下取回的个人播放列表只写进进房前的快照（批次 46）
+// - 打乱播放列表后按服务端打乱后的顺序播放下一首；听歌模式下点添加全部，离开房间后面板显示取回的最新列表（批次 46，批次 50 修订）
 // - 房间歌单以服务端发来的完整歌单为准，删歌带 songId；旧版后端的增量消息让前端重新取歌单（批次 48）
 // - 拖拽排序经过服务端，请求依次发出；下一首按来源与 ID 找当前歌；听歌模式下只有房主在歌结束时切歌（批次 49）
+// - 个人播放列表只有一份状态：听歌模式下面板不显示它，Bot 页照样按它判断歌在不在列表里，删歌不切房间的歌（批次 50）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -161,11 +162,11 @@ const sentOfType = (messages, type) => messages.filter((m) => m.type === type).m
 
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
 // 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
-// saved：进房前的个人播放状态（localStorage 里的 playerState）
-async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist } = {}) {
+// saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：房间之外的替身接口
+async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
   const since = wsMessages.length;
   const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
-  const page = await chrome.newPage({ blockedUrls, responses: roomResponses({ asOwner, roomPlaylist }), initScript: loggedIn(seed) });
+  const page = await chrome.newPage({ blockedUrls, responses: [...roomResponses({ asOwner, roomPlaylist }), ...responses], initScript: loggedIn(seed) });
   await page.goto(`${app}${BASE}/room`);
   const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
   await page.waitFor(`!!${input}`, '加入房间表单渲染');
@@ -378,14 +379,11 @@ const tests = [
       const page = await openPlayingLocalTrack(chrome, app, [LOCAL_SHORT, LOCAL_LONG]);
       await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: false, isListenMode: true, canControl: true });
       await page.waitFor(`!document.querySelector('button[aria-label="下一首"]').disabled`, '有切歌权限的成员在听歌模式下可以切歌');
-      // 面板里仍是个人列表（重新加入仍在听歌模式的房间时就是这样）：拖不动，退出时恢复的是进房前的快照
-      await dragPlaylistRow(page, 1, 0);
+      // 重新加入仍在听歌模式的房间时，面板与从房间页进入时一样不显示个人列表
+      const rows = await page.evaluate(`document.querySelectorAll('[data-playlist-item]').length`);
+      assert(rows === 0, `听歌模式下面板不应显示个人列表，实际 ${rows} 行`);
       // 本地歌 1 只有 3 秒；房主那边同时放完，会由房主切歌
       await sleep(5000);
-      const puts = page.requests.filter((r) => r.method === 'PUT');
-      assert(puts.length === 0, `听歌模式下拖动不应发出排序请求，实际：${puts.map((r) => r.url).join(', ')}`);
-      const order = await page.evaluate(`[...document.querySelectorAll('[data-playlist-item]')].map((row) => row.innerText.includes('room-local') ? 'room-local' : 'personal-long').join(',')`);
-      assert(order === 'room-local,personal-long', `听歌模式下拖动不应改变个人列表，实际：${order}`);
       const changes = await page.evaluate('window.__songChanges');
       assert(JSON.stringify(changes) === '[]', `成员不应自己切歌（房主与他各切一次，房间跳过一首），实际派发：${JSON.stringify(changes)}`);
       const title = await page.evaluate(`${storedPlayer}.currentTrack?.title`);
@@ -1208,7 +1206,7 @@ const tests = [
     },
   },
   {
-    name: '听歌模式下点添加全部：个人播放列表写进进房前的快照，不显示在播放器里，打乱不可用；离开房间后恢复出来',
+    name: '听歌模式下点添加全部：加进个人播放列表，不显示在播放器面板里，打乱不可用；离开房间后显示取回的最新列表',
     async run({ chrome, app, wsMessages }) {
       const long = { ...LOCAL_LONG, position: 0 };
       const short = { neteaseId: 4, title: 'short-netease', artist: 'e2e', position: 1 };
@@ -1222,21 +1220,8 @@ const tests = [
         return { playlist: addedAll ? [long, short] : [long] };
       };
       const saved = { currentTrack: long, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [long] };
-      const seed = `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`;
-      const since = wsMessages.length;
-      const page = await chrome.newPage({
-        blockedUrls,
-        responses: [...roomResponses(), { urlPattern: '*/api/playlist*', body: playlistBody }],
-        initScript: loggedIn(seed),
-      });
-      await page.goto(`${app}${BASE}/room`);
-      const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
-      await page.waitFor(`!!${input}`, '加入房间表单渲染');
-      await page.evaluate(`${input}.focus()`);
-      await page.send('Input.insertText', { text: ROOM_ID });
-      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
-      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'listen'), '房主进入听歌模式');
-      await page.waitFor(`${storedPlayer}.playlist.length === 0`, '播放器让位给房间');
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved, responses: [{ urlPattern: '*/api/playlist*', body: playlistBody }] });
+      await page.waitFor(`${storedPlayer}.currentTrack === null`, '个人歌曲让位给房间');
 
       const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
       await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
@@ -1244,16 +1229,64 @@ const tests = [
       await page.evaluate(`${button('添加全部')}.click()`);
       await until(() => addedAll, '发出添加全部');
       await sleep(800); // 取回播放列表
-      const during = await page.evaluate(`({ length: ${storedPlayer}.playlist.length, shuffleDisabled: ${button('打乱')}.disabled })`);
-      assert(during.length === 0 && during.shuffleDisabled, `听歌模式下个人播放列表不应显示在播放器里，打乱应不可用：${JSON.stringify(during)}`);
+      const during = await page.evaluate(`({ rows: document.querySelectorAll('[data-playlist-item]').length, shuffleDisabled: ${button('打乱')}.disabled, notice: document.body.innerText.includes('听歌模式下播放跟随房间歌单') })`);
+      assert(during.rows === 0 && during.shuffleDisabled && during.notice, `听歌模式下面板应只显示提示、不显示个人播放列表，打乱应不可用：${JSON.stringify(during)}`);
 
       await page.evaluate(`document.querySelector('button[title="离开房间"]').click()`);
       await page.waitFor(`!!${button('暂时离开')}`, '离开确认弹窗');
       await page.evaluate(`${button('暂时离开')}.click()`);
-      await page.waitFor(
-        `${storedPlayer}.playlist.map((t) => t.title).join(',') === 'personal-long,short-netease'`,
-        '离开房间后恢复的个人播放列表是取回的最新列表',
-      );
+      // 面板里显示取回的最新列表（听歌模式期间不显示），当前歌恢复成进房前的
+      const rows = `[...document.querySelectorAll('[data-playlist-item]')].map((row) => ['personal-long', 'short-netease'].find((t) => row.innerText.includes(t))).join(',')`;
+      await page.waitFor(`${rows} === 'personal-long,short-netease'`, '离开房间后面板显示取回的最新列表');
+      await page.waitFor(`${storedPlayer}.currentTrack?.title === 'personal-long'`, '离开房间后当前歌恢复成进房前的');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '听歌模式下 Bot 页按个人播放列表判断歌在不在列表里；删掉与房间正在放的同一首歌，不切房间的歌',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const listed = { neteaseId: 2, title: 'bot-song', artist: 'e2e', position: 0 };
+      let served = [listed, { ...LOCAL_LONG, position: 1 }];
+      const responses = [
+        { urlPattern: '*/api/netease/search*', body: { success: true, data: [{ id: 2, name: 'bot-song', artists: ['e2e'], album: 'e2e', duration: 30000 }] } },
+        {
+          urlPattern: '*/api/playlist*',
+          body: (url, method) => {
+            if (method === 'DELETE') served = served.filter((t) => t.neteaseId !== 2);
+            return method === 'GET' ? { playlist: served } : {};
+          },
+        },
+      ];
+      const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: served };
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved, responses });
+      // 房间正在放网易云歌曲 2，它也在我的个人播放列表里
+      wsSend({
+        type: 'song_change',
+        data: { songId: '2', songName: 'bot-song', artist: 'e2e', cover: '', duration: 30000, hlsUrl: '/streams/netease/2/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+      });
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'bot-song'`, '房间切到网易云歌曲 2');
+
+      // 应用内切到 Bot 页，房间连接与听歌模式不断
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Bot').click()`);
+      const input = `document.querySelector('input[placeholder="输入 /netease [歌曲名称]..."]')`;
+      await page.waitFor(`!!${input}`, 'Bot 页渲染');
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: '/netease bot-song' });
+      await page.evaluate(`${input}.form.requestSubmit()`);
+      const removeButton = `document.querySelector('button[title="从播放列表移除"]')`;
+      await page.waitFor(`${removeButton}?.getAttribute('aria-pressed') === 'true'`, '听歌模式下，个人播放列表里的歌显示为移除');
+
+      const since = wsMessages.length;
+      await page.evaluate(`${removeButton}.click()`);
+      await page.waitFor(`document.body.innerText.includes('已从播放列表移除')`, '提示已移除');
+      const deletes = page.requests.filter((r) => r.method === 'DELETE' && r.url.includes('/api/playlist')).map((r) => r.url);
+      assert(deletes.length === 1 && deletes[0].endsWith('/api/playlist?neteaseId=2'), `应从个人播放列表删除网易云歌曲 2，实际请求：${deletes.join(', ')}`);
+      await sleep(1500);
+      const changes = sentOfType(wsMessages.slice(since), 'song_change');
+      assert(changes.length === 0, `删个人播放列表里的歌不应切房间的歌，实际发出：${JSON.stringify(changes.map((m) => m.data.songId))}`);
+      const title = await page.evaluate(`${storedPlayer}.currentTrack?.title`);
+      assert(title === 'bot-song', `房间的歌应仍是网易云歌曲 2，实际：${title}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
