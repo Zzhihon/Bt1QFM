@@ -41,11 +41,10 @@ const LyricView: React.FC = () => {
   const scrollCheckTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const lastAutoScrollTime = useRef<number>(0);
   
-  // 播放器状态同步相关
-  const [localPlayerState, setLocalPlayerState] = useState<any>(null);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [isCurrentSong, setIsCurrentSong] = useState(false);
-  const [currentSongId, setCurrentSongId] = useState<string | null>(null);
+  // 播放进度与正在播放的歌曲只取自 PlayerContext（同一个页面里的播放器）
+  const playingNeteaseId = playerState.currentTrack?.neteaseId;
+  const currentSongId = playingNeteaseId ? String(playingNeteaseId) : null;
+  const isCurrentSong = currentSongId === id;
   
   // 新增：追踪已加载的歌词ID，避免重复加载
   const [loadedSongId, setLoadedSongId] = useState<string | null>(null);
@@ -53,36 +52,6 @@ const LyricView: React.FC = () => {
   
   const lyricContainerRef = useRef<HTMLDivElement>(null);
   const currentLineRef = useRef<HTMLDivElement>(null);
-
-  // 从localStorage读取播放器状态
-  const loadPlayerStateFromStorage = useCallback(() => {
-    try {
-      const savedState = localStorage.getItem('playerState');
-      if (savedState) {
-        const parsedState = JSON.parse(savedState);
-        setLocalPlayerState(parsedState);
-        
-        // 检查当前歌词页面的歌曲是否是正在播放的歌曲
-        const currentTrack = parsedState.currentTrack;
-        if (currentTrack && currentTrack.neteaseId) {
-          const playingSongId = currentTrack.neteaseId.toString();
-          const isPlaying = playingSongId === id;
-          
-          setIsCurrentSong(isPlaying);
-          setCurrentSongId(playingSongId);
-          
-          if (isPlaying) {
-            setCurrentTime(parsedState.currentTime || 0);
-          }
-        } else {
-          setCurrentSongId(null);
-          setIsCurrentSong(false);
-        }
-      }
-    } catch (error) {
-      console.error('读取播放器状态失败:', error);
-    }
-  }, [id]);
 
   // 获取歌词数据 - 支持动态歌曲ID，但避免重复加载
   const fetchLyricData = useCallback(async (songId?: string, forceReload = false) => {
@@ -285,55 +254,32 @@ const LyricView: React.FC = () => {
       }
     };
     
-    // 优先从localStorage的播放器状态获取歌曲信息
-    if (localPlayerState?.currentTrack && isCurrentSong) {
-      metadata.title = localPlayerState.currentTrack.title;
-      metadata.artist = localPlayerState.currentTrack.artist;
-      metadata.album = localPlayerState.currentTrack.album;
-      console.log('🎵 从localStorage获取歌曲元数据:', {
-        title: metadata.title,
-        artist: metadata.artist,
-        album: metadata.album
-      });
-    } else if (playerState.currentTrack) {
-      // 兜底：从PlayerContext获取
+    if (playerState.currentTrack) {
       metadata.title = playerState.currentTrack.title;
       metadata.artist = playerState.currentTrack.artist;
       metadata.album = playerState.currentTrack.album;
-      console.log('🎵 从PlayerContext获取歌曲元数据:', {
-        title: metadata.title,
-        artist: metadata.artist,
-        album: metadata.album
-      });
     } else {
-      // 最后兜底：使用URL参数中的歌曲ID
+      // 没有正在播放的歌曲时用 URL 里的歌曲 ID
       metadata.title = `歌曲 ${id}`;
       metadata.artist = '未知艺术家';
       metadata.album = '未知专辑';
-      console.log('🎵 使用默认歌曲元数据');
     }
-    
+
     return metadata;
-  }, [localPlayerState, isCurrentSong, playerState.currentTrack, id]);
+  }, [playerState.currentTrack, id]);
 
   // 根据当前播放时间更新高亮
   useEffect(() => {
     if (!parsedLyrics.length) return;
     
-    // 优先使用localStorage的时间，如果不是当前播放歌曲则不高亮
-    let timeToUse = 0;
-    if (isCurrentSong && localPlayerState) {
-      timeToUse = localPlayerState.currentTime || 0;
-    } else if (isCurrentSong && playerState.currentTrack) {
-      timeToUse = playerState.currentTime || 0;
-    } else {
-      // 如果不是当前播放的歌曲，重置高亮状态
+    // 不是正在播放的歌曲时不高亮
+    if (!isCurrentSong) {
       setCurrentLineIndex(-1);
       setCurrentWordIndex(-1);
       return;
     }
-    
-    const currentTime = timeToUse * 1000; // 转换为毫秒
+
+    const currentTime = (playerState.currentTime || 0) * 1000; // 转换为毫秒
     
     // 查找当前行 - 优化算法减少延迟
     let lineIndex = -1;
@@ -403,36 +349,7 @@ const LyricView: React.FC = () => {
     
     setCurrentLineIndex(lineIndex);
     setCurrentWordIndex(wordIndex);
-  }, [currentTime, parsedLyrics, lyricMode, isCurrentSong, localPlayerState, playerState.currentTime]);
-
-  // 监听播放器状态变化 - 增加更频繁的时间更新
-  useEffect(() => {
-    if (localPlayerState) {
-      setCurrentTime(localPlayerState.currentTime || 0);
-    }
-  }, [localPlayerState]);
-
-  // 增加一个更频繁的时间更新机制
-  useEffect(() => {
-    if (!isCurrentSong) return;
-    
-    const updateInterval = setInterval(() => {
-      // 从localStorage重新读取最新的播放时间
-      try {
-        const savedState = localStorage.getItem('playerState');
-        if (savedState) {
-          const parsedState = JSON.parse(savedState);
-          if (parsedState.currentTime !== undefined) {
-            setCurrentTime(parsedState.currentTime);
-          }
-        }
-      } catch (error) {
-        console.warn('更新播放时间失败:', error);
-      }
-    }, 100); // 每100毫秒更新一次时间，提高响应速度
-    
-    return () => clearInterval(updateInterval);
-  }, [isCurrentSong]);
+  }, [parsedLyrics, lyricMode, isCurrentSong, playerState.currentTime]);
 
   // 检测用户手动滚动 - 改进版本
   const handleUserScroll = useCallback(() => {
@@ -565,30 +482,7 @@ const LyricView: React.FC = () => {
       const meta = extractMetadata(lyricData);
       setMetadata(meta);
     }
-  }, [localPlayerState, isCurrentSong, lyricData, extractMetadata, isLyricLoaded]);
-
-  // 监听localStorage变化
-  useEffect(() => {
-    // 初始加载
-    loadPlayerStateFromStorage();
-    
-    // 监听localStorage变化事件
-    const handleStorageChange = (event: StorageEvent) => {
-      if (event.key === 'playerState') {
-        loadPlayerStateFromStorage();
-      }
-    };
-    
-    window.addEventListener('storage', handleStorageChange);
-    
-    // 定期检查播放器状态（兜底机制）- 降低频率
-    const interval = setInterval(loadPlayerStateFromStorage, 2000); // 从1秒改为2秒
-    
-    return () => {
-      window.removeEventListener('storage', handleStorageChange);
-      clearInterval(interval);
-    };
-  }, [loadPlayerStateFromStorage]);
+  }, [lyricData, extractMetadata, isLyricLoaded]);
 
   // 监听当前播放歌曲变化 - 只有歌曲ID真正变化时才触发
   useEffect(() => {
@@ -652,9 +546,9 @@ const LyricView: React.FC = () => {
 
               <div className="flex items-center space-x-2 sm:space-x-3 min-w-0 flex-1">
                 {/* 恢复原有的封面显示 - 移动端隐藏 */}
-                {((isCurrentSong && localPlayerState?.currentTrack?.coverArtPath) || playerState.currentTrack?.coverArtPath) && (
+                {playerState.currentTrack?.coverArtPath && (
                   <img
-                    src={(isCurrentSong && localPlayerState?.currentTrack?.coverArtPath) || playerState.currentTrack?.coverArtPath}
+                    src={playerState.currentTrack?.coverArtPath}
                     alt="封面"
                     className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg object-cover hidden sm:block flex-shrink-0"
                   />
@@ -859,10 +753,10 @@ const LyricView: React.FC = () => {
         <div className="lg:hidden mb-6">
           <div className="flex flex-col items-center">
             <VinylRecord
-              coverUrl={(isCurrentSong && localPlayerState?.currentTrack?.coverArtPath) || playerState.currentTrack?.coverArtPath}
+              coverUrl={playerState.currentTrack?.coverArtPath}
               title={metadata.title || '未知歌曲'}
               artist={metadata.artist || '未知艺术家'}
-              isPlaying={isCurrentSong && (localPlayerState?.isPlaying || playerState.isPlaying)}
+              isPlaying={isCurrentSong && playerState.isPlaying}
               size="md"
               className="shadow-xl"
               onClick={() => {
@@ -897,7 +791,7 @@ const LyricView: React.FC = () => {
                   <>
                     <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
                     <span className="text-xs text-green-500">
-                      {(localPlayerState?.isPlaying || playerState.isPlaying) ? '正在播放' : '已暂停'}
+                      {playerState.isPlaying ? '正在播放' : '已暂停'}
                     </span>
                     {autoScroll && (
                       <span className="text-xs text-blue-500">• 自动跟随</span>
@@ -919,10 +813,10 @@ const LyricView: React.FC = () => {
           <div className="hidden lg:block flex-shrink-0 w-80">
             <div className="sticky top-32">
               <VinylRecord
-                coverUrl={(isCurrentSong && localPlayerState?.currentTrack?.coverArtPath) || playerState.currentTrack?.coverArtPath}
+                coverUrl={playerState.currentTrack?.coverArtPath}
                 title={metadata.title || '未知歌曲'}
                 artist={metadata.artist || '未知艺术家'}
-                isPlaying={isCurrentSong && (localPlayerState?.isPlaying || playerState.isPlaying)}
+                isPlaying={isCurrentSong && playerState.isPlaying}
                 size="lg"
                 className="shadow-2xl"
                 onClick={() => {
@@ -963,7 +857,7 @@ const LyricView: React.FC = () => {
                       <div className="flex items-center space-x-2">
                         <div className="w-3 h-3 bg-green-500 rounded-full animate-pulse"></div>
                         <span className="text-sm text-green-500 font-medium">
-                          {(localPlayerState?.isPlaying || playerState.isPlaying) ? '正在播放' : '已暂停'}
+                          {playerState.isPlaying ? '正在播放' : '已暂停'}
                         </span>
                       </div>
                       
@@ -1025,6 +919,7 @@ const LyricView: React.FC = () => {
                         <div
                           key={index}
                           ref={isActive ? currentLineRef : undefined}
+                          aria-current={isActive ? 'true' : undefined}
                           className={`transition-all duration-500 cursor-pointer px-3 sm:px-6 py-2 sm:py-4 rounded-xl text-center ${
                             isActive
                               ? 'bg-gradient-to-r from-cyber-primary/5 via-cyber-primary/10 to-cyber-primary/5 border-2 border-cyber-primary/30 transform scale-105 sm:scale-110 shadow-2xl shadow-cyber-primary/20'

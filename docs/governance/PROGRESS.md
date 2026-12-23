@@ -1061,3 +1061,46 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS）：`make go-check` 退出码 0。
 **未验证**：真实的 NeteaseCloudMusicApi 代理与网易云账号。cookie 的转发行为依据代理的已知实现，测试里由 httptest 上游代替。
+
+## 批次 35：歌词页只从 PlayerContext 取播放进度（2026-12-24）
+
+**问题**（T-PERF-06）：歌词页与播放器在同一个页面、同一个 PlayerProvider 下，`LyricView` 也已经用 `usePlayer()` 拿到了 `playerState`。可它另外把 localStorage 当作同步通道：
+- 每 100 ms 读取并解析一次 `playerState`；
+- 每 2 s 再完整读取一次；
+- 监听 `storage` 事件（只有其他标签页写入时才会触发）；
+- 高亮、元数据、封面、播放状态都优先取这份读回来的副本，读不到才用 `playerState`。
+
+为了喂这个轮询，PlayerContext 在播放时每 100 ms 做一次"读取、解析、合并进度、序列化、写回"，序列化的是整个播放器状态，包括整张歌单。而每次 timeupdate 引起的状态变化本来就经 50 ms 防抖保存，进度早已在里面。
+
+**改动**：
+- `LyricView`：
+  - 正在播放的歌曲 ID、`isCurrentSong`、进度、封面、播放状态都直接由 `playerState` 推导；
+  - 删除 `localPlayerState`、`currentTime` 等 4 个状态、`loadPlayerStateFromStorage`、两个定时器与 `storage` 监听，以及元数据里的调试日志；
+  - 当前行加 `aria-current="true"`。
+- PlayerContext：删除每 100 ms 一次的读改写，保存只剩"状态变化后防抖 50 ms"这一处。刷新后恢复的进度精度不变，仍取决于 timeupdate 的间隔。
+- e2e harness：
+  - `blockedUrls` 与新增的 `responses` 都改由 CDP Fetch 域实现。`Network.setBlockedURLs` 会在 Fetch 之前拦下请求，替身就无从应答；
+  - 替身响应带与后端相同的 CORS 头：应用与后端不同源，带令牌的请求要先过预检。
+- `openResumedPlayer` 保存的时长从 20 改为 0：原来"等时长大于 19"一开始就成立，等待形同虚设；现在要等恢复路径跳到第 7 秒触发 timeupdate、写回真实时长。
+
+**有意的行为变化**：在另一个标签页打开歌词页，不再跟随第一个标签页的进度。这个路径没有入口（站内都用 `navigate` 进入歌词页），两个标签页的 PlayerProvider 还会互相覆盖同一个 `playerState`；同一页面内的行为不变。正在播放的歌曲变化后，自动切换歌词从至多 2 s 后变为立即。
+
+**测试**："歌词页按播放器的进度高亮，播放时不轮询 localStorage"。
+- 做法：
+  - 用替身应答 `/api/netease/lyric/new`；
+  - 从第 1 秒恢复，点播放，等第三行（第 4 秒）获得 `aria-current`；
+  - 统计这段时间里 `playerState` 的读写次数与 timeupdate 次数。
+- 断言：读取 0 次；写入不超过 timeupdate 次数加 2。
+- 实测：timeupdate 约 10 次/秒，写入与之相等。
+- 变异（3 个，全部被抓住，还原后 `cmp` 一致）：
+  - 歌词页恢复 100 ms 轮询：读取 29 次；
+  - 播放器恢复 100 ms 读改写：读取 28 次；
+  - 高亮不看进度：第三行等待超时。
+
+**验证**（本机 macOS，负载 4.9–6.8）：`make web-check` 退出码 0，`make web-e2e` 14/14 通过。
+
+**新记录**：
+- T-PERF-07：进度随 timeupdate 保存，约 10 次/秒序列化整张歌单。
+- T-PERF-08：timeupdate 让整个 PlayerProvider 子树约 10 次/秒重渲染。
+- T-WEB-20：播放地址由两条路径各自推导，`Track` 有两个流地址字段。
+- T-WEB-21：歌词页打开时歌词与详情各请求两次。

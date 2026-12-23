@@ -259,6 +259,44 @@ const tests = [
     },
   },
   {
+    name: '歌词页按播放器的进度高亮，播放时不轮询 localStorage',
+    async run({ chrome, app, fixtures }) {
+      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', hlsPlaylistUrl: `${fixtures}/streams/netease/2/playlist.m3u8`, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 1, duration: 0, playMode: 'sequential', playlist: [track] };
+      const lyric = { code: 200, lrc: { version: 1, lyric: ['[00:00.00]第一行', '[00:02.00]第二行', '[00:04.00]第三行', '[00:30.00]末行'].join('\n') } };
+      // 统计 playerState 的读写次数与 timeupdate 次数（播放器每次 timeupdate 更新一次状态）
+      const countStorage = `window.__counts = { get: 0, set: 0, timeupdate: 0 };
+        const { getItem, setItem } = Storage.prototype;
+        Storage.prototype.getItem = function (key) { if (key === 'playerState') window.__counts.get++; return getItem.call(this, key); };
+        Storage.prototype.setItem = function (key, value) { if (key === 'playerState') window.__counts.set++; return setItem.call(this, key, value); };
+        const { addEventListener } = EventTarget.prototype;
+        EventTarget.prototype.addEventListener = function (type, listener, options) {
+          const counted = type === 'timeupdate' ? function (event) { window.__counts.timeupdate++; return listener.call(this, event); } : listener;
+          return addEventListener.call(this, type, counted, options);
+        };`;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/netease/lyric/new?id=2', body: lyric }],
+        initScript: countStorage + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/lyric/2`);
+      await page.waitFor(`document.body.innerText.includes('第二行') && !!document.querySelector('button[aria-label="播放"]')`, '歌词与播放按钮渲染');
+      // 恢复路径跳到第 1 秒触发 timeupdate，时长随之写回
+      await page.waitFor(`${storedPlayer}?.duration > 29`, '恢复的音源加载出元数据');
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      await page.waitFor(`document.querySelector('[aria-current="true"]')?.innerText.includes('第一行')`, '开始播放后高亮第一行');
+      const before = await page.evaluate('({ ...window.__counts })');
+      await page.waitFor(`document.querySelector('[aria-current="true"]')?.innerText.includes('第三行')`, '播到第 4 秒高亮第三行', 10000);
+      const after = await page.evaluate('({ ...window.__counts })');
+      const [reads, writes, updates] = ['get', 'set', 'timeupdate'].map((k) => after[k] - before[k]);
+      assert(reads === 0, `播放期间读取了 ${reads} 次 playerState（应为 0：进度来自 PlayerContext）`);
+      // 每次状态变化至多保存一次；原先另有每 100ms 一次的读改写
+      assert(writes <= updates + 2, `播放期间写入 ${writes} 次 playerState，timeupdate 只有 ${updates} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '流不存在的歌：提示无法播放，不留下未处理的异常',
     async run({ chrome, app, backendLog }) {
       const since = backendLog.length;
@@ -334,7 +372,8 @@ async function openAsBackend(chrome, app, backend) {
 // 模拟刷新：已登录，上次播放夹具 A 到第 7 秒；返回时恢复的音源已加载出元数据。
 async function openResumedPlayer(chrome, app, fixtures) {
   const track = { id: 1, title: 'fixture-a', artist: 'e2e', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 };
-  const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 20, playMode: 'sequential', playlist: [track] };
+  // duration 存为 0：恢复路径跳到第 7 秒触发 timeupdate 才写回真实时长，下面的等待才有意义
+  const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [track] };
   const page = await chrome.newPage({
     blockedUrls,
     initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),

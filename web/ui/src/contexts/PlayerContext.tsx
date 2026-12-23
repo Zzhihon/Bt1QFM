@@ -119,7 +119,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
   });
   
-  // 监听playerState变化，保存到localStorage - 使用防抖避免过于频繁的写入
+  // 保存到 localStorage，刷新后恢复歌曲、歌单与进度。播放中每次 timeupdate 都会改变状态，进度随之保存，
+  // 防抖只合并同一时刻的多次改动
   useEffect(() => {
     const timeoutId = setTimeout(() => {
       localStorage.setItem('playerState', JSON.stringify(playerState));
@@ -128,34 +129,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return () => clearTimeout(timeoutId);
   }, [playerState]);
 
-  // 新增：高频更新localStorage中的播放时间
-  useEffect(() => {
-    if (!playerState.isPlaying || !playerState.currentTrack) return;
-    
-    const updateInterval = setInterval(() => {
-      if (audioRef.current && !isNaN(audioRef.current.currentTime)) {
-        const currentTime = audioRef.current.currentTime;
-        
-        // 只更新localStorage，不触发状态更新以避免重渲染
-        try {
-          const savedState = localStorage.getItem('playerState');
-          if (savedState) {
-            const parsedState = JSON.parse(savedState);
-            const updatedState = {
-              ...parsedState,
-              currentTime: currentTime,
-              duration: audioRef.current.duration || parsedState.duration
-            };
-            localStorage.setItem('playerState', JSON.stringify(updatedState));
-          }
-        } catch (error) {
-          console.warn('更新localStorage播放时间失败:', error);
-        }
-      }
-    }, 100); // 每100ms更新一次播放时间到localStorage
-    
-    return () => clearInterval(updateInterval);
-  }, [playerState.isPlaying, playerState.currentTrack]);
   
   // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）
   useEffect(() => {

@@ -153,24 +153,47 @@ class Page {
   exceptions = [];
   #waiters = [];
 
-  static async open(cdp, { initScript, blockedUrls = [] } = {}) {
+  // blockedUrls：拦下这些 URL（CDP 通配符，* 匹配任意串），请求以 BlockedByClient 失败；
+  // responses：[{ urlPattern, body }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls。
+  // 两者都经 Fetch 域实现：Network.setBlockedURLs 会在 Fetch 之前拦下请求，替身就无从应答。
+  static async open(cdp, { initScript, blockedUrls = [], responses = [] } = {}) {
     const { browserContextId } = await cdp.send('Target.createBrowserContext');
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-    const page = new Page(cdp, sessionId, browserContextId);
+    const page = new Page(cdp, sessionId, browserContextId, responses);
     await page.send('Network.enable');
     await page.send('Runtime.enable');
     await page.send('Page.enable');
-    if (blockedUrls.length) await page.send('Network.setBlockedURLs', { urls: blockedUrls });
     if (initScript) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
+    const patterns = [...responses.map(({ urlPattern }) => urlPattern), ...blockedUrls];
+    if (patterns.length) await page.send('Fetch.enable', { patterns: patterns.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
     return page;
   }
 
-  constructor(cdp, sessionId, browserContextId) {
+  constructor(cdp, sessionId, browserContextId, responses) {
     this.cdp = cdp;
     this.sessionId = sessionId;
     this.browserContextId = browserContextId;
+    const stubs = responses.map(({ urlPattern, body }) => ({ match: wildcard(urlPattern), body }));
     cdp.onEvent(sessionId, ({ method, params }) => {
+      if (method === 'Fetch.requestPaused') {
+        const stub = stubs.find(({ match }) => match.test(params.request.url));
+        if (!stub) {
+          this.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' });
+          return;
+        }
+        this.send('Fetch.fulfillRequest', {
+          requestId: params.requestId,
+          responseCode: 200,
+          // 与后端的 CORS 中间件一致：应用与后端不同源，带令牌的请求还要先过预检
+          responseHeaders: [
+            { name: 'Content-Type', value: 'application/json' },
+            { name: 'Access-Control-Allow-Origin', value: '*' },
+            { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
+          ],
+          body: Buffer.from(JSON.stringify(stub.body)).toString('base64'),
+        });
+      }
       if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type });
       if (method === 'Runtime.exceptionThrown') this.exceptions.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
       const ready = this.#waiters.filter((w) => w.method === method);
@@ -218,6 +241,10 @@ class Page {
 }
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// CDP 的 URL 通配符（* 匹配任意串）转成正则
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const wildcard = (pattern) => new RegExp('^' + pattern.split('*').map(escapeRegExp).join('.*') + '$');
 
 function withTimeout(promise, ms, label) {
   let timer;
