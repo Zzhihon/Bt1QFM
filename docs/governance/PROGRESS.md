@@ -258,3 +258,21 @@ deadcode 从治理开始时的 58 个降到 0。
 **防回归**：`make go-dead`（`deadcode@v0.38.0`，与 go 1.24 兼容）纳入 `make go-check`，输出非空即失败（已用探针函数验证）。
 
 **验证**：`go build`、`go vet`、`golangci-lint run --default=none -E unused`（0 issues）、`go test -race -count=1 ./...` 均通过。
+
+## 批次 8：搜索的动态封面改为有界并发（2026-12-23）
+
+**问题**：`HandleSearch` 对每条结果串行调用一次 `GetDynamicCover`，搜索延迟 = N × 上游 RTT。
+`RoomPlaylist` 每次搜索 `limit=20`，即 20 个串行往返，而它根本不用 `videoUrl`；`BotView` 只用第一条。
+
+**改动**：先按搜索顺序填好结果切片，再由 `fillDynamicCovers` 以最多 `dynamicCoverConcurrency = 8` 个并发请求补封面，
+每个 goroutine 只写自己的下标，顺序天然不变；单首失败仍只记日志。接口字段与语义不变。顺手删除文件头的注释掉的 import 与孤立注释。
+
+**测试**：`core/netease/netease_handler_test.go` 用本地 HTTP 服务按网易云代理协议应答 `/search` 与 `/song/dynamic/cover`
+（每次 100ms），驱动真实的 `HandleSearch`：断言顺序、失败的那首为空、峰值并发在 2..8、总耗时低于串行的一半
+（实测 0.32s，串行 2s）。变异验证：并发改为 1 → 失败；去掉信号量 → 峰值 20，失败。
+
+**验证限制**：没有对真实网易云 API 代理联调（本机未运行该服务，也不应把请求打到外部）；协议形状取自 `song.go` 的解码结构。
+
+**验证**：`make go-check` 退出码 0（本机）。
+
+**遗留**：T-PERF-05——前端为补专辑封面对每条结果再请求一次 `/song/detail`。

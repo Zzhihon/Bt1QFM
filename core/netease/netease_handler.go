@@ -2,19 +2,21 @@ package netease
 
 import (
 	"bytes"
-	// "context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"Bt1QFM/config"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
-	// "Bt1QFM/storage"
-	// "github.com/minio/minio-go/v7"
 )
+
+// dynamicCoverConcurrency 是单次搜索同时向上游请求动态封面的上限：
+// 足以把 20 条结果的等待从 20 个 RTT 压到 3 个，又不至于把上游代理打满。
+const dynamicCoverConcurrency = 8
 
 // NeteaseHandler 处理网易云音乐相关的请求
 type NeteaseHandler struct {
@@ -93,39 +95,25 @@ func (h *NeteaseHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 
 	logger.Info("[HandleSearch] 搜索成功", logger.Int("songs_count", len(result.Songs)))
 
-	// 转换结果格式
 	response := SearchResponse{
 		Success: true,
-		Data:    make([]SearchSongItem, 0, len(result.Songs)),
+		Data:    make([]SearchSongItem, len(result.Songs)),
 	}
-
-	for _, song := range result.Songs {
-		// 获取艺术家名称
+	for i, song := range result.Songs {
 		artistNames := make([]string, len(song.Artists))
-		for i, artist := range song.Artists {
-			artistNames[i] = artist.Name
+		for j, artist := range song.Artists {
+			artistNames[j] = artist.Name
 		}
-
-		logger.Debug("[HandleSearch] 处理歌曲", logger.String("name", song.Name), logger.Int64("id", song.ID))
-
-		// 获取动态封面
-		videoURL, err := h.client.GetDynamicCover(fmt.Sprintf("%d", song.ID))
-		if err != nil {
-			logger.Warn("[HandleSearch] 获取动态封面失败", logger.Int64("song_id", song.ID), logger.ErrorField(err))
-			// 继续处理，不中断流程
-		}
-
-		item := SearchSongItem{
+		response.Data[i] = SearchSongItem{
 			ID:       song.ID,
 			Name:     song.Name,
 			Artists:  artistNames,
 			Album:    song.Album.Name,
 			Duration: song.Duration,
 			PicURL:   song.Album.PicURL,
-			VideoURL: videoURL,
 		}
-		response.Data = append(response.Data, item)
 	}
+	h.fillDynamicCovers(response.Data)
 
 	// 返回结果
 	w.Header().Set("Content-Type", "application/json")
@@ -133,7 +121,27 @@ func (h *NeteaseHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	logger.Info("[HandleSearch] 搜索请求处理完成")
 }
 
-// HandleCommand 处理命令请求
+// fillDynamicCovers 以有限并发为每首歌补上动态封面，结果顺序不变。
+// 动态封面只是锦上添花：单首失败只记日志，不影响整个搜索结果。
+func (h *NeteaseHandler) fillDynamicCovers(items []SearchSongItem) {
+	sem := make(chan struct{}, dynamicCoverConcurrency)
+	var wg sync.WaitGroup
+	for i := range items {
+		item := &items[i]
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			videoURL, err := h.client.GetDynamicCover(strconv.FormatInt(item.ID, 10))
+			if err != nil {
+				logger.Warn("[HandleSearch] 获取动态封面失败", logger.Int64("song_id", item.ID), logger.ErrorField(err))
+				return
+			}
+			item.VideoURL = videoURL
+		}()
+	}
+	wg.Wait()
+}
 
 // HandleSongDetail handles requests for Netease song details.
 func (h *NeteaseHandler) HandleSongDetail(w http.ResponseWriter, r *http.Request) {

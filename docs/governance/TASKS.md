@@ -32,7 +32,8 @@
 
 | ID | P | 状态 | 问题 | 方案 |
 |---|---|---|---|---|
-| T-PERF-01 | P1 | TODO | `/api/netease/search` 对每条结果串行请求一次动态封面：延迟 = N × RTT（limit 最大 50） | 有界并发获取，结果顺序不变 |
+| T-PERF-01 | P1 | DONE | `/api/netease/search` 对每条结果串行请求一次动态封面：延迟 = N × RTT（limit 最大 50） | 有界并发获取，结果顺序不变（批次 8，上限 8 并发） |
+| T-PERF-05 | P2 | TODO | 搜索走上游 `/search`，结果缺专辑封面；`RoomPlaylist` 因此对 20 条结果各发一次 `/song/detail`（前端 N+1） | 后端改用返回 `al.picUrl` 的 `/cloudsearch` 或一次批量 detail；需对真实网易云代理验证字段后再改 |
 | T-PERF-02 | P1 | TODO | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02 |
 | T-PERF-03 | P2 | TODO | 每条 `master_report`（每房间每 5 s）与每次切歌都查一次 MySQL 取房间，只为拿到几乎不变的 `OwnerID` | 房间元数据按房间缓存在内存，转让房主/解散时失效 |
 | T-PERF-04 | P2 | TODO | 预热服务每 5 s `SCAN room:*:playback` 全量轮询 | 由 `master_report` 进度事件触发预热 |
