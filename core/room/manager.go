@@ -668,7 +668,7 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 			Album:    song.Album.Name,
 			Duration: song.Duration,
 			CoverURL: coverURL,
-			HLSURL:   fmt.Sprintf("/streams/netease/%d/playlist.m3u8", song.ID),
+			HLSURL:   model.NeteaseStream(song.ID).PlaylistURL(),
 			Source:   "netease",
 		})
 	}

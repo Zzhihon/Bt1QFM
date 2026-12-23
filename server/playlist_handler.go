@@ -96,7 +96,7 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 				"artist":         item.Artist,
 				"album":          item.Album,
 				"position":       item.Position,
-				"hlsPlaylistUrl": fmt.Sprintf("/streams/netease/%d/playlist.m3u8", item.NeteaseID),
+				"hlsPlaylistUrl": model.NeteaseStream(item.NeteaseID).PlaylistURL(),
 			})
 			continue
 		}
@@ -128,7 +128,7 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 				"album":          track.Album,
 				"position":       item.Position,
 				"coverArtPath":   track.CoverArtPath,
-				"hlsPlaylistUrl": fmt.Sprintf("/streams/%d/playlist.m3u8", track.ID),
+				"hlsPlaylistUrl": model.LocalStream(track.ID).PlaylistURL(),
 			})
 		} else {
 			// 如果track为nil，使用播放列表项的基本信息
@@ -201,7 +201,7 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 		if song == nil {
 			log.Printf("[AddToPlaylistHandler] 网易云音乐歌曲不存在，尝试使用请求数据创建记录 (ID: %d)", requestData.NeteaseID)
 			// 当数据库中不存在时，尝试插入一条简单记录，保证后续播放功能正常
-			hlsPath := fmt.Sprintf("/streams/netease/%d/playlist.m3u8", requestData.NeteaseID)
+			hlsPath := model.NeteaseStream(requestData.NeteaseID).PlaylistURL()
 			newSong := &model.NeteaseSongDB{
 				ID:              requestData.NeteaseID,
 				Title:           requestData.Title,

@@ -130,7 +130,7 @@ func (c *Client) RecordSong(songID, fileURL string) error {
 		Album:           truncateChars(detail.Album.Name),
 		FilePath:        filePath,
 		CoverArtPath:    coverArtPath,
-		HLSPlaylistPath: fmt.Sprintf("/streams/netease/%s/playlist.m3u8", songID),
+		HLSPlaylistPath: model.NeteaseStream(id).PlaylistURL(),
 		Duration:        float64(detail.Duration) / 1000.0,
 	}
 

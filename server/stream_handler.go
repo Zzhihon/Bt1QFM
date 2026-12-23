@@ -1,13 +1,12 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"Bt1QFM/core/audio"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 )
 
 // StreamHandler 处理 HLS 流媒体请求
@@ -20,66 +19,42 @@ func NewStreamHandler(streamProcessor *audio.StreamProcessor) *StreamHandler {
 	return &StreamHandler{streamProcessor: streamProcessor}
 }
 
-// streamRequest 封装请求参数
+// streamRequest 是一次流文件请求：哪路流的哪个文件
 type streamRequest struct {
-	streamID  string
-	fileName  string
-	isNetease bool
-}
-
-// parseStreamPath 解析流媒体路径
-// 格式: /streams/[netease/]streamID/filename
-func parseStreamPath(urlPath string) (*streamRequest, error) {
-	path := strings.TrimPrefix(urlPath, "/streams/")
-	parts := strings.Split(path, "/")
-
-	switch {
-	case len(parts) >= 3 && parts[0] == "netease":
-		return &streamRequest{
-			streamID:  parts[1],
-			fileName:  parts[2],
-			isNetease: true,
-		}, nil
-	case len(parts) >= 2:
-		return &streamRequest{
-			streamID:  parts[0],
-			fileName:  parts[1],
-			isNetease: false,
-		}, nil
-	default:
-		return nil, fmt.Errorf("invalid stream path: %s", urlPath)
-	}
+	key      model.StreamKey
+	fileName string
 }
 
 // ServeHTTP 实现 http.Handler 接口
 func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	req, err := parseStreamPath(r.URL.Path)
+	key, fileName, err := model.ParseStreamPath(r.URL.Path)
 	if err != nil {
 		http.Error(w, "Invalid stream path", http.StatusBadRequest)
 		return
 	}
+	req := &streamRequest{key: key, fileName: fileName}
 
 	// 正在处理中的歌曲
-	if h.streamProcessor.IsProcessing(req.streamID) {
+	if h.streamProcessor.IsProcessing(req.key.ID) {
 		h.handleProcessingStream(w, req)
 		return
 	}
 
 	// 尝试直接获取已存在的文件
-	data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
+	data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 	if err == nil {
 		h.writeStreamResponse(w, data, contentType, false)
 		return
 	}
 
 	// 网易云歌曲未找到，触发重新处理
-	if req.isNetease && req.fileName == "playlist.m3u8" {
+	if req.key.Netease && req.fileName == model.StreamPlaylistName {
 		h.handleNeteaseReprocess(w, req)
 		return
 	}
 
 	logger.Warn("获取流分片失败",
-		logger.String("streamId", req.streamID),
+		logger.String("streamId", req.key.ID),
 		logger.String("fileName", req.fileName),
 		logger.ErrorField(err))
 	http.Error(w, "File not found", http.StatusNotFound)
@@ -87,7 +62,7 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // handleProcessingStream 处理正在转码中的流请求
 func (h *StreamHandler) handleProcessingStream(w http.ResponseWriter, req *streamRequest) {
-	if req.fileName == "playlist.m3u8" {
+	if req.fileName == model.StreamPlaylistName {
 		h.handleProgressivePlaylist(w, req)
 		return
 	}
@@ -98,7 +73,7 @@ func (h *StreamHandler) handleProcessingStream(w http.ResponseWriter, req *strea
 
 // handleProgressivePlaylist 处理渐进式播放列表请求
 func (h *StreamHandler) handleProgressivePlaylist(w http.ResponseWriter, req *streamRequest) {
-	hlsState := audio.GetProgressiveHLSManager().GetState(req.streamID)
+	hlsState := audio.GetProgressiveHLSManager().GetState(req.key.ID)
 
 	// 已有足够分片可用，直接返回（智能判断）
 	if hlsState != nil && hlsState.HasEnoughSegmentsToPlay() {
@@ -108,10 +83,10 @@ func (h *StreamHandler) handleProgressivePlaylist(w http.ResponseWriter, req *st
 
 	// 等待足够分片生成（最多 15 秒）
 	logger.Info("等待足够分片生成...",
-		logger.String("streamId", req.streamID),
-		logger.Bool("isNetease", req.isNetease))
+		logger.String("streamId", req.key.ID),
+		logger.Bool("isNetease", req.key.Netease))
 
-	if hlsState = h.waitForPlayable(req.streamID, 15*time.Second); hlsState != nil {
+	if hlsState = h.waitForPlayable(req.key.ID, 15*time.Second); hlsState != nil {
 		h.writeM3U8Response(w, hlsState)
 		return
 	}
@@ -120,19 +95,19 @@ func (h *StreamHandler) handleProgressivePlaylist(w http.ResponseWriter, req *st
 	}
 
 	logger.Warn("等待分片超时",
-		logger.String("streamId", req.streamID))
+		logger.String("streamId", req.key.ID))
 	http.Error(w, "Processing in progress, please retry", http.StatusAccepted)
 }
 
 // handleSegmentRequest 处理分片请求
 func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, req *streamRequest) {
 	logger.Info("检测到歌曲正在处理中，尝试获取已完成分片",
-		logger.String("streamId", req.streamID),
+		logger.String("streamId", req.key.ID),
 		logger.String("fileName", req.fileName),
-		logger.Bool("isNetease", req.isNetease))
+		logger.Bool("isNetease", req.key.Netease))
 
 	// 先尝试直接获取
-	data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
+	data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 	if err == nil {
 		h.writeStreamResponse(w, data, contentType, false)
 		return
@@ -140,7 +115,7 @@ func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, req *streamR
 
 	// 短暂等待分片就绪（最多 3 秒）
 	logger.Info("分片尚未就绪，短暂等待",
-		logger.String("streamId", req.streamID),
+		logger.String("streamId", req.key.ID),
 		logger.String("fileName", req.fileName))
 
 	data, contentType = h.waitForSegment(req, 3*time.Second)
@@ -150,22 +125,22 @@ func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, req *streamR
 	}
 
 	logger.Warn("等待分片超时",
-		logger.String("streamId", req.streamID),
+		logger.String("streamId", req.key.ID),
 		logger.String("fileName", req.fileName))
 	http.Error(w, "Segment not ready", http.StatusNotFound)
 }
 
 // handleNeteaseReprocess 网易云歌曲的流不存在：启动（或等待已在进行的）处理，并渐进式返回播放列表
 func (h *StreamHandler) handleNeteaseReprocess(w http.ResponseWriter, req *streamRequest) {
-	if h.streamProcessor.StartNetease(req.streamID) {
-		logger.Info("网易云歌曲资源未找到，开始处理", logger.String("streamId", req.streamID))
+	if h.streamProcessor.StartNetease(req.key.ID) {
+		logger.Info("网易云歌曲资源未找到，开始处理", logger.String("streamId", req.key.ID))
 	} else {
-		logger.Info("歌曲正在被其他请求处理，等待其结果", logger.String("streamId", req.streamID))
+		logger.Info("歌曲正在被其他请求处理，等待其结果", logger.String("streamId", req.key.ID))
 	}
 
-	if hlsState := h.waitForPlayable(req.streamID, 30*time.Second); hlsState != nil {
+	if hlsState := h.waitForPlayable(req.key.ID, 30*time.Second); hlsState != nil {
 		logger.Info("渐进式播放：分片已就绪",
-			logger.String("streamId", req.streamID),
+			logger.String("streamId", req.key.ID),
 			logger.Int("segmentCount", hlsState.GetCompletedSegmentCount()),
 			logger.Bool("isComplete", !hlsState.IsProcessing()))
 		h.writeM3U8Response(w, hlsState)
@@ -198,7 +173,7 @@ func (h *StreamHandler) waitForPlayable(streamID string, timeout time.Duration) 
 
 // serveStored 从存储层读取请求的文件并写回；不存在时返回 false 且不写任何内容
 func (h *StreamHandler) serveStored(w http.ResponseWriter, req *streamRequest) bool {
-	data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
+	data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 	if err != nil {
 		return false
 	}
@@ -214,7 +189,7 @@ func (h *StreamHandler) waitForSegment(req *streamRequest, timeout time.Duration
 
 	for time.Now().Before(deadline) {
 		<-ticker.C
-		data, contentType, err := h.streamProcessor.StreamGet(req.streamID, req.fileName, req.isNetease)
+		data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 		if err == nil {
 			return data, contentType
 		}

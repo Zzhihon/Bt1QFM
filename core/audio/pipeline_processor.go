@@ -16,6 +16,7 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 	"Bt1QFM/storage"
 
 	"github.com/fsnotify/fsnotify"
@@ -34,7 +35,6 @@ type PipelineProcessor struct {
 // 分片时长与文件命名：ffmpeg 参数、渐进式播放列表、存储键共用。
 const (
 	hlsSegmentSeconds = 4
-	hlsPlaylistName   = "playlist.m3u8"
 	hlsSegmentPattern = "segment_%03d.ts"
 )
 
@@ -141,10 +141,10 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 		run.watchSegments(ctx, watcher)
 	}()
 
-	outputM3U8 := filepath.Join(tempDir, hlsPlaylistName)
+	outputM3U8 := filepath.Join(tempDir, model.StreamPlaylistName)
 	segmentPattern := filepath.Join(tempDir, hlsSegmentPattern)
 	duration, ffmpegErr := p.ffmpeg.ProcessToHLS(ctx, inputPath, outputM3U8, segmentPattern,
-		streamBaseURL(streamID, isNetease), hlsSegmentSeconds)
+		model.StreamKey{ID: streamID, Netease: isNetease}.BaseURL(), hlsSegmentSeconds)
 
 	// ffmpeg 已退出：所有分片都已关闭。停止监听，再用一次目录扫描投递其余分片（含最后一个）
 	watcher.Close()
@@ -307,12 +307,12 @@ func (r *pipelineRun) persistPlaylist(ctx context.Context) {
 		return
 	}
 
-	data, err := os.ReadFile(filepath.Join(r.tempDir, hlsPlaylistName))
+	data, err := os.ReadFile(filepath.Join(r.tempDir, model.StreamPlaylistName))
 	if err != nil {
 		logger.Warn("读取最终播放列表失败", logger.String("streamId", r.streamID), logger.ErrorField(err))
 		return
 	}
-	r.p.storeStreamFile(ctx, r.streamID, hlsPlaylistName, data, r.isNetease)
+	r.p.storeStreamFile(ctx, r.streamID, model.StreamPlaylistName, data, r.isNetease)
 }
 
 // parseSegmentIndex 从分片文件名解析索引
@@ -355,10 +355,7 @@ func (p *PipelineProcessor) uploadToMinIO(ctx context.Context, streamID, fileNam
 		return false
 	}
 
-	minioPath := fmt.Sprintf("streams/%s/%s", streamID, fileName)
-	if isNetease {
-		minioPath = fmt.Sprintf("streams/netease/%s/%s", streamID, fileName)
-	}
+	minioPath := model.StreamKey{ID: streamID, Netease: isNetease}.ObjectKey(fileName)
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

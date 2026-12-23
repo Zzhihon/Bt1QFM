@@ -15,6 +15,7 @@ import (
 
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
+	"Bt1QFM/model"
 	"Bt1QFM/storage"
 
 	"github.com/fsnotify/fsnotify"
@@ -183,7 +184,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		t.Fatalf("连续可播放分片 %d != 磁盘分片数 %d", got, len(files))
 	}
 
-	playlist, ok := readObject(t, "streams/netease/"+streamID+"/"+hlsPlaylistName)
+	playlist, ok := readObject(t, "streams/netease/"+streamID+"/"+model.StreamPlaylistName)
 	if !ok {
 		t.Fatal("最终播放列表未持久化到 MinIO")
 	}
@@ -217,7 +218,7 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 	cfg := useMinIO(t)
 
 	tempDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(tempDir, hlsPlaylistName), []byte("#EXTM3U\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tempDir, model.StreamPlaylistName), []byte("#EXTM3U\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	newRun := func(streamID string) *pipelineRun {
@@ -229,12 +230,12 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 	failedRun := newRun("incomplete")
 	failedRun.failed = 1
 	failedRun.persistPlaylist(context.Background())
-	if _, ok := readObject(t, "streams/incomplete/"+hlsPlaylistName); ok {
+	if _, ok := readObject(t, "streams/incomplete/"+model.StreamPlaylistName); ok {
 		t.Fatal("有分片失败时不应保存播放列表")
 	}
 
 	newRun("complete").persistPlaylist(context.Background())
-	if _, ok := readObject(t, "streams/complete/"+hlsPlaylistName); !ok {
+	if _, ok := readObject(t, "streams/complete/"+model.StreamPlaylistName); !ok {
 		t.Fatal("分片齐全时应保存播放列表")
 	}
 }

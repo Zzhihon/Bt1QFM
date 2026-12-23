@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 )
 
 // 开始播放所需的最小连续分片数：转码完成时 1 个即可，转码中留 2 个作为缓冲。
@@ -44,7 +45,7 @@ func NewProgressiveHLSManager() *ProgressiveHLSManager {
 func (m *ProgressiveHLSManager) CreateState(streamID string, isNetease bool, segmentDuration float64) *ProgressiveHLSState {
 	state := &ProgressiveHLSState{
 		streamID:        streamID,
-		baseURL:         streamBaseURL(streamID, isNetease),
+		baseURL:         model.StreamKey{ID: streamID, Netease: isNetease}.BaseURL(),
 		segmentDuration: segmentDuration,
 		durations:       make(map[int]float64),
 	}
@@ -71,14 +72,6 @@ func (m *ProgressiveHLSManager) RemoveState(streamID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.states, streamID)
-}
-
-// streamBaseURL 是播放列表里分片 URL 的前缀，与 ffmpeg 的 -hls_base_url 保持一致。
-func streamBaseURL(streamID string, isNetease bool) string {
-	if isNetease {
-		return fmt.Sprintf("/streams/netease/%s/", streamID)
-	}
-	return fmt.Sprintf("/streams/%s/", streamID)
 }
 
 // AddSegment 登记一个已可读取的分片

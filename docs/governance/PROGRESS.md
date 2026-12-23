@@ -422,3 +422,19 @@ effect 依赖补上 `authToken`；保留的 `console.error`/`warn` 不再附带�
 **验证限制**：`RecordSong` 的写库路径需要 MySQL，本机未运行，未做测试。
 
 **验证**：`make go-check` 退出码 0（本机）。
+
+## 批次 15：流路径约定只有一份实现（2026-12-23）
+
+**问题**（T-AUD-05）："/streams/[netease/]<id>/<file>" 这条对外约定——前端播放 URL、数据库里存的 hls 路径、MinIO 对象键、
+ffmpeg 的 `-hls_base_url` 都依赖它——在 Go 端 7 个文件里手拼了 13 次，解析（`parseStreamPath`）又单独写在 `server`。
+
+**改动**：`model/stream.go` 新增值类型 `StreamKey{ID, Netease}`：`BaseURL`、`PlaylistURL`、`ObjectKey` 构造，`ParseStreamPath` 解析，
+`StreamPlaylistName`、`StreamURLPrefix` 常量；13 处调用方全部迁移，`core/audio` 的 `streamBaseURL`、`hlsPlaylistName` 与 `server` 的 `parseStreamPath` 删除，
+`streamRequest` 直接持有 `StreamKey`。启动日志里写死的 `http://localhost:8080/streams/{track_id}/playlist.m3u8` 改为输出前缀。路径格式逐字不变。
+
+**防回归**：`model/stream_test.go` 逐字锁定两类流的 URL 与对象键，并验证解析是构造的逆运算；
+archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外的生产代码出现含 `streams/` 的字符串字面量（已用探针验证）。
+
+**遗留**：前端仍有约 24 处手拼（T-WEB-02）。
+
+**验证**：`make go-check` 退出码 0（本机，含真实 ffmpeg + MinIO 的流水线测试：对象键由 `StreamKey` 派生后，测试按原字面路径读回全部分片）。

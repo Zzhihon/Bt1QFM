@@ -48,7 +48,7 @@
 | T-AUD-02 | P2 | DONE | `MP3Processor` 预处理 worker 池（`PreprocessSong`/`OptimizeMP3`/`worker`）无调用方 | 批次 6：整个 `mp3_processor.go` 删除，锁表职责由 `processing_locks.go` 承担 |
 | T-AUD-03 | P2 | DONE | ffmpeg HLS 转码有 4 份参数不同的实现：`FFmpegProcessor.ProcessToHLS`、`MP3Processor.ProcessToHLS`、`PipelineProcessor.ProcessToHLSWithProgress`、`ws_stream.go` | 批次 6、9：只剩 `FFmpegProcessor.ProcessToHLS` 一份（`MP3Processor`、`ProcessToHLSWithProgress`、`ws_stream.go` 均已删除） |
 | T-AUD-04 | P2 | DONE | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 批次 3 合并 worker；批次 6 删除 `MP3Processor` 后 ffprobe 只剩 `GetAudioDuration` 一份 |
-| T-AUD-05 | P2 | DOING | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型；批次 3 已把 `core/audio` 内的 Content-Type 收敛为 `streamContentType`、URL 前缀收敛为 `streamBaseURL` |
+| T-AUD-05 | P2 | DONE | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 批次 15：Go 端由 `model.StreamKey` 唯一构造与解析（`BaseURL`/`PlaylistURL`/`ObjectKey`/`ParseStreamPath`），13 处拼接收敛，archtest 禁止其他地方出现 `streams/` 字面量；前端见 T-WEB-02 |
 | T-AUD-06 | P2 | DONE | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 批次 6、9：只剩 `StreamProcessor.downloadToTemp`（带 ctx、超时、状态码检查，失败不留临时文件） |
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
 | T-NET-02 | P2 | DONE | `GetSongURL` 隐式写 `netease_song` 表 | 显式化——批次 14：`GetSongURL` 只做一次上游查询；元数据入库拆为 `RecordSong`，由组装根在后台调用 |
@@ -68,3 +68,4 @@
 | T-TOOL-02 | P3 | DONE | `frontend-deploy.yml` 仍用非 immutable 安装（`YARN_ENABLE_IMMUTABLE_INSTALLS: false`） | 改为 `make web-install` / `make web-check`，与 CI 同一入口 |
 | T-TOOL-03 | P3 | DONE | `.air.toml`（Windows 专用路径）与 `reflex.conf` 两套热重载配置 | 删除 `.air.toml`（`go.exe`、`tmp\\` 路径，自 2025-05 未改动），保留跨平台的 `reflex.conf` |
 | T-WEB-01 | P1 | DONE | 前端 `tsc --noEmit` 基线 90 个错误，构建不做类型检查 | 批次 4 清零，`make web-check` 先 typecheck 再 build |
+| T-WEB-02 | P2 | TODO | 前端 9 个文件约 24 处手拼 `/streams/[netease/]<id>/playlist.m3u8`，`netease_`/`local_` 前缀的剥离也各写一份 | `web/ui/src` | 一个 `streamUrl(source, id)` 与一个房间 `songId` 解析函数，调用方迁移后删除手拼 |

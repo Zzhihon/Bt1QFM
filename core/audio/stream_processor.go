@@ -15,6 +15,7 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 	"Bt1QFM/storage"
 
 	"github.com/minio/minio-go/v7"
@@ -97,7 +98,7 @@ func (sp *StreamProcessor) run(streamID string, job func(ctx context.Context) er
 
 // processNetease 下载网易云歌曲到临时文件并转码；流已存在时什么也不做
 func (sp *StreamProcessor) processNetease(ctx context.Context, songID string) error {
-	if _, _, err := sp.StreamGet(songID, hlsPlaylistName, true); err == nil {
+	if _, _, err := sp.StreamGet(songID, model.StreamPlaylistName, true); err == nil {
 		logger.Info("网易云歌曲的流已存在，跳过处理", logger.String("songId", songID))
 		return nil
 	}
@@ -235,12 +236,7 @@ func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) 
 		logger.String("fileName", fileName))
 
 	// 第三级：从MinIO获取
-	var minioPath string
-	if isNetease {
-		minioPath = fmt.Sprintf("streams/netease/%s/%s", streamID, fileName)
-	} else {
-		minioPath = fmt.Sprintf("streams/%s/%s", streamID, fileName)
-	}
+	minioPath := model.StreamKey{ID: streamID, Netease: isNetease}.ObjectKey(fileName)
 
 	if data, contentType, err := sp.getFromMinIO(minioPath, fileName); err == nil {
 		logger.Debug("从MinIO获取成功",

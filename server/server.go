@@ -238,7 +238,7 @@ func Start() {
 
 	// 🎵 流媒体服务路由
 	streamHandler := NewStreamHandler(streamProcessor)
-	router.PathPrefix("/streams/").Handler(streamHandler)
+	router.PathPrefix(model.StreamURLPrefix).Handler(streamHandler)
 
 	// 📦 MinIO 静态文件服务路由
 	staticHandler := NewStaticHandler(cfg)
@@ -267,7 +267,7 @@ func Start() {
 			logger.String("announcements_api", "http://localhost:8080/api/announcements"),
 			logger.String("upload_url", "http://localhost:8080/api/upload"),
 			logger.String("tracks_url", "http://localhost:8080/api/tracks"),
-			logger.String("stream_url", "http://localhost:8080/streams/{track_id}/playlist.m3u8"),
+			logger.String("stream_prefix", model.StreamURLPrefix),
 		)
 
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

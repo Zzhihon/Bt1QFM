@@ -6,6 +6,7 @@ import (
 
 	"Bt1QFM/core/netease"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 )
 
 // NeteasePlugin 网易云音乐插件实现
@@ -54,8 +55,7 @@ func (p *NeteasePlugin) Search(query string, limit int) ([]PluginSong, error) {
 			artists[i] = artist.Name
 		}
 
-		// 构建 HLS URL
-		hlsURL := fmt.Sprintf("/streams/netease/%d/playlist.m3u8", song.ID)
+		hlsURL := model.NeteaseStream(song.ID).PlaylistURL()
 
 		songs = append(songs, PluginSong{
 			ID:       fmt.Sprintf("%d", song.ID),
@@ -92,8 +92,7 @@ func (p *NeteasePlugin) GetDetail(songID string) (*PluginSong, error) {
 		artists[i] = artist.Name
 	}
 
-	// 构建 HLS URL
-	hlsURL := fmt.Sprintf("/streams/netease/%d/playlist.m3u8", detail.ID)
+	hlsURL := model.NeteaseStream(detail.ID).PlaylistURL()
 
 	return &PluginSong{
 		ID:       fmt.Sprintf("%d", detail.ID),

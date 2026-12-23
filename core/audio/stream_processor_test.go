@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"Bt1QFM/config"
+	"Bt1QFM/model"
 )
 
 // gatedAudioServer 充当网易云 CDN：返回一个真实音频文件，但在 gate 关闭前挂起每次下载，
@@ -91,7 +92,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	close(cdn.gate)
 	waitUntilIdle(t, sp, songID)
 
-	if _, ok := readObject(t, "streams/netease/"+songID+"/"+hlsPlaylistName); !ok {
+	if _, ok := readObject(t, "streams/netease/"+songID+"/"+model.StreamPlaylistName); !ok {
 		t.Fatal("处理结束后播放列表应已持久化到 MinIO")
 	}
 	if GetProgressiveHLSManager().GetState(songID) != nil {

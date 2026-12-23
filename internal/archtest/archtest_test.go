@@ -327,3 +327,20 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamPathsBuiltOnlyByStreamKey：流的 URL 与对象存储路径 "/streams/[netease/]<id>/<file>" 是对外约定
+// （前端、数据库里的 hls 路径、MinIO 对象键都依赖它），只能由 model.StreamKey 构造与解析。
+func TestStreamPathsBuiltOnlyByStreamKey(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if rel == "model/stream.go" || strings.HasSuffix(rel, "_test.go") {
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "streams/") {
+				t.Errorf("%s: stream path literal %s; build it with model.StreamKey", fset.Position(lit.Pos()), lit.Value)
+			}
+			return true
+		})
+	})
+}
