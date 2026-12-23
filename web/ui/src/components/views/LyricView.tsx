@@ -37,8 +37,6 @@ const LyricView: React.FC = () => {
   const [autoScroll, setAutoScroll] = useState(true);
   const [isUserScrolling, setIsUserScrolling] = useState(false);
   const userScrollTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
-  const scrollCheckTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
-  const lastAutoScrollTime = useRef<number>(0);
   
   // 播放进度与正在播放的歌曲只取自 PlayerContext（同一个页面里的播放器）。
   // 歌词与时间轴只有网易云歌曲有；播放器的封面按 neteaseId || id 打开歌词页
@@ -202,98 +200,24 @@ const LyricView: React.FC = () => {
     return -1;
   }, [parsedLyrics, isCurrentSong, playbackTime]);
 
-  // 检测用户手动滚动 - 改进版本
-  const handleUserScroll = useCallback(() => {
+  // 用户用滚轮或触摸滚动歌词后 2 秒内不自动滚动。只看用户的输入事件：自动滚动（scrollTo）不会产生它们，
+  // 不必再按时间去猜哪些 scroll 事件是自动滚动带来的。经 React 的事件属性绑定，歌词容器出现后自然生效
+  const pauseAutoScroll = useCallback(() => {
     if (!autoScroll) return;
-    
-    const now = Date.now();
-    
-    // 如果刚刚进行了自动滚动（500ms内），则忽略这次滚动事件
-    if (now - lastAutoScrollTime.current < 500) {
-      return;
-    }
-    
     setIsUserScrolling(true);
-    
-    // 清除之前的定时器
-    if (userScrollTimeoutRef.current) {
-      clearTimeout(userScrollTimeoutRef.current);
-    }
-    
-    if (scrollCheckTimeoutRef.current) {
-      clearTimeout(scrollCheckTimeoutRef.current);
-    }
-    
-    // 2秒后恢复自动滚动（延长时间）
-    userScrollTimeoutRef.current = setTimeout(() => {
-      setIsUserScrolling(false);
-    }, 2000);
+    clearTimeout(userScrollTimeoutRef.current);
+    userScrollTimeoutRef.current = setTimeout(() => setIsUserScrolling(false), 2000);
   }, [autoScroll]);
+  useEffect(() => () => clearTimeout(userScrollTimeoutRef.current), []);
 
-  // 改进的自动滚动到当前行 - 确保始终居中
-  useEffect(() => {
-    if (
-      currentLineIndex >= 0 && 
-      currentLineRef.current && 
-      lyricContainerRef.current && 
-      isCurrentSong && 
-      autoScroll && 
-      !isUserScrolling
-    ) {
-      const container = lyricContainerRef.current;
-      const currentLine = currentLineRef.current;
-      
-      const containerHeight = container.clientHeight;
-      const lineTop = currentLine.offsetTop;
-      const lineHeight = currentLine.clientHeight;
-      
-      // 计算目标滚动位置：让高亮行始终位于容器正中间
-      const targetScrollTop = lineTop - containerHeight / 2 + lineHeight / 2;
-      
-      // 记录自动滚动时间
-      lastAutoScrollTime.current = Date.now();
-      
-      // 使用更平滑的滚动行为
-      container.scrollTo({
-        top: Math.max(0, targetScrollTop),
-        behavior: 'smooth'
-      });
-      
-      // 滚动完成后短暂延迟，避免触发用户滚动检测
-      scrollCheckTimeoutRef.current = setTimeout(() => {
-        lastAutoScrollTime.current = Date.now();
-      }, 800);
-    }
-  }, [currentLineIndex, isCurrentSong, autoScroll, isUserScrolling]);
-
-  // 添加滚动事件监听 - 改进版本
+  // 自动滚动：让当前行位于歌词容器正中间
   useEffect(() => {
     const container = lyricContainerRef.current;
-    if (!container) return;
-    
-    // 使用防抖处理滚动事件
-    let scrollTimeout: ReturnType<typeof setTimeout>;
-    
-    const debouncedScrollHandler = () => {
-      clearTimeout(scrollTimeout);
-      scrollTimeout = setTimeout(() => {
-        handleUserScroll();
-      }, 100);
-    };
-    
-    container.addEventListener('scroll', debouncedScrollHandler, { passive: true });
-    
-    return () => {
-      container.removeEventListener('scroll', debouncedScrollHandler);
-      clearTimeout(scrollTimeout);
-      if (userScrollTimeoutRef.current) {
-        clearTimeout(userScrollTimeoutRef.current);
-      }
-      if (scrollCheckTimeoutRef.current) {
-        clearTimeout(scrollCheckTimeoutRef.current);
-      }
-    };
-  }, [handleUserScroll]);
+    const currentLine = currentLineRef.current;
+    if (currentLineIndex < 0 || !container || !currentLine || !isCurrentSong || !autoScroll || isUserScrolling) return;
+    const targetScrollTop = currentLine.offsetTop - container.clientHeight / 2 + currentLine.clientHeight / 2;
+    container.scrollTo({ top: Math.max(0, targetScrollTop), behavior: 'smooth' });
+  }, [currentLineIndex, isCurrentSong, autoScroll, isUserScrolling]);
 
   // 点击歌词行跳转到对应时间
   const handleLineClick = (line: ParsedLyricLine) => {
@@ -749,6 +673,8 @@ const LyricView: React.FC = () => {
               <div className="relative">
                 <div
                   ref={lyricContainerRef}
+                  onWheel={pauseAutoScroll}
+                  onTouchMove={pauseAutoScroll}
                   className="h-[50vh] lg:h-[80vh] overflow-y-auto scrollbar-thin scrollbar-track-cyber-bg scrollbar-thumb-cyber-secondary/50"
                   style={{ fontSize: `${fontSize}px` }}
                 >

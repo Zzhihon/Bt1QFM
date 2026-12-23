@@ -9,7 +9,7 @@
 // - 房主的歌曲结束后按房间歌单切到下一首，只切一次（批次 26）
 // - 歌词页只从播放器取进度，房主上报不随每次 timeupdate 发出（批次 35、36）
 // - 播放时只有进度条随进度渲染，进度至多每秒保存一次，移动端进度条与键盘能跳转（批次 37）
-// - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）
+// - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）；手动滚动后暂停自动滚动（批次 40）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -416,6 +416,43 @@ const tests = [
       const onLoad = detailRequests();
       const batch = onLoad.length === 1 && onLoad[0].pathname.endsWith('/song/details') ? onLoad[0].searchParams.get('ids').split(',') : [];
       assert(batch.length === 30 && batch.every((id) => /^\d+$/.test(id)), `拉取歌单后的详情请求：${onLoad.map((url) => url.pathname + url.search).join(' ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '歌词页：用滚轮手动滚动后 2 秒内不被自动滚动拉回，之后恢复跟随',
+    async run({ chrome, app, fixtures }) {
+      const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', hlsPlaylistUrl: `${fixtures}/streams/netease/2/playlist.m3u8`, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [track] };
+      // 每 0.5 秒一行，测量期间当前行一直在变：自动滚动若没被暂停，就会把手动滚开的位置拉回去
+      const lines = Array.from({ length: 60 }, (_, i) => `[00:${String(Math.floor(i / 2)).padStart(2, '0')}.${i % 2 ? '50' : '00'}]第${i}行`);
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/netease/lyric/new?id=2', body: { code: 200, lrc: { version: 1, lyric: lines.join('\n') } } }],
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await page.goto(`${app}${BASE}/lyric/2`);
+      await page.waitFor(`document.body.innerText.includes('第59行') && ${storedPlayer}?.duration > 29`, '歌词渲染、音源就绪');
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      const container = `document.querySelector('[aria-current="true"]')?.closest('.overflow-y-auto')`;
+      await page.waitFor(`${container}?.scrollTop > 0`, '播放后自动滚动到当前行');
+      // 滚轮事件要落在歌词容器上：先让容器整个出现在窗口里
+      const point = await page.evaluate(`(() => {
+        const el = ${container};
+        el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY: 1500 });
+      await sleep(300);
+      const scrolled = await page.evaluate(`${container}.scrollTop`);
+      await sleep(1200);
+      const held = await page.evaluate(`${container}.scrollTop`);
+      assert(Math.abs(held - scrolled) < 5, `手动滚动后 1.2 秒内被拉回：${scrolled} → ${held}`);
+      // 2 秒后恢复跟随：下一次换行把当前行滚回容器中间
+      await page.waitFor(`Math.abs(${container}.scrollTop - ${scrolled}) > 200`, '2 秒后恢复自动跟随', 5000);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
