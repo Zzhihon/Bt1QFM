@@ -219,16 +219,6 @@ export interface RoomInfo extends Room {
   members: RoomMemberOnline[];
 }
 
-// 房间播放状态
-export interface RoomPlaybackState {
-  currentIndex: number;
-  currentSong?: RoomPlaylistItem;
-  position: number;
-  isPlaying: boolean;
-  updatedAt: number;
-  updatedBy: number;
-}
-
 // 房间歌单项
 export interface RoomPlaylistItem {
   songId: string;

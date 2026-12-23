@@ -5,7 +5,6 @@ import {
   RoomMember,
   RoomMemberOnline,
   RoomInfo,
-  RoomPlaybackState,
   RoomPlaylistItem,
   RoomPlaylistUpdate,
   RoomWSMessage,
@@ -33,7 +32,6 @@ interface RoomContextType {
   currentRoom: RoomInfo | null;
   members: RoomMemberOnline[];
   playlist: RoomPlaylistItem[];
-  playbackState: RoomPlaybackState | null;
   myMember: RoomMember | null;
   isConnected: boolean;
   isLoading: boolean;
@@ -56,13 +54,6 @@ interface RoomContextType {
 
   // 模式切换
   switchMode: (mode: 'chat' | 'listen') => Promise<void>;
-
-  // 播放控制
-  play: () => void;
-  pause: () => void;
-  seek: (position: number) => void;
-  nextSong: () => void;
-  prevSong: () => void;
 
   // 歌单操作
   addSong: (song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => void;
@@ -94,7 +85,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [currentRoom, setCurrentRoom] = useState<RoomInfo | null>(null);
   const [members, setMembers] = useState<RoomMemberOnline[]>([]);
   const [playlist, setPlaylist] = useState<RoomPlaylistItem[]>([]);
-  const [playbackState, setPlaybackState] = useState<RoomPlaybackState | null>(null);
   const [myMember, setMyMember] = useState<RoomMember | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -218,15 +208,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               type: 'chat' as const,
             };
             window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
-          }
-          break;
-
-        case 'sync':
-        case 'playback':
-          // 播放状态同步
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            setPlaybackState(data as RoomPlaybackState);
           }
           break;
 
@@ -688,18 +669,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setPlaylist(playlistData || []);
       }
 
-      // 获取播放状态
-      const playbackResponse = await fetch(`/api/rooms/${roomId}/playback`, {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
-
-      if (playbackResponse.ok) {
-        const playbackData = await playbackResponse.json();
-        setPlaybackState(playbackData);
-      }
-
       // 连接 WebSocket
       connectWebSocket(roomId);
 
@@ -737,7 +706,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setCurrentRoom(null);
       setMembers([]);
       setPlaylist([]);
-      setPlaybackState(null);
       setMyMember(null);
     }
   }, [authToken, currentRoom, cleanup]);
@@ -773,7 +741,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setCurrentRoom(null);
       setMembers([]);
       setPlaylist([]);
-      setPlaybackState(null);
       setMyMember(null);
     }
   }, [authToken, currentRoom, cleanup]);
@@ -800,33 +767,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       console.error('切换模式失败:', err);
     }
   }, [authToken, currentRoom, sendWSMessage]);
-
-  // 播放控制
-  const play = useCallback(() => {
-    sendWSMessage('play', {
-      position: playbackState?.position || 0,
-      isPlaying: true,
-    });
-  }, [sendWSMessage, playbackState]);
-
-  const pause = useCallback(() => {
-    sendWSMessage('pause', {
-      position: playbackState?.position || 0,
-      isPlaying: false,
-    });
-  }, [sendWSMessage, playbackState]);
-
-  const seek = useCallback((position: number) => {
-    sendWSMessage('seek', { position });
-  }, [sendWSMessage]);
-
-  const nextSong = useCallback(() => {
-    sendWSMessage('next');
-  }, [sendWSMessage]);
-
-  const prevSong = useCallback(() => {
-    sendWSMessage('prev');
-  }, [sendWSMessage]);
 
   // 歌单操作
   const addSong = useCallback((song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => {
@@ -1018,7 +958,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     currentRoom,
     members,
     playlist,
-    playbackState,
     myMember,
     isConnected,
     isLoading,
@@ -1037,11 +976,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     leaveRoom,
     disbandRoom,
     switchMode,
-    play,
-    pause,
-    seek,
-    nextSong,
-    prevSong,
     addSong,
     addSongToRoom,
     removeSong,

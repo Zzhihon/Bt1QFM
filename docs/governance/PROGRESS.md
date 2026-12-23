@@ -932,3 +932,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
 **未验证**：`Collections`/`BotView` 的点播需要网易云 API（e2e 屏蔽了 `/api/*`），这两处靠类型检查与代码阅读确认。
+
+## 批次 31：删除前端无人使用的房间播放控制（2026-12-24）
+
+**问题**（T-ROOM-01，批次 29 审查时确认）：
+- RoomContext 导出的 `play`/`pause`/`seek`/`nextSong`/`prevSong` 没有任何组件调用。它们发送 WS `play`/`pause`/`seek`/`next`/`prev`。
+- 房间播放实际走两条路：房主上报 `master_report`、有权限的用户切歌 `song_change`。
+- `playbackState` 有两处写入，没有任何读取方（唯一的读取方是上面的 `play`/`pause`）：
+  - WS `sync`/`playback` 消息；
+  - 加入房间时额外请求的 `GET /api/rooms/{id}/playback`。
+- 每条 `playback` 消息都会 `setPlaybackState`，让整个 RoomProvider 子树重渲染一次。
+
+**改动**：
+- 删除前端的这 5 个函数、`playbackState`（含 `sync`/`playback` 消息分支与离开、解散时的重置）、加入房间时那次请求，以及只被它们使用的 `RoomPlaybackState` 类型。
+- 消息类型的联合类型 `RoomWSMessageType` 保持不变，后端的 WS 处理与 HTTP 端点也保持不变：它们属于对外协议。当前前端已不再触发后端 `RoomManager.UpdatePlayback` 这条路径。
+
+**验证**（本机）：`make web-check` 退出码 0（类型检查证明没有残留引用），`make web-e2e` 13/13 通过。只删不加，没有新增测试。
