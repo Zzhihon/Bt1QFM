@@ -7,15 +7,7 @@ import {
 import { PlayMode } from '../../types';
 import { usePlayer } from '../../contexts/PlayerContext';
 import debounce from 'lodash/debounce';
-
-// 获取后端 URL，提供默认值
-const getBackendUrl = () => {
-  // 从全局变量读取
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
+import { getBackendUrl } from '../../utils/backend';
 
 // 添加netease歌曲详情接口
 interface NeteaseSongDetail {

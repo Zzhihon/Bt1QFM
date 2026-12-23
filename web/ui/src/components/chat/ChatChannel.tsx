@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Bot, User, Send, Trash2, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import SongCard, { SongCardData } from '../common/SongCard';
+import { getBackendUrl } from '../../utils/backend';
 
 interface ChatMessage {
   id: number;
@@ -18,14 +19,6 @@ interface WebSocketMessage {
   content: string;
   songs?: SongCardData[];
 }
-
-// 获取后端 URL
-const getBackendUrl = () => {
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
 
 // 获取WebSocket URL
 const getWebSocketUrl = () => {

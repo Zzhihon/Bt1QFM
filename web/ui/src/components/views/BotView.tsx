@@ -8,6 +8,7 @@ import type { Track } from '../../types';
 import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
 import { streamPlaylistUrl } from '../../utils/stream';
+import { getBackendUrl } from '../../utils/backend';
 
 interface Message {
   id: string;
@@ -28,14 +29,6 @@ interface NeteaseSong {
   addedToPlaylist: boolean;
   coverUrl?: string;
 }
-
-// 获取后端 URL，提供默认值
-const getBackendUrl = () => {
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
 
 const BotView: React.FC = () => {
   const navigate = useNavigate();

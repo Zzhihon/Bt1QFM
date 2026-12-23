@@ -5,6 +5,7 @@ import { useToast } from './ToastContext';
 import Hls from 'hls.js';
 import { authInterceptor } from '../utils/authInterceptor';
 import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/stream';
+import { getBackendUrl } from '../utils/backend';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -47,15 +48,6 @@ interface PlayerContextType {
 }
 
 const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
-
-// 获取后端 URL，提供默认值
-const getBackendUrl = () => {
-  // 从全局变量读取
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
 
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();

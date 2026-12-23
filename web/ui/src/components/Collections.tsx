@@ -11,14 +11,7 @@ import { retryWithDelay } from '../utils/retry';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { streamPlaylistUrl } from '../utils/stream';
-
-// 获取后端 URL，提供默认值
-const getBackendUrl = () => {
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
+import { getBackendUrl } from '../utils/backend';
 
 interface NeteasePlaylist {
   id: number;

@@ -15,14 +15,7 @@ import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import { LyricResponse, ParsedLyricLine, ParsedWord, LyricMetadata } from '../../types';
 import VinylRecord from '../ui/VinylRecord';
-
-// 获取后端 URL
-const getBackendUrl = () => {
-  if (typeof window !== 'undefined' && (window as any).__ENV__?.BACKEND_URL) {
-    return (window as any).__ENV__.BACKEND_URL;
-  }
-  return import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
-};
+import { getBackendUrl } from '../../utils/backend';
 
 const LyricView: React.FC = () => {
   const { id } = useParams<{ id: string }>();

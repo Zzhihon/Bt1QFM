@@ -453,3 +453,12 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 （注释不算）。探针：对改动前的 `BotView.tsx` 运行，4 处全部命中；凭据规则对批次 11 前的文件仍命中 9 处。
 
 **验证**：`make web-check` 退出码 0（本机）。浏览器内手动播放未验证。
+
+## 批次 17：前端后端地址解析只有一份（2026-12-23）
+
+**问题**（T-WEB-03）：`getBackendUrl` 在 `PlayerContext`、`Collections`、`ChatChannel`、`BotView`、`LyricView`、`Player` 里逐字复制 6 份，
+都用 `(window as any).__ENV__` 绕过 `src/types/env.d.ts` 已声明的 `Window.__ENV__` 类型；`vite.config.ts` 的 `define.__BACKEND_URL__` 没有任何引用。
+
+**改动**：新增 `src/utils/backend.ts`（运行时 `window.__ENV__` → 构建时 `VITE_BACKEND_URL` → 本机默认，优先级不变），6 处改为导入；删除无用 define。
+
+**验证**：`make web-check` 退出码 0（本机）。
