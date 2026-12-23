@@ -23,6 +23,10 @@ import (
 // processTimeout 是一次处理（下载 + 转码 + 上传）的上限：超时后 ffmpeg 被杀掉、处理锁随之释放。
 const processTimeout = 10 * time.Minute
 
+// tempRetention 是转码结束后本地分片目录的保留时间：刚转完的歌通常正在播放，StreamGet 优先读本地，
+// 过期后回落到 Redis / MinIO。
+const tempRetention = 15 * time.Minute
+
 // SongURLProvider 返回网易云歌曲的音频下载地址
 type SongURLProvider func(songID string) (string, error)
 
@@ -34,6 +38,8 @@ type StreamProcessor struct {
 	locks    *processingLocks
 	songURL  SongURLProvider
 	download *http.Client
+	// tempTTL 即 tempRetention；测试可缩短
+	tempTTL time.Duration
 }
 
 // NewStreamProcessor 创建流处理器；songURL 用于解析网易云歌曲的下载地址
@@ -45,6 +51,7 @@ func NewStreamProcessor(cfg *config.Config, songURL SongURLProvider) *StreamProc
 		locks:    newProcessingLocks(),
 		songURL:  songURL,
 		download: &http.Client{Timeout: 5 * time.Minute},
+		tempTTL:  tempRetention,
 	}
 }
 
@@ -149,18 +156,19 @@ func (sp *StreamProcessor) transcode(ctx context.Context, streamID, inputPath st
 		return fmt.Errorf("输入文件为空: %s", inputPath)
 	}
 
-	tempDir := filepath.Join(sp.cfg.StaticDir, "temp", "streams", streamID)
-	// 设置定时清理（900秒后）
-	go func() {
-		time.Sleep(900 * time.Second)
-		os.RemoveAll(tempDir)
-		logger.Info("临时目录已清理", logger.String("streamId", streamID))
-	}()
+	// 本轮独占该目录（持有处理锁）：先清掉上一轮可能残留的分片，结束后按保留期清理
+	tempDir := sp.tempDir(streamID)
+	if err := os.RemoveAll(tempDir); err != nil {
+		return fmt.Errorf("清理临时目录失败: %w", err)
+	}
+	defer sp.scheduleTempCleanup(streamID)
 
 	result, err := sp.pipeline.ProcessWithPipeline(ctx, streamID, inputPath, tempDir, isNetease)
 	if err != nil {
 		return fmt.Errorf("流水线处理失败: %w", err)
 	}
+	// 处理已结束：此后的请求都直接读存储，渐进式状态没有读者了，不能让每首歌都常驻内存
+	GetProgressiveHLSManager().RemoveState(streamID)
 
 	logger.Info("流水线处理完成",
 		logger.String("streamId", streamID),
@@ -171,6 +179,25 @@ func (sp *StreamProcessor) transcode(ctx context.Context, streamID, inputPath st
 	return nil
 }
 
+// tempDir 是 streamID 的本地分片目录；StreamGet 的第一级缓存按同一路径读取
+func (sp *StreamProcessor) tempDir(streamID string) string {
+	return filepath.Join(sp.cfg.StaticDir, "temp", "streams", streamID)
+}
+
+// scheduleTempCleanup 在保留期后删除本地分片目录。
+// 到期时若同一首歌正在被新一轮处理，目录已属于那一轮，不能删；由那一轮结束时重新安排。
+func (sp *StreamProcessor) scheduleTempCleanup(streamID string) {
+	time.AfterFunc(sp.tempTTL, func() {
+		sp.locks.whenIdle(streamID, func() {
+			if err := os.RemoveAll(sp.tempDir(streamID)); err != nil {
+				logger.Warn("清理临时目录失败", logger.String("streamId", streamID), logger.ErrorField(err))
+				return
+			}
+			logger.Info("临时目录已清理", logger.String("streamId", streamID))
+		})
+	})
+}
+
 // StreamGet 获取音频分片，优化缓存策略：temp -> Redis -> MinIO
 func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) ([]byte, string, error) {
 	logger.Debug("获取流分片",
@@ -179,7 +206,7 @@ func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) 
 		logger.Bool("isNetease", isNetease))
 
 	// 第一级：从temp目录获取（最快，优先级最高）
-	tempPath := filepath.Join(sp.cfg.StaticDir, "temp", "streams", streamID, fileName)
+	tempPath := filepath.Join(sp.tempDir(streamID), fileName)
 	if data, contentType, err := sp.getFromTemp(tempPath, fileName); err == nil {
 		logger.Debug("从temp获取成功，立即返回",
 			logger.String("streamId", streamID),

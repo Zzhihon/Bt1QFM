@@ -63,3 +63,13 @@ func (l *processingLocks) isProcessing(streamID string) bool {
 	_, busy := l.holders[streamID]
 	return busy
 }
+
+// whenIdle 仅在 streamID 未被处理时执行 fn。
+// fn 在表锁内执行：执行期间不会有新一轮处理占用该 streamID。
+func (l *processingLocks) whenIdle(streamID string, fn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, busy := l.holders[streamID]; !busy {
+		fn()
+	}
+}

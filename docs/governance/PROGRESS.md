@@ -364,3 +364,26 @@ effect 依赖补上 `authToken`；保留的 `console.error`/`warn` 不再附带�
 探针：对改动前的两个文件运行，9 处泄露（含多行调用）全部命中；当前代码 0 处。
 
 **验证**：`make web-check` 退出码 0（本机：secrets 检查 + `tsc --noEmit` + `vite build`）。浏览器内手动验证未做。
+
+## 批次 12：本地分片目录与渐进式状态的生命周期（2026-12-23）
+
+**问题**（T-REL-06 剩余部分）
+
+- 每轮转码都起一个"900 s 后 `RemoveAll(temp/streams/<id>)`"的协程。15 分钟内同一首歌再处理一轮（上一轮失败后的自愈重试），
+  旧协程会在新一轮转码中途删掉它正在写的目录。
+- 新一轮直接复用旧目录：上一轮失败留下的分片会被 ffmpeg 退出后的目录扫描投递进队列，"投递数 ≠ 连续分片数"，
+  `persistPlaylist` 因此拒绝持久化——这首歌要等旧残片被清理后再自愈一轮才能入库（变异验证时实际复现）。
+- `ProgressiveHLSState` 处理完成后从不移除：每首处理过的歌都常驻内存直到进程重启。
+
+**改动**（`core/audio/stream_processor.go`）
+
+- 每轮转码开始时清空该歌的 temp 目录（持有处理锁，目录归本轮独占）。
+- 结束后用 `time.AfterFunc` 在保留期（`tempRetention` = 15 min）后清理；到期时若同一首歌正被新一轮处理则跳过，
+  判断与删除在处理中表的锁内完成（`processingLocks.whenIdle`），期间不会有新一轮开始。
+- 成功结束后移除渐进式状态：此后的请求都不在处理中，直接读存储（temp 中 ffmpeg 写的完整播放列表或 MinIO），状态已无读者。
+- temp 目录路径收敛为 `sp.tempDir(streamID)`（转码与 `StreamGet` 第一级缓存共用）。
+
+**测试**：`TestStartNeteaseProcessesEachSongOnce` 增加"残片在新一轮开始前被清掉""处理结束后状态被移除"；
+新增 `TestTempCleanupSkipsStreamBeingReprocessed`。变异验证 3 项全部被捕获（清理不看处理中、保留状态、不清空目录）。
+
+**验证**：`make go-check` 退出码 0（本机，含 `go test -race`）。

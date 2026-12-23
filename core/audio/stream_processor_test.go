@@ -69,6 +69,15 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	songID := fmt.Sprintf("start-netease-%d", time.Now().UnixNano())
 	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(songID) })
 
+	// 上一轮失败留下的残片：新一轮独占目录，开始前应清掉
+	stale := filepath.Join(sp.tempDir(songID), "segment_099.ts")
+	if err := os.MkdirAll(filepath.Dir(stale), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	if !sp.StartNetease(songID) {
 		t.Fatal("首次 StartNetease 应启动处理")
 	}
@@ -85,13 +94,19 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	if _, ok := readObject(t, "streams/netease/"+songID+"/"+hlsPlaylistName); !ok {
 		t.Fatal("处理结束后播放列表应已持久化到 MinIO")
 	}
+	if GetProgressiveHLSManager().GetState(songID) != nil {
+		t.Fatal("处理结束后渐进式状态应被移除，否则每首歌都常驻内存")
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("上一轮的残片应在新一轮开始前被清掉，stat err = %v", err)
+	}
 	if got := cdn.downloads.Load(); got != 1 {
 		t.Fatalf("下载了 %d 次，应只下载 1 次", got)
 	}
 
 	// 流已存在：再次启动（例如预热）应直接结束，不再解析地址或下载。
 	// 先删掉本地 temp 目录，模拟重启后只剩 MinIO 里的持久化副本。
-	if err := os.RemoveAll(filepath.Join(sp.cfg.StaticDir, "temp", "streams", songID)); err != nil {
+	if err := os.RemoveAll(sp.tempDir(songID)); err != nil {
 		t.Fatal(err)
 	}
 	if !sp.StartNetease(songID) {
@@ -127,7 +142,7 @@ func TestStartNeteaseReleasesLockAndCleansUpWhenDownloadFails(t *testing.T) {
 	if leftovers, _ := filepath.Glob(filepath.Join(tmp, "netease_*")); len(leftovers) != 0 {
 		t.Fatalf("下载失败后留下了临时文件: %v", leftovers)
 	}
-	if _, err := os.Stat(filepath.Join(sp.cfg.StaticDir, "temp", "streams", songID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(sp.tempDir(songID)); !os.IsNotExist(err) {
 		t.Fatalf("下载失败不应进入转码阶段（不应创建分片目录），stat err = %v", err)
 	}
 	if !sp.StartNetease(songID) {
@@ -147,5 +162,35 @@ func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
 	}
 	if !sp.IsProcessing("42") {
 		t.Fatal("被拒绝的 StartLocal 不应释放别人持有的锁")
+	}
+}
+
+// 本地分片目录保留期到了才清理；到期时同一首歌若正被新一轮处理，目录已归那一轮，不能删。
+func TestTempCleanupSkipsStreamBeingReprocessed(t *testing.T) {
+	sp := NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	sp.tempTTL = 20 * time.Millisecond
+	dir := sp.tempDir("7")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	sp.locks.tryLock("7", false) // 新一轮处理正在进行
+	sp.scheduleTempCleanup("7")  // 上一轮安排的清理
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("处理中的目录被旧一轮的清理删掉了: %v", err)
+	}
+
+	sp.locks.release("7")
+	sp.scheduleTempCleanup("7") // 新一轮结束时重新安排
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("空闲后保留期已过，目录应被清理")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
