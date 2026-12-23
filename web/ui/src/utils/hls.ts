@@ -37,6 +37,8 @@ const HLS_CONFIG: Partial<HlsConfig> = {
  */
 export class HlsAttachment {
   private hls: Hls | null = null;
+  /** 原生 HLS 时挂了音源的元素（hls.js 的实例销毁时自己会卸下音源） */
+  private nativeMedia: HTMLMediaElement | null = null;
   private generation = 0;
 
   /**
@@ -54,6 +56,7 @@ export class HlsAttachment {
         throw new Error('浏览器不支持HLS播放');
       }
       media.src = url;
+      this.nativeMedia = media;
       seekWhenLoaded(media, startAt);
       return true;
     }
@@ -66,7 +69,7 @@ export class HlsAttachment {
     return true;
   }
 
-  /** 卸下当前实例，并作废尚未完成的 attach。 */
+  /** 卸下当前音源（之后元素的 readyState 为 HAVE_NOTHING），并作废尚未完成的 attach。 */
   detach(): void {
     this.generation++;
     this.destroy();
@@ -75,6 +78,11 @@ export class HlsAttachment {
   private destroy(): void {
     this.hls?.destroy();
     this.hls = null;
+    if (this.nativeMedia) {
+      this.nativeMedia.removeAttribute('src');
+      this.nativeMedia.load();
+      this.nativeMedia = null;
+    }
   }
 
   private recover(HlsPlayer: HlsClass, hls: Hls, data: ErrorData): void {

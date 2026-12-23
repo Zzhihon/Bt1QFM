@@ -14,7 +14,8 @@ interface PlayerContextType {
   playerState: PlayerState;
   setPlayerState: React.Dispatch<React.SetStateAction<PlayerState>>;
   // 开始播放 track：播放起来返回 true；被之后的切歌取代、或无法播放（会弹出提示）返回 false。不会抛错
-  playTrack: (track: Track) => Promise<boolean>;
+  /** 播放一首歌：缺省从头开始、加载完即出声（见 PlayOptions）；返回是否开始播放（或按 autoplay: false 加载完成） */
+  playTrack: (track: Track, options?: PlayOptions) => Promise<boolean>;
   togglePlayPause: () => void;
   handleNext: () => void;
   handlePrevious: () => void;
@@ -37,7 +38,6 @@ interface PlayerContextType {
   isPlaying: boolean;
   pauseTrack: () => void;
   resumeTrack: () => void;
-  stopTrack: () => void;
   currentSongId: string | number | null;
   // 播放器条的上一首/下一首是否可用：个人模式下列表至少两首；听歌模式下是房主或有切歌权限，且房间歌单非空
   canSkip: boolean;
@@ -46,11 +46,27 @@ interface PlayerContextType {
   exitRoomMode: () => void;
 }
 
-// 进入房间听歌模式时保存的个人播放状态
+// startAt：从第几秒开始。autoplay 为 false 时只加载到可以播放、不出声（听歌模式下按房主的暂停状态切歌）
+export interface PlayOptions {
+  startAt?: number;
+  autoplay?: boolean;
+}
+
+// 进行中的一次 playTrack。autoplay：加载完是否出声，加载期间由 resumeTrack / pauseTrack 改写；
+// controller：作废这次加载时中止流地址探测与等待
+interface PendingLoad {
+  autoplay: boolean;
+  controller: AbortController;
+}
+
+// 流地址探测（HEAD）的超时：后端首次生成网易云的流可能较慢，但连接挂住时不能让加载一直不结束
+const PROBE_TIMEOUT_MS = 15000;
+
+// 进入房间听歌模式时保存的个人播放状态；进度取播放器显示的进度（音源没挂上时元素上的 currentTime 是 0）
 interface PersonalSnapshot {
   playlist: Track[];
   track: Track | null;
-  time: number;
+  progress: PlayerProgress;
 }
 
 const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
@@ -108,8 +124,21 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [audio] = useState(() => new Audio());
   const audioRef = React.useRef(audio);
   const [hlsAttachment] = useState(() => new HlsAttachment());
-  // 每次 playTrack 领一个序号；任一 await 之后序号变了，说明又切了歌（或已登出），这次调用不再碰元素与状态
-  const playSeqRef = React.useRef(0);
+  // 进行中的 playTrack；为空即没有在加载。任一 await 之后它换了（又切了歌、进出听歌模式或登出），
+  // 这次调用不再碰元素与状态
+  const pendingLoadRef = React.useRef<PendingLoad | null>(null);
+  const cancelLoad = useCallback(() => {
+    pendingLoadRef.current?.controller.abort();
+    pendingLoadRef.current = null;
+  }, []);
+  // 停止出声并卸下音源，作废进行中的 playTrack：进入或退出听歌模式后，元素上的音源已不属于播放器显示的歌。
+  // 之后点播放时元素没有媒体数据，resumeTrack 按显示的歌与进度重新加载。
+  // （登出只暂停：显示的歌不变，音源仍是它的；而且首次渲染时登录态尚未读出，卸下会作废刷新后的恢复）
+  const releaseAudio = useCallback(() => {
+    cancelLoad();
+    hlsAttachment.detach();
+    audio.pause();
+  }, [audio, hlsAttachment, cancelLoad]);
 
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false);
   const [showPlaylist, setShowPlaylist] = useState(false);
@@ -231,9 +260,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
   
   // 播放特定音乐
-  const playTrack = useCallback(async (track: Track): Promise<boolean> => {
-    const seq = ++playSeqRef.current;
-    const superseded = () => seq !== playSeqRef.current;
+  const playTrack = useCallback(async (track: Track, { startAt = 0, autoplay = true }: PlayOptions = {}): Promise<boolean> => {
+    cancelLoad();
+    const load: PendingLoad = { autoplay, controller: new AbortController() };
+    pendingLoadRef.current = load;
+    const superseded = () => pendingLoadRef.current !== load;
     const audio = audioRef.current;
 
     try {
@@ -244,29 +275,34 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.pause();
       audio.currentTime = 0;
 
-      // 更新当前歌曲
+      // 更新当前歌曲；进度立即换成新歌的（卸下音源时元素的 timeupdate 不更新进度）
       setPlayerState(prevState => ({
         ...prevState,
         currentTrack: track,
         isPlaying: false
       }));
+      progress.set({ currentTime: startAt, duration: 0 });
 
       const playUrl = trackStreamUrl(track);
       if (!playUrl) throw new Error('无法确定播放地址：歌曲没有 ID');
       let probe: Response;
+      const probeTimer = setTimeout(() => load.controller.abort(), PROBE_TIMEOUT_MS);
       try {
-        probe = await fetch(playUrl, { method: 'HEAD' });
+        probe = await fetch(playUrl, { method: 'HEAD', signal: load.controller.signal });
       } catch (fetchError) {
         throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
+      } finally {
+        clearTimeout(probeTimer);
       }
       if (!probe.ok) {
         throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
       }
       if (superseded()) return false;
-      if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return false;
+      if (!(await hlsAttachment.attach(audio, playUrl, startAt)) || superseded()) return false;
 
-      await waitUntilPlayable(audio, 10000);
+      await waitUntilPlayable(audio, 10000, load.controller.signal);
       if (superseded()) return false;
+      if (!load.autoplay) return true;
       await audio.play();
       if (superseded()) return false;
 
@@ -285,8 +321,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }));
       addToast({ type: 'error', message: `无法播放《${track.title}》`, duration: 3000 });
       return false;
+    } finally {
+      if (pendingLoadRef.current === load) pendingLoadRef.current = null;
     }
-  }, [hlsAttachment, addToast]);
+  }, [hlsAttachment, progress, cancelLoad, addToast]);
   
   // 随机选择一首歌
   const getRandomTrack = () => {
@@ -448,24 +486,40 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   };
   
-  // 播放/暂停切换
-  const togglePlayPause = useCallback(() => {
-    if (!audioRef.current) return;
-
-    if (playerState.isPlaying) {
-      audioRef.current.pause();
-      setPlayerState(prev => ({ ...prev, isPlaying: false }));
-    } else {
-      if (playerState.currentTrack) {
-        audioRef.current.play().then(() => {
-          setPlayerState(prev => ({ ...prev, isPlaying: true }));
-        }).catch(error => {
-          console.error('播放失败:', error);
-          setPlayerState(prev => ({ ...prev, isPlaying: false }));
-        });
-      }
+  // 播放显示的歌（播放按钮与听歌模式的同步共用），已在播放时什么也不做。正在加载时只记下"加载完出声"。
+  // 元素上没有媒体数据时（刷新后的恢复失败或尚未完成、上一次播放失败、进出听歌模式后音源已卸下），
+  // 按这首歌重新走一遍播放，从显示的进度开始；失败时 playTrack 会提示
+  const resumeTrack = useCallback(() => {
+    const { currentTrack } = playerStateRef.current;
+    if (!currentTrack) return;
+    if (pendingLoadRef.current) {
+      pendingLoadRef.current.autoplay = true;
+      return;
     }
-  }, [playerState.isPlaying, playerState.currentTrack]);
+    if (audio.readyState === HTMLMediaElement.HAVE_NOTHING) {
+      playTrack(currentTrack, { startAt: progress.get().currentTime });
+      return;
+    }
+    if (!audio.paused) return;
+    audio.play().then(() => {
+      setPlayerState(prev => ({ ...prev, isPlaying: true }));
+    }).catch(error => {
+      console.error('播放失败:', error);
+      setPlayerState(prev => ({ ...prev, isPlaying: false }));
+    });
+  }, [audio, playTrack, progress]);
+
+  // 暂停；正在加载时记下"加载完不出声"。已暂停时不改状态（听歌模式的同步会重复调用）
+  const pauseTrack = useCallback(() => {
+    if (pendingLoadRef.current) pendingLoadRef.current.autoplay = false;
+    audio.pause();
+    setPlayerState(prev => (prev.isPlaying ? { ...prev, isPlaying: false } : prev));
+  }, [audio]);
+
+  const togglePlayPause = useCallback(() => {
+    if (playerStateRef.current.isPlaying) pauseTrack();
+    else resumeTrack();
+  }, [pauseTrack, resumeTrack]);
 
   // 静音切换
   const toggleMute = () => {
@@ -782,7 +836,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       fetchPlaylist();
       return;
     }
-    playSeqRef.current++;
+    cancelLoad();
     audioRef.current.pause();
     setPlayerState(prev => ({ ...prev, isPlaying: false }));
   }, [currentUser]);
@@ -802,7 +856,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       setPlayerState(prev => ({ ...prev, isPlaying: false }));
     };
     
+    // 卸下音源（切歌、进出听歌模式）时元素重置，位置归 0 并触发 timeupdate：它不属于显示的歌，忽略。
+    // 这些时刻的进度由 playTrack 与进出听歌模式显式设置
     const handleTimeUpdate = () => {
+      if (audio.readyState === HTMLMediaElement.HAVE_NOTHING) return;
       progress.set({ currentTime: audio.currentTime, duration: audio.duration || 0 });
     };
 
@@ -929,36 +986,37 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const savePersonalSnapshot = useCallback(() => {
     const { playlist, currentTrack } = playerStateRef.current;
-    personalSnapshotRef.current = { playlist: [...playlist], track: currentTrack, time: audio.currentTime };
-  }, [audio]);
+    personalSnapshotRef.current = { playlist: [...playlist], track: currentTrack, progress: progress.get() };
+  }, [progress]);
 
-  // 用户在房间页进入听歌模式：暂停个人播放，播放器里的列表让位给房间
+  // 用户在房间页进入听歌模式：卸下个人歌曲的音源，播放器里的列表让位给房间
   const enterRoomMode = useCallback(() => {
     if (personalSnapshotRef.current) return;
     savePersonalSnapshot();
-    audio.pause();
+    releaseAudio();
     setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false }));
-    progress.set({ currentTime: 0 });
+    progress.set({ currentTime: 0, duration: 0 });
     refreshRoomSkip();
     addToast({ type: 'info', message: '已切换到房间播放列表', duration: 2000 });
-  }, [audio, progress, savePersonalSnapshot, refreshRoomSkip, addToast]);
+  }, [releaseAudio, progress, savePersonalSnapshot, refreshRoomSkip, addToast]);
 
-  // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态
+  // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态。
+  // 元素上还是房间歌曲的音源，一并卸下（进行中的房间歌曲加载随之作废）；再点播放时 resumeTrack 按恢复出的歌曲与进度重新加载
   const exitRoomMode = useCallback(() => {
     const snapshot = personalSnapshotRef.current;
     if (!snapshot) return;
     personalSnapshotRef.current = null;
-    audio.pause();
+    releaseAudio();
     setPlayerState(prev => ({
       ...prev,
       playlist: snapshot.playlist,
       currentTrack: snapshot.track,
       isPlaying: false,
     }));
-    progress.set({ currentTime: snapshot.time });
+    progress.set(snapshot.progress);
     refreshRoomSkip();
     addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
-  }, [audio, progress, refreshRoomSkip, addToast]);
+  }, [releaseAudio, progress, refreshRoomSkip, addToast]);
 
   // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
   // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
@@ -1019,26 +1077,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         setShowPlaylist,
         currentTrack: playerState.currentTrack,
         isPlaying: playerState.isPlaying,
-        pauseTrack: () => {
-          if (audioRef.current) {
-            audioRef.current.pause();
-            setPlayerState(prev => ({ ...prev, isPlaying: false }));
-          }
-        },
-        resumeTrack: () => {
-          if (audioRef.current) {
-            audioRef.current.play();
-            setPlayerState(prev => ({ ...prev, isPlaying: true }));
-          }
-        },
-        stopTrack: () => {
-          if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current.currentTime = 0;
-            setPlayerState(prev => ({ ...prev, isPlaying: false }));
-            progress.set({ currentTime: 0 });
-          }
-        },
+        pauseTrack,
+        resumeTrack,
         currentSongId,
         canSkip: roomSkip ?? playerState.playlist.length >= 2,
         enterRoomMode,

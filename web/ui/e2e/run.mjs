@@ -12,6 +12,8 @@
 // - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）；手动滚动后暂停自动滚动（批次 40）
 // - 播放地址只由歌曲的来源与 ID 派生：专辑页不用后端存的路径，房间切歌消息按 hlsUrl 区分本地歌（批次 41）
 // - 房间被解散或登出时，不论在哪个页面都断开房间连接并退出听歌模式（批次 43）
+// - 刷新后音源没挂上、进出听歌模式后，点播放按显示的歌与进度重新加载，加载期间再点不重复加载；
+//   听歌模式切歌按切歌者的进度与播放状态加载，加载期间房主改变播放状态以最新的为准，退出听歌模式后不出声（批次 44）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -201,6 +203,46 @@ const tests = [
       assert(firstSegment && !firstSegment.url.endsWith('/playlist0.ts'), `应从第 7 秒所在分片起拉，实际首个分片：${firstSegment?.url}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
+    },
+  },
+  {
+    name: '刷新后音源没挂上（流暂时打不开）：点播放重新加载这首歌，从保存的进度继续；加载期间再点不会重新开始',
+    async run({ chrome, app, backendLog, fixtureStatuses, fixtureDelays }) {
+      const path = '/streams/3/playlist.m3u8';
+      const track = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [track] };
+      const since = backendLog.length;
+      fixtureStatuses.set(path, 404);
+      try {
+        const page = await chrome.newPage({
+          blockedUrls,
+          initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+        });
+        await page.goto(`${app}${BASE}/music-library`);
+        await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '播放按钮出现');
+        await until(() => backendLog.slice(since).some((r) => r.path === path), '恢复路径请求过流');
+        await sleep(500);
+        fixtureStatuses.delete(path); // 流恢复可用，但恢复路径已经失败
+        fixtureDelays.set(path, 1000); // 加载慢：加载期间再点两次播放
+        const clickSince = backendLog.length;
+        const clickPlay = () => page.evaluate(`document.querySelector('button[aria-label="播放"]')?.click()`);
+        await clickPlay();
+        await sleep(300);
+        await clickPlay();
+        await sleep(300);
+        await clickPlay();
+        await page.waitFor(`(() => { const s = ${storedPlayer}; return s.isPlaying && Math.round(s.duration) === 20; })()`, '点播放后重新加载并播放');
+        const probes = backendLog.slice(clickSince).filter((r) => r.method === 'HEAD' && r.path === path);
+        assert(probes.length === 1, `加载期间再点播放不应重新加载，实际探测 ${probes.length} 次`);
+        await sleep(1500);
+        const at = await page.evaluate(`${storedPlayer}.currentTime`);
+        assert(at > 7.5 && at < 11, `应从保存的第 7 秒继续，播放约 1.5 秒后的进度：${at}`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureStatuses.delete(path);
+        fixtureDelays.delete(path);
+      }
     },
   },
   {
@@ -722,6 +764,151 @@ const tests = [
     },
   },
   {
+    name: '离开房间后点播放：从进房前的进度播放恢复出来的个人歌曲，而不是元素上残留的房间歌曲',
+    async run({ chrome, app, wsMessages }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved });
+      await page.evaluate(`[...document.querySelectorAll('[draggable]')].find((el) => el.innerText.includes('room-netease')).click()`);
+      await page.waitFor(`(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'room-netease' && Math.round(s.duration) === 30; })()`, '播放房间歌曲（30 秒）');
+
+      await page.evaluate(`document.querySelector('button[title="离开房间"]').click()`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '暂时离开')`, '离开确认弹窗');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '暂时离开').click()`);
+      await page.waitFor(`(() => { const s = ${storedPlayer}; return !s.isPlaying && s.currentTrack?.title === 'personal-long'; })()`, '恢复个人歌曲并暂停');
+      await sleep(500); // 卸下房间歌曲后元素的重置事件（位置归 0、时长变 NaN）都已触发
+      const restored = await page.evaluate(storedPlayer);
+      assert(Math.abs(restored.currentTime - 7) < 0.01, `离开后应显示进房前的进度：第 ${restored.currentTime} 秒`);
+
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying`, '开始播放');
+      await sleep(1500);
+      const s = await page.evaluate(storedPlayer);
+      assert(s.currentTrack?.title === 'personal-long' && Math.round(s.duration) === 20,
+        `应播放个人歌曲（本地歌 3，20 秒），实际：${s.currentTrack?.title}，时长 ${s.duration}`);
+      assert(s.currentTime > 7.5 && s.currentTime < 11, `应从进房前的第 7 秒继续，播放约 1.5 秒后的进度：${s.currentTime}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '听歌模式：切歌时切歌者处于暂停，只加载到切歌时的进度，不出声',
+    async run({ chrome, app, wsMessages, wsSend, fixtureDelays }) {
+      const path = '/streams/netease/2/playlist.m3u8';
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      fixtureDelays.set(path, 800); // 加载比旧实现等待的 500 毫秒慢
+      try {
+        wsSend({
+          type: 'song_change',
+          data: { songId: '2', songName: 'room-netease', artist: 'e2e', cover: '', duration: 30000, hlsUrl: path, position: 4, isPlaying: false, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+        });
+        await page.waitFor(`(() => { const s = ${storedPlayer}; return s?.currentTrack?.title === 'room-netease' && Math.round(s.duration) === 30; })()`, '加载房间歌曲（30 秒）');
+        await sleep(1500);
+        const s = await page.evaluate(storedPlayer);
+        assert(!s.isPlaying, '切歌者暂停时不应出声');
+        assert(Math.abs(s.currentTime - 4) < 0.5, `应停在切歌时的第 4 秒，实际：${s.currentTime}`);
+        // 加载已完成、元素停在第 4 秒：点播放立即从第 4 秒走起
+        await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+        await page.waitFor(`${storedPlayer}.isPlaying`, '点播放后开始播放');
+        await sleep(1500);
+        const at = await page.evaluate(`${storedPlayer}.currentTime`); // 播放时每秒保存一次，可能滞后近 1 秒
+        assert(at > 4.3 && at < 6.5, `应从第 4 秒继续，播放约 1.5 秒后的进度：${at}`);
+        assert(!(await page.evaluate(`document.body.innerText.includes('无法播放')`)), '不应提示无法播放');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureDelays.delete(path);
+      }
+    },
+  },
+  {
+    name: '听歌模式：房主切歌后、歌还在加载时改变了播放状态，加载完以最新的状态为准',
+    async run({ chrome, app, wsMessages, wsSend, fixtureDelays }) {
+      const paths = ['/streams/netease/2/playlist.m3u8', '/streams/netease/4/playlist.m3u8'];
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      paths.forEach((path) => fixtureDelays.set(path, 1500));
+      const sync = (id, isPlaying) => wsSend({
+        type: 'master_sync',
+        data: { songId: id, songName: `netease-${id}`, artist: 'e2e', cover: '', duration: 0, position: 0, isPlaying, hlsUrl: `/streams/netease/${id}/playlist.m3u8`, serverTime: Date.now(), masterId: 2, masterName: 'owner' },
+      });
+      const loaded = (seconds) => `(() => { const s = ${storedPlayer}; return Math.round(s?.duration) === ${seconds}; })()`;
+      try {
+        // 房主点了一首歌：加载期间房主自己也是暂停的，先上报暂停，加载完开始播放后再上报播放
+        sync('2', false);
+        await sleep(500);
+        sync('2', true);
+        await page.waitFor(loaded(30), '加载完歌曲 2（30 秒）');
+        await page.waitFor(`${storedPlayer}.isPlaying`, '按最新的播放状态出声', 1500);
+
+        // 反过来：切到歌曲 4 时房主在播放，加载期间房主暂停了
+        sync('4', true);
+        await sleep(500);
+        sync('4', false);
+        await page.waitFor(loaded(5), '加载完歌曲 4（5 秒）');
+        await sleep(1500);
+        const s = await page.evaluate(storedPlayer);
+        assert(!s.isPlaying, '房主在加载期间暂停了，加载完不应出声');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        paths.forEach((path) => fixtureDelays.delete(path));
+      }
+    },
+  },
+  {
+    name: '听歌模式：切歌加载期间切回聊天模式，迟到的加载不出声，个人歌曲的进度不被改写',
+    async run({ chrome, app, wsMessages, wsSend, fixtureDelays, fixtureStatuses }) {
+      const path = '/streams/netease/2/playlist.m3u8';
+      const personalPath = '/streams/3/playlist.m3u8';
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [personal] };
+      // 个人歌曲刷新后没恢复成功：元素上的 currentTime 是 0，第 7 秒只在播放器显示的进度里
+      fixtureStatuses.set(personalPath, 404);
+      fixtureDelays.set(path, 1500);
+      try {
+        const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false, saved });
+        wsSend({
+          type: 'song_change',
+          data: { songId: '2', songName: 'room-netease', artist: 'e2e', cover: '', duration: 30000, hlsUrl: path, position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+        });
+        await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'room-netease'`, '开始加载房间歌曲');
+        await page.evaluate(`document.querySelector('button[title="听歌模式"]').click()`);
+        await page.waitFor(`${storedPlayer}.currentTrack?.title === 'personal-long'`, '切回聊天模式，恢复个人歌曲');
+        await sleep(4500); // 越过房间歌曲的加载：探测与 playlist 请求各慢 1.5 秒
+        const s = await page.evaluate(storedPlayer);
+        assert(!s.isPlaying, '切回聊天模式后不应出声');
+        assert(s.currentTrack?.title === 'personal-long' && Math.abs(s.currentTime - 7) < 0.01,
+          `应停在个人歌曲的第 7 秒，实际：${s.currentTrack?.title}，第 ${s.currentTime} 秒`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureDelays.delete(path);
+        fixtureStatuses.delete(personalPath);
+      }
+    },
+  },
+  {
+    name: '流地址探测一直没有响应：超时后提示无法播放，之后点播放能重新加载',
+    async run({ chrome, app, backendLog, fixtureDelays }) {
+      const path = '/streams/3/playlist.m3u8';
+      const track = { ...LOCAL_LONG };
+      fixtureDelays.set(path, 60000); // 比探测超时（15 秒）长得多
+      try {
+        const page = await openPlaylistAndClickFirst(chrome, app, [track]);
+        await page.waitFor(`document.body.innerText.includes('无法播放《${track.title}》')`, '探测超时后提示无法播放', 20000);
+        fixtureDelays.delete(path);
+        const since = backendLog.length;
+        await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+        await page.waitFor(`(() => { const s = ${storedPlayer}; return s.isPlaying && Math.round(s.duration) === 20; })()`, '点播放后重新加载并播放');
+        assert(backendLog.slice(since).some((r) => r.method === 'HEAD' && r.path === path), '点播放后应重新探测流地址');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureDelays.delete(path);
+      }
+    },
+  },
+  {
     name: '流不存在的歌：提示无法播放，不留下未处理的异常',
     async run({ chrome, app, backendLog }) {
       const since = backendLog.length;
@@ -873,7 +1060,7 @@ async function main() {
 
     const ctx = {
       chrome, app, harness,
-      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays,
+      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays, fixtureStatuses: fixtureServer.statuses,
       wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send, openSockets: fixtureServer.openSockets,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };

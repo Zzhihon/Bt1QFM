@@ -353,27 +353,15 @@ const RoomView: React.FC = () => {
       // 需要切换歌曲 - 这是重要的同步操作
       setIsSyncing(true);
       console.log('[听歌模式] 切换歌曲:', syncData.songName);
-      playTrack(masterTrack);
-      // 切换歌曲后需要等待加载完成再 seek 和同步播放状态
-      setTimeout(() => {
-        seekTo(syncData.position);
-        if (syncData.isPlaying) {
-          resumeTrack();
-        }
-        setIsSyncing(false);
-      }, 1000);
+      // 从房主的进度加载，按房主的播放状态决定是否出声。期间退出听歌模式会作废这次加载
+      playTrack(masterTrack, { startAt: syncData.position, autoplay: syncData.isPlaying })
+        .finally(() => setIsSyncing(false));
     } else {
       // 同一首歌 - 同步播放状态
       if (audio) {
-        // 同步播放/暂停状态
-        if (syncData.isPlaying && audio.paused) {
-          console.log('[听歌模式] 同步播放');
-          resumeTrack();
-          // 播放/暂停状态切换不需要显示同步指示器
-        } else if (!syncData.isPlaying && !audio.paused) {
-          console.log('[听歌模式] 同步暂停');
-          pauseTrack();
-        }
+        // 两者都可重复调用；这首歌还在加载时，它们改写的是加载完是否出声
+        if (syncData.isPlaying) resumeTrack();
+        else pauseTrack();
 
         // 同步进度（差异 > 3 秒才同步，提高阈值减少频繁 seek）
         const positionDiff = Math.abs(audio.currentTime - syncData.position);
@@ -442,22 +430,11 @@ const RoomView: React.FC = () => {
       }, 3000);
     }
 
+    // 从切歌时的进度加载，按切歌者的播放状态决定是否出声。期间退出听歌模式会作废这次加载
     setIsSyncing(true);
-
-    // 切换到新歌曲
-    playTrack(nextTrack);
-
-    // 等待加载完成后设置播放位置和状态
-    setTimeout(() => {
-      seekTo(songData.position);
-      if (songData.isPlaying) {
-        resumeTrack();
-      } else {
-        pauseTrack();
-      }
-      setIsSyncing(false);
-    }, 500);
-  }, [myMember?.mode, playerState.currentTrack, playTrack, seekTo, resumeTrack, pauseTrack, isOwner, buildSyncData, reportMasterPlayback]);
+    playTrack(nextTrack, { startAt: songData.position, autoplay: songData.isPlaying })
+      .finally(() => setIsSyncing(false));
+  }, [myMember?.mode, playerState.currentTrack, playTrack, isOwner, buildSyncData, reportMasterPlayback]);
 
   // 组件卸载时清理定时器
   useEffect(() => {
