@@ -4,6 +4,7 @@
 // - 首屏不带 hls.js，懒加载路由按需拉取（批次 19、21）
 // - 刷新后恢复上次的歌曲与进度，点播放能出声并从原进度继续（批次 20）
 // - 登出后停止出声；连续切歌时迟到的请求不能把前一首挂回来（批次 23）
+// - 令牌只发给本站与后端；401 跳到带部署前缀的登录页（批次 24）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -134,6 +135,35 @@ const tests = [
     },
   },
   {
+    name: '令牌只发给本站与后端，调用方的请求头不丢',
+    async run({ chrome, app, fixtures, backendLog, thirdParty, thirdPartyLog }) {
+      const page = await openAsBackend(chrome, app, fixtures);
+      await page.evaluate(`(async () => {
+        await fetch('${fixtures}/a/playlist.m3u8?probe=plain', { method: 'HEAD' });
+        await fetch('${fixtures}/a/playlist.m3u8?probe=headers', { method: 'HEAD', headers: new Headers({ 'Content-Type': 'application/json' }) });
+        await fetch('${thirdParty}/a/playlist.m3u8?probe=third', { method: 'HEAD' });
+      })()`);
+      const probe = (log, name) => log.find((r) => r.method === 'HEAD' && r.query.probe === name)?.headers;
+      assert(probe(backendLog, 'plain')?.authorization === 'Bearer e2e-token', `后端请求应带令牌：${JSON.stringify(probe(backendLog, 'plain'))}`);
+      const withHeaders = probe(backendLog, 'headers');
+      assert(withHeaders?.authorization === 'Bearer e2e-token' && withHeaders?.['content-type'] === 'application/json',
+        `传入 Headers 实例时应同时保留调用方的请求头与令牌：${JSON.stringify(withHeaders)}`);
+      const third = probe(thirdPartyLog, 'third');
+      assert(third && third.authorization === undefined, `第三方源不应收到令牌：${JSON.stringify(third)}`);
+      await page.close();
+    },
+  },
+  {
+    name: '401 跳到带部署前缀的登录页并清除登录态',
+    async run({ chrome, app, fixtures }) {
+      const page = await openAsBackend(chrome, app, fixtures);
+      await page.evaluate(`fetch('${fixtures}/whatever?status=401')`);
+      await page.waitFor(`location.pathname === '${BASE}/login' && localStorage.getItem('authToken') === null`, '跳到登录页');
+      await page.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
+      await page.close();
+    },
+  },
+  {
     name: 'HlsAttachment：从指定秒数起播',
     async run({ chrome, harness, fixtures }) {
       const result = await attachScenario({ chrome, harness, fixtures }, `
@@ -178,6 +208,17 @@ const tests = [
     },
   },
 ];
+
+// 已登录，后端地址（运行时 window.__ENV__.BACKEND_URL）指向夹具服务；停在曲库页。
+async function openAsBackend(chrome, app, backend) {
+  const page = await chrome.newPage({
+    blockedUrls: [...blockedUrls, '*/config/env-config.js'], // 否则它会把 __ENV__ 覆盖回默认值
+    initScript: `window.__ENV__ = { BACKEND_URL: '${backend}' };` + loggedIn(),
+  });
+  await page.goto(`${app}${BASE}/music-library`);
+  await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '曲库页渲染');
+  return page;
+}
 
 // 模拟刷新：已登录，上次播放夹具 A 到第 7 秒；返回时恢复的音源已加载出元数据。
 async function openResumedPlayer(chrome, app, fixtures) {
@@ -224,6 +265,8 @@ async function main() {
     ]);
     const fixtureServer = await serveStatic(join(tmp, 'fixtures'));
     cleanup.unshift(fixtureServer.close);
+    const thirdPartyServer = await serveStatic(join(tmp, 'fixtures')); // 另一个源，充当第三方
+    cleanup.unshift(thirdPartyServer.close);
 
     // 两份生产构建：应用本身（验证分块与首屏行为），以及只暴露 HlsAttachment 的 harness 入口
     const serveBuild = async (name, input) => {
@@ -242,7 +285,11 @@ async function main() {
     cleanup.unshift(chrome.close);
     console.log(`Chrome ${chrome.product}`);
 
-    const ctx = { chrome, app, harness, fixtures: fixtureServer.origin };
+    const ctx = {
+      chrome, app, harness,
+      fixtures: fixtureServer.origin, backendLog: fixtureServer.requests,
+      thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
+    };
     for (const test of tests) {
       const started = Date.now();
       try {

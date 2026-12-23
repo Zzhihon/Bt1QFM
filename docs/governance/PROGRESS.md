@@ -646,3 +646,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 恢复路径下载 hls.js 失败时播放器无声，记为 T-WEB-10。
 
 **验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，8/8 通过。
+
+## 批次 24：令牌只发给本站与后端（2026-12-24）
+
+**问题**（T-SEC-08，写批次 23 的 e2e 时暴露）：`authInterceptor` 包装了全局 `fetch`：
+1. 只要有第二个参数，就给请求加上 `Authorization: Bearer <JWT>`，不看目标源。目前所有 `fetch` 都打向后端或流地址，
+   尚无确认的泄露；但任何新增的外部 `fetch`（上游接口、外部资源）都会把令牌发出去。
+   e2e 里夹具服务就是这样收到令牌的，带了 `Authorization` 的跨源请求还会多一次 CORS 预检。
+2. 用 `{ ...init.headers, Authorization }` 合并请求头：调用方传入 `Headers` 实例时，展开得到空对象，原有请求头被整个丢掉。
+3. 401 时 `window.location.href = '/login'`。应用部署在 vite `base` 为 `/1qfm/` 的子路径下，这个地址在应用之外；
+   防重复跳转的判断 `pathname !== '/login'` 在 `/1qfm/login` 上永远成立。
+
+**改动**：
+- 只对同源与 `getBackendUrl()` 所在源附加令牌。
+- 用 `new Headers(init.headers ?? request.headers)` 合并，调用方自己设置的 `Authorization` 优先（原来是被拦截器覆盖；现有调用方设置的都是同一个令牌）。
+- 登录、注册路径改用 `import.meta.env.BASE_URL` 拼接。
+
+**防回归**（e2e，共 10 个用例）：
+- harness 新增第二个夹具服务充当第三方源；夹具服务记录请求头，支持 `?status=`。
+- 用初始化脚本把 `window.__ENV__.BACKEND_URL` 指向夹具服务，并拦截 `env-config.js`，免得它覆盖回去。
+
+| 用例 | 旧拦截器 | 变异：`carriesToken` 恒为 true |
+|---|---|---|
+| 令牌只发给本站与后端，调用方的请求头不丢 | 失败（`Headers` 实例里的 `Content-Type` 丢失） | 失败（第三方源收到 `Bearer e2e-token`） |
+| 401 跳到带部署前缀的登录页并清除登录态 | 失败（跳到应用之外的 `/login`） | 通过 |
+
+**验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，10/10 通过。
+未验证：生产 nginx 配置不在仓库中，无法确认原来的 `/login` 是否被转发到 `/1qfm/login`；新的跳转地址在两种情况下都正确。

@@ -26,14 +26,15 @@ export function makeHlsFixtures(root, tracks) {
 }
 
 // 带 CORS 的静态文件服务（前端与夹具不同源，hls.js 用 XHR/fetch 拉取）。
-// 查询参数 ?delay=<毫秒> 让该请求晚返回，用于构造"先发后到"的竞态。
+// 查询参数：?delay=<毫秒> 让该请求晚返回，用于构造"先发后到"的竞态；?status=<码> 直接返回该状态码。
+// requests 记录每个请求（含请求头），供测试断言。
 export function serveStatic(root) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t' };
   const requests = [];
   const server = createHttpServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     const url = new URL(req.url, 'http://x');
-    requests.push({ method: req.method, path: url.pathname, authorization: req.headers.authorization ?? null });
+    requests.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: req.headers });
     // 与开了 CORS 的后端一样响应预检（带 Authorization 头的跨源请求会先发 OPTIONS）
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
@@ -43,6 +44,10 @@ export function serveStatic(root) {
       return;
     }
     await sleep(Number(url.searchParams.get('delay') ?? 0));
+    if (url.searchParams.has('status')) {
+      res.writeHead(Number(url.searchParams.get('status'))).end();
+      return;
+    }
     // URL 解析已消去 "..", 前缀检查再兜底
     const file = join(root, decodeURIComponent(url.pathname));
     if (!file.startsWith(root + sep) || !existsSync(file)) {
