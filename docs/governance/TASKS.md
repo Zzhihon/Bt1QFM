@@ -71,3 +71,5 @@
 | T-WEB-02 | P2 | DONE | 前端 9 个文件约 24 处手拼 `/streams/[netease/]<id>/playlist.m3u8`，`netease_`/`local_` 前缀的剥离也各写一份 | `web/ui/src` | 批次 16：`src/utils/stream.ts` 的 `streamPlaylistUrl` / `parseRoomSongId`，24 处迁移；`check-conventions.mjs` 禁止其他文件的字面量出现 `streams/` |
 | T-WEB-03 | P2 | DONE | `getBackendUrl` 在 6 个文件里逐字复制（且都用 `(window as any)` 绕过已有的 `Window.__ENV__` 类型）；`vite.config.ts` 定义的 `__BACKEND_URL__` 无人引用 | `web/ui/src` | 批次 17：收敛为 `src/utils/backend.ts`，删除无用 define |
 | T-WEB-04 | P3 | DONE | 5 个运行时依赖零导入：`file-type`、`id3-parser`、`jsmediatags`、`lottie-react`、`music-metadata-browser`；另有从未使用的 `window.jsmediatags` 全局声明与 `jsmediatags.d.ts` | `web/ui/package.json` | 批次 18：`yarn remove`，删除无用声明 |
+| T-WEB-05 | P2 | DONE | 全部视图打进一个 936.59 kB（gzip 274.58 kB）的主包，每次发版整包缓存失效；`hls.js` 与业务代码同块 | `web/ui/src/App.tsx`、`vite.config.ts` | 批次 19：登录/注册/曲库/播放器/导航以外的 9 个路由视图 `React.lazy` 按需加载，`hls.js` 独立成 `hls-vendor` 块；主包 153.49 kB（gzip 44.43 kB） |
+| T-WEB-06 | P2 | TODO | 登录页也同步加载 `hls-vendor`（522.84 kB，gzip 161.39 kB），只因 `PlayerContext` 顶层静态导入 `hls.js`；两处 HLS 初始化（恢复进度与 `playTrack`）配置不一致 | `web/ui/src/contexts/PlayerContext.tsx` | 首次需要 HLS 时再动态导入，并收敛为一处创建逻辑 |

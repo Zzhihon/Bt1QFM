@@ -1,20 +1,29 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/layout/Navbar';
 import LoginForm from './components/auth/LoginForm';
 import RegisterForm from './components/auth/RegisterForm';
-import SettingsView from './components/views/SettingsView';
-import ProfileView from './components/views/ProfileView';
 import MusicLibraryView from './components/views/MusicLibraryView';
-import AlbumsView from './components/views/AlbumsView';
-import AlbumDetailView from './components/views/AlbumDetailView';
-import BotView from './components/views/BotView';
-import AnnouncementManageView from './components/views/AnnouncementManageView';
-import Collections from './components/Collections';
-import { RoomView } from './components/room';
 import Player from './components/player/Player';
 import { useAuth } from './contexts/AuthContext';
 import { Loader2 } from 'lucide-react';
-import LyricView from './components/views/LyricView';
+
+// 首屏（登录页、登录后默认落地的音乐库）静态打包；其余视图按路由懒加载，不进首屏主包
+const SettingsView = lazy(() => import('./components/views/SettingsView'));
+const ProfileView = lazy(() => import('./components/views/ProfileView'));
+const AlbumsView = lazy(() => import('./components/views/AlbumsView'));
+const AlbumDetailView = lazy(() => import('./components/views/AlbumDetailView'));
+const BotView = lazy(() => import('./components/views/BotView'));
+const AnnouncementManageView = lazy(() => import('./components/views/AnnouncementManageView'));
+const Collections = lazy(() => import('./components/Collections'));
+const RoomView = lazy(() => import('./components/room/RoomView'));
+const LyricView = lazy(() => import('./components/views/LyricView'));
+
+const ViewLoading = () => (
+  <div className="flex justify-center py-16">
+    <Loader2 className="h-8 w-8 text-cyber-primary animate-spin" />
+  </div>
+);
 
 function App() {
   const { currentUser, isLoading: authIsLoading } = useAuth();
@@ -33,6 +42,7 @@ function App() {
       <div className="min-h-screen bg-cyber-bg flex flex-col">
         <Navbar />
         <main className="flex-grow container mx-auto px-0 py-0 md:px-4 md:py-4">
+          <Suspense fallback={<ViewLoading />}>
           <Routes>
             <Route path="/login" element={!currentUser ? <LoginForm /> : <Navigate to="/music-library" />} />
             <Route path="/register" element={!currentUser ? <RegisterForm /> : <Navigate to="/music-library" />} />
@@ -48,6 +58,7 @@ function App() {
             <Route path="/lyric/:id" element={currentUser ? <LyricView /> : <Navigate to="/login" />} />
             <Route path="/" element={<Navigate to={currentUser ? "/music-library" : "/login"} />} />
           </Routes>
+          </Suspense>
         </main>
         {currentUser && <Player />}
       </div>

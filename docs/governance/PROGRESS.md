@@ -472,3 +472,30 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 **改动**：`yarn remove` 这 5 个包（`yarn.lock` 净减约 290 行），删除两处无用类型声明。
 
 **验证**：`make web-install`（`yarn install --immutable`，与 CI 相同）与 `make web-check` 退出码均为 0（本机）；主包 936.59 kB，与删除前相同。
+
+## 批次 19：路由级代码分割（2026-12-23）
+
+**问题**（T-WEB-05）：`App.tsx` 静态导入全部 14 个视图，`vite build` 只产出一个 936.59 kB（gzip 274.58 kB）的主包。
+用户登录页也要下载歌词、房间、Bot 等视图的代码；任何一行业务改动都会让整个主包（含不变的 `hls.js`）缓存失效。
+
+**改动**：登录、注册、曲库（登录后的默认落点）、播放器、导航保持静态导入；其余 9 个路由视图
+（Settings、Profile、Albums、AlbumDetail、Bot、AnnouncementManage、Collections、Room、Lyric）改为 `React.lazy`，
+`<Routes>` 外包一层 `<Suspense>`（转圈占位）。`vite.config.ts` 的 `manualChunks` 新增 `hls-vendor`。
+这些视图只被 `App.tsx` 引用，拆分后不存在被主包静态带入的重复。
+
+| 产物 | 改动前 | 改动后 |
+|---|---|---|
+| 主包 `index` | 936.59 kB / gzip 274.58 kB | 153.49 kB / gzip 44.43 kB |
+| `hls-vendor` | （在主包内） | 522.84 kB / gzip 161.39 kB |
+| `react-vendor` | 141.00 kB / gzip 45.29 kB | 不变 |
+| 按需块 | — | LyricView 96.48 kB、RoomView 53.67 kB、BotView 32.20 kB，其余 6 个各 8–19 kB |
+
+首屏 gzip 约 320 kB → 约 251 kB（−21%）；每次发版会变的业务主包 gzip 274.6 kB → 44.4 kB（−84%）。
+
+**验证**（本机）：`make web-check` 退出码 0。用独立 profile 的 headless Chrome（CDP 脚本，`vite preview` 托管 `dist`）实际加载：
+`/1qfm/login` 只请求 `index`/`react-vendor`/`hls-vendor`，登录表单正常渲染；注入本地登录态后，
+`/1qfm/settings` 额外请求 `SettingsView-*.js` 并渲染设置页，`/1qfm/room` 额外请求 `RoomView-*.js` 并渲染房间页；
+三个页面均无 JS 异常。控制台仅有预期的报错：`config/env-config.js` 404（该文件由容器启动时生成）与没有后端时的 API 失败。
+未验证：连真实后端的完整登录与播放流程。
+
+**发现**：登录页仍同步加载 `hls-vendor`（gzip 161.39 kB），原因是 `PlayerContext` 顶层静态导入 `hls.js`，登记为 T-WEB-06。
