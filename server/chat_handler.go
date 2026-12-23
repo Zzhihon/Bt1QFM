@@ -19,9 +19,9 @@ import (
 
 // ChatHandler handles chat-related HTTP requests.
 type ChatHandler struct {
-	chatRepo    repository.ChatRepository
-	musicAgent  *agent.MusicAgent
-	upgrader    websocket.Upgrader
+	chatRepo   repository.ChatRepository
+	musicAgent *agent.MusicAgent
+	upgrader   websocket.Upgrader
 }
 
 const (
@@ -42,8 +42,8 @@ func NewChatHandler(chatRepo repository.ChatRepository, agentConfig *agent.Music
 		chatRepo:   chatRepo,
 		musicAgent: agent.NewMusicAgent(agentConfig),
 		upgrader: websocket.Upgrader{
-			ReadBufferSize:  4096,  // 增加读缓冲
-			WriteBufferSize: 4096,  // 增加写缓冲
+			ReadBufferSize:  4096, // 增加读缓冲
+			WriteBufferSize: 4096, // 增加写缓冲
 			CheckOrigin: func(r *http.Request) bool {
 				return true // Allow all origins for now
 			},
@@ -274,11 +274,11 @@ func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.Cha
 	go h.timeoutWatcher(conn, firstChunkReceived, ctx)
 
 	// 流式解析状态：实时检测 <search_music> 标签
-	var streamBuffer strings.Builder      // 累积的完整响应
-	var searchMusicTriggered bool         // 标记是否已触发搜索
-	var searchQuery string                // 提取的搜索关键词
-	var songCards []model.SongCard        // 搜索结果
-	var searchMu sync.Mutex               // 保护并发访问
+	var streamBuffer strings.Builder // 累积的完整响应
+	var searchMusicTriggered bool    // 标记是否已触发搜索
+	var searchQuery string           // 提取的搜索关键词
+	var songCards []model.SongCard   // 搜索结果
+	var searchMu sync.Mutex          // 保护并发访问
 
 	// Stream response from AI
 	var fullResponse string
@@ -334,7 +334,7 @@ func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.Cha
 		logger.Error("Failed to get AI response",
 			logger.Int64("userID", userID),
 			logger.ErrorField(err))
-			h.sendWebSocketError(conn, "Failed to get AI response: "+err.Error())
+		h.sendWebSocketError(conn, "Failed to get AI response: "+err.Error())
 		return
 	}
 
@@ -369,8 +369,8 @@ func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.Cha
 	assistantMsg := &model.ChatMessage{
 		SessionID: session.ID,
 		Role:      "assistant",
-		Content:   cleanContent,      // 保存不含标签的内容
-		Songs:     finalSongCards,    // 保存歌曲卡片数据
+		Content:   cleanContent,   // 保存不含标签的内容
+		Songs:     finalSongCards, // 保存歌曲卡片数据
 	}
 	assistantMsgID, err := h.chatRepo.CreateMessage(assistantMsg)
 	if err != nil {

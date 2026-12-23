@@ -53,8 +53,8 @@ type PreheatConfig struct {
 
 // DefaultPreheatConfig 默认预热配置
 var DefaultPreheatConfig = PreheatConfig{
-	TriggerRemainingSeconds: 30.0,  // 剩余 30 秒触发预热
-	TriggerProgressPercent:  0.8,   // 或者播放到 80% 触发预热
+	TriggerRemainingSeconds: 30.0, // 剩余 30 秒触发预热
+	TriggerProgressPercent:  0.8,  // 或者播放到 80% 触发预热
 	MonitorInterval:         5 * time.Second,
 	PreheatCacheTTL:         30 * time.Minute,
 }

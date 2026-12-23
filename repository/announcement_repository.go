@@ -1,11 +1,11 @@
 package repository
 
 import (
+	"Bt1QFM/db"
+	"Bt1QFM/model"
 	"database/sql"
 	"fmt"
 	"time"
-	"Bt1QFM/model"
-	"Bt1QFM/db"
 )
 
 type AnnouncementRepository struct {
@@ -22,7 +22,7 @@ func (r *AnnouncementRepository) GetAnnouncements() ([]model.Announcement, error
 		FROM announcements 
 		WHERE is_active = 1 
 		ORDER BY priority DESC, created_at DESC`
-	
+
 	rows, err := r.DB.Query(query)
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func (r *AnnouncementRepository) GetAnnouncements() ([]model.Announcement, error
 	for rows.Next() {
 		var announcement model.Announcement
 		var createdBy sql.NullInt64
-		
+
 		err := rows.Scan(
 			&announcement.ID,
 			&announcement.Title,
@@ -49,15 +49,15 @@ func (r *AnnouncementRepository) GetAnnouncements() ([]model.Announcement, error
 		if err != nil {
 			return nil, err
 		}
-		
+
 		if createdBy.Valid {
 			createdByUint := uint(createdBy.Int64)
 			announcement.CreatedBy = &createdByUint
 		}
-		
+
 		announcements = append(announcements, announcement)
 	}
-	
+
 	return announcements, rows.Err()
 }
 
@@ -102,7 +102,7 @@ func (r *AnnouncementRepository) getUserReadMap(userID uint) (map[string]bool, e
 		}
 		readMap[announcementID] = true
 	}
-	
+
 	return readMap, rows.Err()
 }
 
@@ -113,7 +113,7 @@ func (r *AnnouncementRepository) GetUnreadAnnouncements(userID uint) ([]model.An
 		LEFT JOIN user_announcement_reads r ON a.id = r.announcement_id AND r.user_id = ?
 		WHERE a.is_active = 1 AND r.announcement_id IS NULL
 		ORDER BY a.priority DESC, a.created_at DESC`
-	
+
 	rows, err := r.DB.Query(query, userID)
 	if err != nil {
 		return nil, err
@@ -124,7 +124,7 @@ func (r *AnnouncementRepository) GetUnreadAnnouncements(userID uint) ([]model.An
 	for rows.Next() {
 		var announcement model.Announcement
 		var createdBy sql.NullInt64
-		
+
 		err := rows.Scan(
 			&announcement.ID,
 			&announcement.Title,
@@ -140,15 +140,15 @@ func (r *AnnouncementRepository) GetUnreadAnnouncements(userID uint) ([]model.An
 		if err != nil {
 			return nil, err
 		}
-		
+
 		if createdBy.Valid {
 			createdByUint := uint(createdBy.Int64)
 			announcement.CreatedBy = &createdByUint
 		}
-		
+
 		responses = append(responses, announcement.ToResponse(false))
 	}
-	
+
 	return responses, rows.Err()
 }
 
@@ -161,7 +161,7 @@ func (r *AnnouncementRepository) CreateAnnouncement(announcement *model.Announce
 	if announcement.CreatedBy != nil {
 		createdBy = *announcement.CreatedBy
 	}
-	
+
 	_, err := r.DB.Exec(query,
 		announcement.ID,
 		announcement.Title,
@@ -174,7 +174,7 @@ func (r *AnnouncementRepository) CreateAnnouncement(announcement *model.Announce
 		announcement.IsActive,
 		announcement.Priority,
 	)
-	
+
 	return err
 }
 
@@ -190,10 +190,10 @@ func (r *AnnouncementRepository) GetAnnouncementByID(id string) (*model.Announce
 	query := `SELECT id, title, content, version, type, created_at, updated_at, created_by, is_active, priority
 		FROM announcements 
 		WHERE id = ? AND is_active = 1`
-	
+
 	var announcement model.Announcement
 	var createdBy sql.NullInt64
-	
+
 	err := r.DB.QueryRow(query, id).Scan(
 		&announcement.ID,
 		&announcement.Title,
@@ -206,19 +206,19 @@ func (r *AnnouncementRepository) GetAnnouncementByID(id string) (*model.Announce
 		&announcement.IsActive,
 		&announcement.Priority,
 	)
-	
+
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, fmt.Errorf("公告不存在")
 		}
 		return nil, err
 	}
-	
+
 	if createdBy.Valid {
 		createdByUint := uint(createdBy.Int64)
 		announcement.CreatedBy = &createdByUint
 	}
-	
+
 	return &announcement, nil
 }
 
@@ -231,14 +231,14 @@ func (r *AnnouncementRepository) MarkAsRead(userID uint, announcementID string) 
 	if err != nil {
 		return err
 	}
-	
+
 	// 如果没有已读记录，创建新记录
 	if count == 0 {
 		insertQuery := `INSERT INTO user_announcement_reads (user_id, announcement_id, read_at) VALUES (?, ?, ?)`
 		_, err = r.DB.Exec(insertQuery, userID, announcementID, time.Now())
 		return err
 	}
-	
+
 	// 如果已经存在记录，不做任何操作
 	return nil
 }
@@ -262,24 +262,24 @@ func (r *AnnouncementRepository) GetUserReadCount(userID uint) (int64, error) {
 // GetAnnouncementStats 获取公告统计信息
 func (r *AnnouncementRepository) GetAnnouncementStats() (map[string]interface{}, error) {
 	var totalCount, activeCount int64
-	
+
 	// 总公告数
 	err := r.DB.QueryRow(`SELECT COUNT(*) FROM announcements`).Scan(&totalCount)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// 活跃公告数
 	err = r.DB.QueryRow(`SELECT COUNT(*) FROM announcements WHERE is_active = 1`).Scan(&activeCount)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	stats := map[string]interface{}{
 		"total_announcements":  totalCount,
 		"active_announcements": activeCount,
 	}
-	
+
 	return stats, nil
 }
 
@@ -288,7 +288,7 @@ func (r *AnnouncementRepository) UpdateAnnouncement(id string, req model.CreateA
 	query := `UPDATE announcements 
 		SET title = ?, content = ?, version = ?, type = ?, updated_at = ?
 		WHERE id = ? AND is_active = 1`
-	
+
 	_, err := r.DB.Exec(query,
 		req.Title,
 		req.Content,
@@ -297,6 +297,6 @@ func (r *AnnouncementRepository) UpdateAnnouncement(id string, req model.CreateA
 		time.Now(),
 		id,
 	)
-	
+
 	return err
 }

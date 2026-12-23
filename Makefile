@@ -7,14 +7,18 @@
 GO_PACKAGES := ./...
 WEB_DIR     := web/ui
 
-.PHONY: check go-check go-build go-vet go-test arch-check web-check web-install
+.PHONY: check go-check go-fmt go-build go-vet go-test arch-check web-check web-install
 
 check: go-check web-check
 
-go-check: go-build go-vet go-test
+go-check: go-fmt go-build go-vet go-test
 
 go-build:
 	go build $(GO_PACKAGES)
+
+# 格式由 gofmt 唯一决定：有未格式化文件即失败，并列出文件名
+go-fmt:
+	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 go-vet:
 	go vet $(GO_PACKAGES)

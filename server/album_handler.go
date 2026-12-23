@@ -145,8 +145,6 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	})
 }
 
-
-
 // generateSafeFilename 生成安全的文件名
 func generateSafeFilename(originalName string) string {
 	// 生成随机字符串

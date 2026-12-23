@@ -120,11 +120,11 @@ func DefaultUploadConfig() *UploadConfig {
 	return &UploadConfig{
 		MaxFileSize: 100 << 20, // 100MB
 		AllowedTypes: []string{
-			"audio/mpeg", "audio/mp3",    // MP3
-			"audio/wav", "audio/x-wav",   // WAV
+			"audio/mpeg", "audio/mp3", // MP3
+			"audio/wav", "audio/x-wav", // WAV
 			"audio/flac", "audio/x-flac", // FLAC
-			"audio/aac",                  // AAC
-			"audio/mp4",                  // M4A
+			"audio/aac", // AAC
+			"audio/mp4", // M4A
 		},
 		MaxConcurrent: 5,
 		UploadTimeout: 5 * time.Minute,
@@ -484,7 +484,6 @@ func (h *APIHandler) processAudioFileAsync(fileBuffer *bytes.Buffer, trackHeader
 	if _, err := tempFile.Seek(0, 0); err != nil {
 		return fmt.Errorf("重置文件指针失败: %v", err)
 	}
-
 
 	// 使用共享的流处理器处理音频（避免每次创建新实例）
 	streamID := strconv.FormatInt(trackID, 10)

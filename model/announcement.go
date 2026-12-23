@@ -1,8 +1,8 @@
 package model
 
 import (
-	"time"
 	"github.com/google/uuid"
+	"time"
 )
 
 // Announcement 公告模型
@@ -17,7 +17,7 @@ type Announcement struct {
 	CreatedBy *uint     `json:"createdBy"`
 	IsActive  bool      `json:"isActive"`
 	Priority  int       `json:"priority"`
-	
+
 	// 用户相关的虚拟字段（不存储在数据库中）
 	IsRead bool `json:"isRead"`
 }

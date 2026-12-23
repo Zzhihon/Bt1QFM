@@ -41,7 +41,7 @@ type ToolCall struct {
 
 // SongSearchResult 歌曲搜索结果回调
 type SongSearchResult struct {
-	Query string             `json:"query"`
+	Query string              `json:"query"`
 	Songs []plugin.PluginSong `json:"songs"`
 }
 
