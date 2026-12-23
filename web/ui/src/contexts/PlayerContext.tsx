@@ -7,6 +7,7 @@ import { parseRoomSongId, roomItemToTrack, streamPlaylistUrl } from '../utils/st
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { seekWhenLoaded, waitUntilPlayable } from '../utils/media';
+import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -53,6 +54,29 @@ interface PersonalSnapshot {
 
 const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
 
+const DEFAULT_PLAYER: PlayerState = {
+  currentTrack: null,
+  isPlaying: false,
+  volume: 0.7,
+  muted: false,
+  playMode: PlayMode.SEQUENTIAL,
+  playlist: [],
+};
+
+// 读取上次保存的快照；刷新后不自动播放，进度保留
+function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
+  try {
+    const raw = localStorage.getItem('playerState');
+    if (raw) {
+      const { currentTime = 0, duration = 0, ...state } = JSON.parse(raw);
+      return { state: { ...DEFAULT_PLAYER, ...state, isPlaying: false }, progress: { currentTime, duration } };
+    }
+  } catch (error) {
+    console.error('Error parsing saved player state:', error);
+  }
+  return { state: DEFAULT_PLAYER, progress: { currentTime: 0, duration: 0 } };
+}
+
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();
   const { addToast } = useToast();
@@ -91,43 +115,35 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 获取后端 URL - 移动到组件顶部
   const backendUrl = getBackendUrl();
   
-  const [playerState, setPlayerState] = useState<PlayerState>(() => {
-    // 从localStorage中恢复播放器状态
-    const savedState = localStorage.getItem('playerState');
-    if (savedState) {
-      try {
-        const parsedState = JSON.parse(savedState);
-        return {
-          ...parsedState,
-          // 页面刷新后重置播放状态，但保持播放进度
-          isPlaying: false,
-          // 保持currentTime，不要重置为0
-        };
-      } catch (error) {
-        console.error('Error parsing saved player state:', error);
-      }
-    }
-    return {
-      currentTrack: null,
-      isPlaying: false,
-      volume: 0.7,
-      muted: false,
-      currentTime: 0,
-      duration: 0,
-      playMode: PlayMode.SEQUENTIAL,
-      playlist: []
-    };
-  });
-  
-  // 保存到 localStorage，刷新后恢复歌曲、歌单与进度。播放中每次 timeupdate 都会改变状态，进度随之保存，
-  // 防抖只合并同一时刻的多次改动
+  // localStorage 里的快照：播放器状态与进度平铺在一个对象里（刷新后恢复，格式不变）
+  const [saved] = useState(loadSavedPlayer);
+  const [playerState, setPlayerState] = useState<PlayerState>(saved.state);
+  const [progress] = useState(() => createProgressStore(saved.progress));
+
+  const playerStateRef = React.useRef(playerState);
+  playerStateRef.current = playerState;
+
+  // 保存快照：进度取自 progress（恢复路径挂好音源之前，元素上的 currentTime 还是 0）
+  const persistPlayer = useCallback(() => {
+    localStorage.setItem('playerState', JSON.stringify({ ...playerStateRef.current, ...progress.get() }));
+  }, [progress]);
+
+  // 防抖保存：合并同一时刻的多次改动，以及拖动进度条时连续的跳转
+  const persistTimerRef = React.useRef<ReturnType<typeof setTimeout>>();
+  const schedulePersist = useCallback(() => {
+    clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(persistPlayer, 50);
+  }, [persistPlayer]);
+
+  // 歌曲、歌单、播放状态、音量等变化后保存
+  useEffect(schedulePersist, [playerState, schedulePersist]);
+
+  // 进度每秒变化数次，播放时只每秒保存一次；暂停会改变 isPlaying，由上面的保存带上最终进度
   useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      localStorage.setItem('playerState', JSON.stringify(playerState));
-    }, 50); // 防抖50ms，避免过于频繁的写入
-    
-    return () => clearTimeout(timeoutId);
-  }, [playerState]);
+    if (!playerState.isPlaying) return;
+    const intervalId = setInterval(persistPlayer, 1000);
+    return () => clearInterval(intervalId);
+  }, [playerState.isPlaying, persistPlayer]);
 
   
   // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）
@@ -138,7 +154,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     const track = playerState.currentTrack;
     if (!track) return;
-    const startAt = playerState.currentTime;
+    const startAt = progress.get().currentTime;
 
     if (track.hlsPlaylistUrl) {
       const url = track.hlsPlaylistUrl.startsWith('http') ? track.hlsPlaylistUrl : `${backendUrl}${track.hlsPlaylistUrl}`;
@@ -552,20 +568,18 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     });
   };
   
-  // 调整进度 - 优化拖拽体验
+  // 调整进度：时长已知时按时长裁剪，进度立即更新（拖动后不必等下一次 timeupdate）。
+  // 刚切歌、元数据未到时时长为 0，不裁剪：房间成员切歌后按房主进度跳转走的就是这条路径
   const seekTo = useCallback((time: number) => {
-    if (!audioRef.current) return;
-    
-    // 确保时间在有效范围内
-    const clampedTime = Math.max(0, Math.min(time, playerState.duration || 0));
-    
+    const { duration } = progress.get();
+    const clampedTime = Math.max(0, duration > 0 ? Math.min(time, duration) : time);
     try {
-      audioRef.current.currentTime = clampedTime;
-      setPlayerState(prev => ({ ...prev, currentTime: clampedTime }));
+      audio.currentTime = clampedTime;
+      progress.set({ currentTime: clampedTime });
     } catch (error) {
       console.error('Seek failed:', error);
     }
-  }, [playerState.duration]);
+  }, [audio, progress]);
   
   // 更新播放列表中的特定歌曲的信息
   const updatePlaylistTrackInfo = useCallback((trackId: string | number, trackInfo: Partial<Track>) => {
@@ -930,11 +944,14 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
     
     const handleTimeUpdate = () => {
-      setPlayerState(prev => ({ 
-        ...prev, 
-        currentTime: audio.currentTime,
-        duration: audio.duration || 0
-      }));
+      progress.set({ currentTime: audio.currentTime, duration: audio.duration || 0 });
+    };
+
+    // 时长确定、跳转完成后保存：暂停状态下没有每秒一次的保存。时长变化时元素上的 currentTime
+    // 可能还是 0（恢复路径的跳转尚未完成），只更新时长
+    const handleDurationChange = () => {
+      progress.set({ duration: audio.duration || 0 });
+      schedulePersist();
     };
     
     const handleEnded = () => {
@@ -1010,6 +1027,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     audio.addEventListener('play', handlePlay);
     audio.addEventListener('pause', handlePause);
     audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('durationchange', handleDurationChange);
+    audio.addEventListener('seeked', schedulePersist);
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('volumechange', handleVolumeChange);
     audio.addEventListener('loadstart', handleLoadStart);
@@ -1021,13 +1040,15 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.removeEventListener('play', handlePlay);
       audio.removeEventListener('pause', handlePause);
       audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('durationchange', handleDurationChange);
+      audio.removeEventListener('seeked', schedulePersist);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('volumechange', handleVolumeChange);
       audio.removeEventListener('loadstart', handleLoadStart);
       audio.removeEventListener('canplay', handleCanPlay);
       audio.removeEventListener('error', handleError);
     };
-  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, playTrack]);
+  }, [playerState.playMode, playerState.playlist, playerState.currentTrack, playTrack, progress, schedulePersist]);
 
   // 组件卸载时卸下HLS实例
   useEffect(() => () => hlsAttachment.detach(), [hlsAttachment]);
@@ -1047,9 +1068,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 两个入口：RoomView 在用户操作时立即调用 enterRoomMode/exitRoomMode（不等服务端确认）；
   // RoomContext 的 'room-playlist-update' 事件带来服务端确认的模式，覆盖不经过这两个调用的变化（重新加入一个我仍在听歌模式的房间、不在房间页时房间消失）。
 
-  const playerStateRef = React.useRef(playerState);
-  playerStateRef.current = playerState;
-
   const savePersonalSnapshot = useCallback(() => {
     const { playlist, currentTrack } = playerStateRef.current;
     personalSnapshotRef.current = { playlist: [...playlist], track: currentTrack, time: audio.currentTime };
@@ -1060,10 +1078,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (personalSnapshotRef.current) return;
     savePersonalSnapshot();
     audio.pause();
-    setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false, currentTime: 0 }));
+    setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false }));
+    progress.set({ currentTime: 0 });
     refreshRoomSkip();
     addToast({ type: 'info', message: '已切换到房间播放列表', duration: 2000 });
-  }, [audio, savePersonalSnapshot, refreshRoomSkip, addToast]);
+  }, [audio, progress, savePersonalSnapshot, refreshRoomSkip, addToast]);
 
   // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态
   const exitRoomMode = useCallback(() => {
@@ -1076,11 +1095,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       playlist: snapshot.playlist,
       currentTrack: snapshot.track,
       isPlaying: false,
-      currentTime: snapshot.time,
     }));
+    progress.set({ currentTime: snapshot.time });
     refreshRoomSkip();
     addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
-  }, [audio, refreshRoomSkip, addToast]);
+  }, [audio, progress, refreshRoomSkip, addToast]);
 
   // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
   // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
@@ -1115,6 +1134,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     : null;
 
   return (
+    <PlayerProgressContext.Provider value={progress}>
     <PlayerContext.Provider
       value={{
         playerState,
@@ -1156,7 +1176,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           if (audioRef.current) {
             audioRef.current.pause();
             audioRef.current.currentTime = 0;
-            setPlayerState(prev => ({ ...prev, isPlaying: false, currentTime: 0 }));
+            setPlayerState(prev => ({ ...prev, isPlaying: false }));
+            progress.set({ currentTime: 0 });
           }
         },
         currentSongId,
@@ -1167,6 +1188,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     >
       {children}
     </PlayerContext.Provider>
+    </PlayerProgressContext.Provider>
   );
 };
 

@@ -63,13 +63,12 @@ export interface PlaylistResponse {
 }
 
 // 播放器状态
+// 播放进度（currentTime、duration）不在这里：它每秒变化数次，见 contexts/playerProgress.ts
 export interface PlayerState {
   currentTrack: Track | null;
   isPlaying: boolean;
   volume: number;
   muted: boolean;
-  currentTime: number;
-  duration: number;
   playMode: PlayMode;
   playlist: PlaylistItem[];
 }

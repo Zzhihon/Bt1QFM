@@ -12,6 +12,7 @@ import {
   EyeOff
 } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
+import { usePlayerProgress } from '../../contexts/playerProgress';
 import { useToast } from '../../contexts/ToastContext';
 import { LyricResponse, ParsedLyricLine, ParsedWord, LyricMetadata } from '../../types';
 import VinylRecord from '../ui/VinylRecord';
@@ -21,6 +22,7 @@ const LyricView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { playerState, seekTo } = usePlayer();
+  const { currentTime: playbackTime } = usePlayerProgress();
   const { addToast } = useToast();
   
   const [lyricData, setLyricData] = useState<LyricResponse | null>(null);
@@ -279,7 +281,7 @@ const LyricView: React.FC = () => {
       return;
     }
 
-    const currentTime = (playerState.currentTime || 0) * 1000; // 转换为毫秒
+    const currentTime = playbackTime * 1000; // 转换为毫秒
     
     // 查找当前行 - 优化算法减少延迟
     let lineIndex = -1;
@@ -349,7 +351,7 @@ const LyricView: React.FC = () => {
     
     setCurrentLineIndex(lineIndex);
     setCurrentWordIndex(wordIndex);
-  }, [parsedLyrics, lyricMode, isCurrentSong, playerState.currentTime]);
+  }, [parsedLyrics, lyricMode, isCurrentSong, playbackTime]);
 
   // 检测用户手动滚动 - 改进版本
   const handleUserScroll = useCallback(() => {

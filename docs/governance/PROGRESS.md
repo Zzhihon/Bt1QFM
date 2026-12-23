@@ -1137,3 +1137,53 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS，负载 4.8–6.5）：`make web-check` 退出码 0，`make web-e2e` 15/15 通过。
 **未验证**：成员端在真实后端广播下的同步体验；后端侧负载的下降只按上报条数推算，没有对真实服务测量。
+
+## 批次 37：播放进度移出 PlayerContext 的 state（2026-12-24）
+
+**问题**（T-PERF-07、T-PERF-08）：`currentTime`、`duration` 是 `playerState` 的字段。
+- 每次 timeupdate 都 `setPlayerState`，`Player.tsx` 另有每 100 ms 一次的 `setPlayerState`（同样写进度）；
+- PlayerProvider 的 value 随之变化，所有 `usePlayer()` 的组件（播放器条、曲库、房间、歌词）都随进度重渲染；
+- 每次状态变化都把整个 `playerState`（含整张歌单）序列化写进 localStorage。
+
+**基线**（新增 e2e 的计数，生产构建）：曲库页 30 首歌播放时，每秒 14 次提交、3628 次组件渲染。
+
+**改动**：
+- `contexts/playerProgress.ts`：进度单独一个 store（`useSyncExternalStore`），经 `PlayerProgressContext` 提供，引用永不变化；`usePlayerProgress()` 订阅。
+- `PlayerContext.tsx`：
+  - timeupdate 只写进度 store；`seekTo`、进出房间听歌模式、`stopTrack` 也改写 store；
+  - 快照格式不变（`{...PlayerState, currentTime, duration}`）：`loadSavedPlayer` 读取时拆开，`persistPlayer` 保存时合并；
+  - 保存时机：其余状态变化、`durationchange`、`seeked` 后 50 ms 防抖保存（拖动进度条时连续的跳转合并为一次）；播放时另有每秒一次的定时保存，不会被 timeupdate 推迟。暂停会改变 `isPlaying`，由防抖保存带上最终进度。
+  - `seekTo` 只在时长已知时裁剪：刚切歌、元数据未到时时长为 0，房间成员切歌后按房主进度的延迟跳转不能被裁成 0。
+- `components/player/PlaybackProgress.tsx`：`ProgressBar`（移动端、桌面端各一个实例）与 `PlaybackTime` 订阅进度；`Player.tsx` 删除约 220 行进度条与拖动代码、100 ms 同步和恒为 0% 的缓冲指示条。
+- `ProgressBar` 带 `role="slider"`、`aria-value*` 与 `tabIndex`，聚焦后 ←/→ 跳 5 秒、Home/End 跳到开头/结尾（原先不能用键盘操作）；处理 `touchcancel`；`touch-none` 阻止从进度条开始的页面滚动（React 的 touchstart 是 passive，原先的 `preventDefault` 不生效）。e2e 据 `aria-valuenow` 读进度。
+- 歌词页从 `usePlayerProgress()` 取进度；`RoomView` 的上报本来就读音频元素，删除对 `playerState` 进度字段的回退。
+- `PlayerState` 类型删除 `currentTime`、`duration`，类型检查保证没有遗漏的读写。
+
+**顺带修复**（T-WEB-22）：移动端与桌面端进度条共用一个 ref，指向后渲染的桌面端进度条。移动端它是 `display: none`，宽度为 0，点按算出 NaN 后被 `isNaN` 判断吞掉，移动端进度条不能跳转。拆成组件后每个实例量自己的宽度。
+
+**e2e**：
+- "播放时只有进度条随进度渲染"：断言测量期间进度前进 ≥ 2 s，且每次提交渲染 ≤ 4 个组件。改后实测每秒 4 次提交、每次正好 4 个组件。
+- "歌词页按播放器的进度高亮；进度至多每秒保存一次，暂停后跳转立即保存"：从高亮第二行量到第三行（稳定播放约 2 s）写入 ≤ 3 次；暂停后点歌词跳回第 2 秒，高亮与保存的进度都要跟上。起播时的两次 `durationchange` 与恢复跳转各保存一次，不计入窗口。
+- "进度条：移动端点按跳到对应位置，键盘 ← 跳回 5 秒"：390 px 宽度下点按进度条四分之三处，再聚焦按 ←。点按部分换回 HEAD 的 src 运行失败（超时），新代码通过。
+- `run.mjs` 支持 `E2E_ONLY=<名称片段>` 只运行匹配的用例，没有匹配时报错。
+
+**变异**（每个都被抓住）：
+- timeupdate 里加回 `setPlayerState`：每次提交渲染 145 个组件；
+- 去掉 `seeked` 的保存：跳转后的进度没有保存；
+- timeupdate 里每次保存：2 s 写入 9 次；
+- 去掉每秒保存：登出用例等不到保存的进度超过 8 s；
+- 整个 `Player` 订阅进度：每次提交渲染 21 个组件。最初的门槛"每秒 < 100 个组件"放过了这一条，改为按每次提交计数；
+- 去掉进度条的键盘处理：← 后进度没有变化；
+- 审查修正后再次去掉 `seeked` 的（防抖）保存：同样被抓住。
+
+**独立审查**（frontend-architect 子代理，只读）：
+- 回归一处，已修：`seekTo` 按实时时长裁剪，切歌加载期间时长为 0，`RoomView` 在 `playTrack` 后 500 ms/1 s 的 `seekTo(房主进度)` 会被裁成 0。改动前闭包里是上一首的时长，不会裁成 0。没有 e2e 覆盖（夹具的 WebSocket 只收不发，成员端同步无法驱动），只按代码路径确认。
+- `seeked` 每次同步写整张歌单，拖动时一秒几十次：改为与状态变化共用 50 ms 防抖。
+- 注释里"每秒约 10 次"不准确：Chrome 的 timeupdate 约每 250 ms 一次，基线的每秒 14 次提交 = `Player.tsx` 的 10 次轮询 + 约 4 次 timeupdate。注释已改。歌词高亮粒度由 100 ms 变为约 250 ms，被 300 ms 的提前量抵消；逐字高亮的下标没有渲染，不受影响。
+- `role="slider"` 不能用键盘、`touchcancel` 未处理、passive touchstart 里的 `preventDefault`：已修。
+- 正常播放中刷新最多丢 1 s 进度，符合设计；没有在 `pagehide` 补写（401 时会先清掉 `playerState`，补写会把它写回）。
+
+**事故**：在 zsh 里用未加引号的 `$FILES` 做"换回 HEAD 跑一次"的备份循环，zsh 不按空格拆分，备份没有生成而还原照常执行，未提交的改动丢失。已按变异前的备份与本批次的补丁重建，并重新跑全量验证。
+
+**验证**（本机 macOS，负载 2.7–7.4，重建与审查修正之后）：`make web-check` 退出码 0，`make web-e2e` 17/17 通过。
+**未验证**：真实设备上的触摸拖动（e2e 只用鼠标事件与键盘）；房间成员切歌后的跳转（见审查第一条）；跨标签页同时播放时 localStorage 快照的竞争（改动前后一样，没有测）。

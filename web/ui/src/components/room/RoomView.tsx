@@ -166,12 +166,12 @@ const RoomView: React.FC = () => {
   };
 
   // 房主上报的播放状态，在上报的那一刻读取：进度、时长与是否在播放取自音频元素（上报由它的事件触发），
-  // 歌曲取自最近一次渲染的 playerState。它不依赖随每次 timeupdate 变化的状态，所以下面的上报 effect
+  // 歌曲取自最近一次渲染的 playerState。它不依赖随进度变化的值，所以下面的上报 effect
   // 不会因进度变化而重建——重建时会立即上报一次，曾让上报从每 5 秒一次变成每秒十几次
   const playerStateRef = useRef(playerState);
   playerStateRef.current = playerState;
   const buildSyncData = useCallback(() => {
-    const { currentTrack, currentTime, duration, isPlaying } = playerStateRef.current;
+    const { currentTrack, isPlaying } = playerStateRef.current;
     if (!currentTrack) return null;
     const audio = audioRef?.current;
     return {
@@ -179,8 +179,8 @@ const RoomView: React.FC = () => {
       songName: currentTrack.title,
       artist: currentTrack.artist || '',
       cover: currentTrack.coverArtPath || '',
-      duration: Math.round((audio && Number.isFinite(audio.duration) ? audio.duration : duration) * 1000), // 转为毫秒
-      position: audio ? audio.currentTime : currentTime,
+      duration: Math.round((audio && Number.isFinite(audio.duration) ? audio.duration : 0) * 1000), // 转为毫秒
+      position: audio ? audio.currentTime : 0,
       isPlaying: audio ? !audio.paused : isPlaying,
       hlsUrl: currentTrack.hlsPlaylistUrl || '',
     };
