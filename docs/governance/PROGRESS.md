@@ -348,3 +348,19 @@ deadcode 从治理开始时的 58 个降到 0。
 变异验证：植入零引用的导出类型与方法各一个，测试失败。
 
 **验证**：`make go-check` 退出码 0（本机）。
+
+## 批次 11：前端不再把凭据写进浏览器控制台（2026-12-23）
+
+**问题**：`ProfileView` 与 `SettingsView` 每次挂载都 `console.log` 出 `Object.entries(localStorage)`（含完整 JWT）、`document.cookie`、
+token 前 20 位、完整的用户资料响应与提交内容（邮箱、手机号）；`MusicLibraryView` 每次拉曲目都打印 token 前缀。
+控制台内容会被浏览器扩展、录屏、远程协助与错误上报工具收集。两个视图还在 6 个 localStorage 键里"找 token"，
+而登录只写 `authToken` 一个键（`AuthContext`），另外 5 个键从未被写入。
+
+**改动**：删除这三个视图里的全部 `console.log` 调试输出（共约 140 行）；token 改取 `useAuth().authToken`（单一来源），
+effect 依赖补上 `authToken`；保留的 `console.error`/`warn` 不再附带响应数据。
+
+**防回归**：`web/ui/scripts/check-console-secrets.mjs` 用 TypeScript 编译器 API 检查每个 `console.*` 调用的参数子树：
+引用 token 类变量、`localStorage`、`document.cookie` 即失败（字符串里提到"token"不算，对象字面量的键名不算）。已纳入 `make web-check`（CI 与前端部署都走它）。
+探针：对改动前的两个文件运行，9 处泄露（含多行调用）全部命中；当前代码 0 处。
+
+**验证**：`make web-check` 退出码 0（本机：secrets 检查 + `tsc --noEmit` + `vite build`）。浏览器内手动验证未做。

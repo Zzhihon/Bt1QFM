@@ -96,7 +96,6 @@ const MusicLibraryView: React.FC = () => {
     try {
       // 添加includeAlbum参数
       const url = `/api/tracks?includeAlbum=${includeAlbumTracks}`;
-      console.log('Fetching tracks from', url, 'with token:', authToken?.substring(0, 20) + "...");
       const response = await fetch(url, {
         headers: {
           ...(authToken && { 'Authorization': `Bearer ${authToken}` }),

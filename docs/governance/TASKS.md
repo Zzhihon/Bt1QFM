@@ -15,6 +15,7 @@
 | T-SEC-05 | P1 | DONE | `VerifyPassword` 在 Debug 日志打印密码哈希前 10 位与长度 | `core/auth/auth.go` | 删除这些日志 |
 | T-SEC-D1 | P0 | DECIDE | 设置真正的 `JWT_SECRET` 会让所有已签发 token 失效（用户需重新登录一次） | — | 需要负责人在生产环境配置 `JWT_SECRET` 并接受一次性重新登录；种子用户密码已在 git 历史中，需要轮换 |
 | T-SEC-06 | P1 | DONE | `InitMinio` 把 AccessKey/SecretKey 前 4 个字符写进日志；端点或区域短于 4 个字符时 `[:4]` 切片在启动时 panic | `storage/minio.go` | 批次 5：只记录端点与存储桶 |
+| T-SEC-07 | P1 | DONE | `ProfileView`/`SettingsView` 每次打开都把 `Object.entries(localStorage)`（完整 JWT）、`document.cookie`、用户资料写进浏览器控制台；`MusicLibraryView` 打印 token 前缀 | `web/ui/src/components/views/` | 批次 11：删除全部调试输出，token 改取 `useAuth().authToken`；`make web-check` 增加 AST 检查 |
 
 ## 稳定性 / 正确性（REL）
 

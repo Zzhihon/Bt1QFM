@@ -8,7 +8,7 @@ interface NullString {
 }
 
 const ProfileView: React.FC = () => {
-  const { currentUser, logout } = useAuth();
+  const { currentUser, authToken, logout } = useAuth();
   const [profileData, setProfileData] = useState<any>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateMessage, setUpdateMessage] = useState('');
@@ -54,64 +54,15 @@ const ProfileView: React.FC = () => {
   };
 
   useEffect(() => {
-    console.log('🔄 ProfileView useEffect 触发:', {
-      currentUser: currentUser,
-      hasCurrentUser: !!currentUser,
-      userAgent: navigator.userAgent,
-      location: window.location.href
-    });
     fetchUserProfile();
-  }, [currentUser]);
+  }, [currentUser, authToken]);
 
   const fetchUserProfile = async () => {
-    console.log('🚀 fetchUserProfile 开始执行');
-    
     try {
-      // 添加详细的 localStorage 调试信息
-      console.log('🔍 localStorage 调试信息:', {
-        allKeys: Object.keys(localStorage),
-        localStorage_length: localStorage.length,
-        token: localStorage.getItem('token'),
-        auth_token: localStorage.getItem('auth_token'),
-        authToken: localStorage.getItem('authToken'),
-        user_token: localStorage.getItem('user_token'),
-        jwt_token: localStorage.getItem('jwt_token'),
-        storage_entries: Object.entries(localStorage),
-        window_location: window.location,
-        document_domain: document.domain,
-        document_cookie: document.cookie
-      });
-
-      // 优先使用 authToken，然后是 token，最后尝试其他可能的键
-      let token = localStorage.getItem('authToken') || localStorage.getItem('token');
-      
+      const token = authToken;
       if (!token) {
-        // 尝试从其他可能的 key 获取 token
-        const possibleTokenKeys = ['auth_token', 'user_token', 'jwt_token', 'access_token'];
-        for (const key of possibleTokenKeys) {
-          const altToken = localStorage.getItem(key);
-          if (altToken) {
-            console.log(`🔍 在 ${key} 中找到 token:`, altToken.substring(0, 20) + '...');
-            token = altToken;
-            break;
-          }
-        }
-      }
-
-      console.log('🔑 获取到的 token:', token ? `${token.substring(0, 20)}...` : 'null');
-      
-      if (!token) {
-        console.log('❌ 没有找到 token，退出函数');
         return;
       }
-
-      console.log('📡 准备发起用户资料请求:', {
-        endpoint: '/api/user/profile',
-        method: 'GET',
-        headers: { Authorization: 'Bearer ' + token.substring(0, 20) + '...' },
-        fullUrl: window.location.origin + '/api/user/profile',
-        timestamp: new Date().toISOString()
-      });
 
       // 直接请求统一的 API 路径，避免在正式环境下出现 " /1qfm/profile " 的错误端点
       const response = await fetch('/api/user/profile', {
@@ -120,18 +71,8 @@ const ProfileView: React.FC = () => {
         }
       });
 
-      console.log('📡 用户资料响应状态:', {
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-        url: response.url,
-        headers: Object.fromEntries(response.headers.entries()),
-        timestamp: new Date().toISOString()
-      });
-
       if (response.ok) {
         const result = await response.json();
-        console.log('✅ 用户资料响应数据:', result);
         
         if (result.success && result.data) {
           const data = result.data;
@@ -146,10 +87,9 @@ const ProfileView: React.FC = () => {
             neteaseUID: data.neteaseUID || ''
           };
           
-          console.log('🔄 初始化表单数据:', initializeFormData);
           setEditForm(initializeFormData);
         } else {
-          console.warn('⚠️ 响应成功但数据格式异常:', result);
+          console.warn('⚠️ 用户资料响应格式异常');
         }
       } else {
         const errorText = await response.text();
@@ -204,8 +144,7 @@ const ProfileView: React.FC = () => {
     setUpdateMessage('');
 
     try {
-      // 使用统一的 token 获取逻辑
-      let token = localStorage.getItem('authToken') || localStorage.getItem('token');
+      const token = authToken;
       if (!token) {
         setUpdateMessage('请先登录');
         return;
@@ -220,18 +159,6 @@ const ProfileView: React.FC = () => {
         neteaseUID: editForm.neteaseUID.trim() || ''
       };
 
-      console.log('📡 准备发起更新用户资料请求:', {
-        endpoint: '/api/user/profile',
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token.substring(0, 20) + '...'
-        },
-        body: submitData,
-        fullUrl: window.location.origin + '/api/user/profile',
-        timestamp: new Date().toISOString()
-      });
-
       // 使用绝对 API 路径，确保生产环境不受 BASE 路径影响
       const response = await fetch('/api/user/profile', {
         method: 'PUT',
@@ -242,18 +169,8 @@ const ProfileView: React.FC = () => {
         body: JSON.stringify(submitData)
       });
 
-      console.log('📡 更新用户资料响应状态:', {
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-        url: response.url,
-        headers: Object.fromEntries(response.headers.entries()),
-        timestamp: new Date().toISOString()
-      });
-
       if (response.ok) {
         const result = await response.json();
-        console.log('✅ 更新用户资料响应数据:', result);
         
         if (result.success) {
           setUpdateMessage('资料更新成功！');
