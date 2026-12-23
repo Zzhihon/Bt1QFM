@@ -743,3 +743,44 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make web-check` 与 `make web-e2e` 退出码均为 0，11/11 通过。
 未验证：`RoomView` 挂载时（需要后端 WebSocket）的房间同步。删除副本这一步靠代码阅读确认：`RoomView` 进入听歌模式时调用的 `enterRoomMode` 与 `setRoomPlaylistForAutoPlay` 会把 `playlistSource` 置为 `'room'`、写入房主权限，`PlayerContext` 那一路的触发条件因此覆盖了被删副本的条件（房主且听歌模式）。
+
+## 批次 27：流路径解析是外部输入进入存储层的唯一关口（2026-12-24）
+
+**问题**（T-SEC-09）：
+1. **解析器过宽。** `model.ParseStreamPath` 只用 `>=` 判断段数，不校验名字。
+   - `/streams/a/b/c` 被当成 `a/b`，多余的段被悄悄丢掉。
+   - `..`、`.env` 原样作为流 ID 或文件名返回。
+   - 两者随后被拼进 `filepath.Join(StaticDir, "temp", "streams", id)/file` 与 MinIO 对象键。
+2. **安全性只靠路由层。** 把 handler 直接挂到 `httptest.Server`（不经 mux）时，`GET /streams/../secret.txt` 返回 200 和 `<StaticDir>/temp/secret.txt` 的内容。
+   - 生产环境的 `mux.NewRouter()` 默认清理路径，`..`、`%2e%2e`、`..%2f`、`.%2e` 四种写法都被 301 到 `/secret.txt`（用临时探针测试确认）。
+   - 因此当前不可利用。但只要有人加上 `SkipClean`/`UseEncodedPath`，或把 handler 挂到别处，就会变成任意文件读取。
+3. **流接口没有 HTTP 层测试。** 前端 hls.js 与 `playTrack` 的 HEAD 探测依赖它的状态码、Content-Type 与缓存头，但这些都没有测试固定。
+4. **两个写回函数各写一遍响应头。** `writeStreamResponse(noCache bool)`：调用方传入的永远是 `false`，参数名表达的是反义。`writeM3U8Response`：忽略 `w.Write` 的错误。
+
+**改动**：
+- `ParseStreamPath`：
+  - 段数必须精确（`netease/<id>/<file>` 或 `<id>/<file>`），前缀必须是 `/streams/`（`strings.CutPrefix`）。
+  - ID 与文件名必须匹配 `^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`：不含分隔符，不以 `.` 开头。
+  - 现有流 ID（数字）与文件名（`playlist.m3u8`、`segment_000.ts`）都满足。
+- 两个写回函数合并为包级函数 `writeStream(w, data, contentType, immutable)`；渐进式播放列表由 `writeProgressivePlaylist` 写回，它只决定 `immutable = !IsProcessing()`。写入错误统一记日志。
+
+**确认没有引入缓存问题**：存储层读到的播放列表（转码途中 `serveStored` 也会读临时目录）会被标成可缓存一年。
+用本机 ffmpeg 以 `-re` 放慢转码，带上与生产相同的 `-hls_playlist_type vod` 参数：第 10 秒已有 2 个分片、还没有 `playlist.m3u8`；结束后才写出带 `#EXT-X-ENDLIST` 的完整列表。
+所以存储层不会读到未写完的播放列表，长期缓存是安全的。
+
+**防回归**：
+- `model/stream_test.go`：`TestParseStreamPathRejectsMalformedPaths`，12 个畸形路径。旧解析器在其中 11 个上失败，前缀错误那一个旧实现也能拒绝。
+- `server/stream_handler_test.go`：真实 ffmpeg，不初始化 MinIO，Redis 指向不可达地址，共 5 个用例：
+  - 路径穿越返回 400 且不泄露文件；
+  - 已完成的播放列表与分片带正确的 Content-Type、`Access-Control-Allow-Origin: *`、`Cache-Control: public, max-age=31536000`；
+  - 本地流不存在时返回 404，且不向网易云要播放地址；
+  - 网易云流按需处理：3 个并发请求只下载一次上游，都拿到包含 `segment_000.ts` 的播放列表，分片以 TS 同步字节 `0x47` 开头；
+  - 上游不可用时 5 秒内返回 404，不会等满 30 秒。
+
+| 变异 | 结果 |
+|---|---|
+| `model/stream.go` 换回旧解析器 | 失败：`GET /streams/../secret.txt = 200 "do-not-serve"` |
+| `ServeHTTP` 直接命中的文件改为 `immutable=false` | 失败：两种文件的 `Cache-Control` 均为 `no-cache, no-store, must-revalidate` |
+
+**验证**（本机，1 分钟负载约 10.8）：`make go-check` 退出码 0（gofmt、build、vet、`go test -race`、deadcode、archtest）。
+未验证：MinIO 与 Redis 命中路径（测试环境没有这两个服务），生产 nginx 在后端之前是否另做路径规范化（配置不在仓库中）。

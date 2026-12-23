@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -54,15 +55,31 @@ func (k StreamKey) ObjectKey(fileName string) string {
 	return k.dir() + "/" + fileName
 }
 
-// ParseStreamPath 解析 "/streams/[netease/]<id>/<file>"，返回流与文件名
+// streamName 是流 ID 与文件名允许的形式：不含路径分隔符，不以 "." 开头（排除 "."、".." 与隐藏文件）。
+// 两者会被拼进本地临时目录与对象存储的路径，ParseStreamPath 是外部输入进入存储层的唯一关口。
+var streamName = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
+// ParseStreamPath 解析 "/streams/[netease/]<id>/<file>"，返回流与文件名；
+// 段数不对，或 ID、文件名不是简单名字时报错。
 func ParseStreamPath(urlPath string) (StreamKey, string, error) {
-	parts := strings.Split(strings.TrimPrefix(urlPath, StreamURLPrefix), "/")
-	switch {
-	case len(parts) >= 3 && parts[0] == "netease":
-		return StreamKey{ID: parts[1], Netease: true}, parts[2], nil
-	case len(parts) >= 2:
-		return StreamKey{ID: parts[0]}, parts[1], nil
-	default:
-		return StreamKey{}, "", fmt.Errorf("invalid stream path: %s", urlPath)
+	invalid := fmt.Errorf("invalid stream path: %s", urlPath)
+	rest, ok := strings.CutPrefix(urlPath, StreamURLPrefix)
+	if !ok {
+		return StreamKey{}, "", invalid
 	}
+
+	var key StreamKey
+	var fileName string
+	switch parts := strings.Split(rest, "/"); {
+	case len(parts) == 3 && parts[0] == "netease":
+		key, fileName = StreamKey{ID: parts[1], Netease: true}, parts[2]
+	case len(parts) == 2:
+		key, fileName = StreamKey{ID: parts[0]}, parts[1]
+	default:
+		return StreamKey{}, "", invalid
+	}
+	if !streamName.MatchString(key.ID) || !streamName.MatchString(fileName) {
+		return StreamKey{}, "", invalid
+	}
+	return key, fileName, nil
 }

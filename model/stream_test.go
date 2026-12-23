@@ -34,7 +34,26 @@ func TestParseStreamPathRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if _, _, err := ParseStreamPath("/streams/only-one-part"); err == nil {
-		t.Error("缺少文件名的路径应报错")
+}
+
+// ID 与文件名会被拼进磁盘与对象存储路径：段数不对或不是简单名字的路径一律拒绝，不依赖路由层的路径清理。
+func TestParseStreamPathRejectsMalformedPaths(t *testing.T) {
+	for _, path := range []string{
+		"/streams/only-one-part",
+		"/streams/1/playlist.m3u8/extra",
+		"/streams/netease/1/sub/segment_000.ts",
+		"/streams/../secret.txt",
+		"/streams/1/..",
+		"/streams/netease/../playlist.m3u8",
+		"/streams/1/.env",
+		"/streams//playlist.m3u8",
+		"/streams/1/",
+		"/streams/1/play list.m3u8",
+		"/streams/1/a\\b",
+		"/other/1/playlist.m3u8",
+	} {
+		if key, file, err := ParseStreamPath(path); err == nil {
+			t.Errorf("ParseStreamPath(%q) = (%+v, %q, nil), want error", path, key, file)
+		}
 	}
 }

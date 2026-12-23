@@ -43,7 +43,7 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 尝试直接获取已存在的文件
 	data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 	if err == nil {
-		h.writeStreamResponse(w, data, contentType, false)
+		writeStream(w, data, contentType, true)
 		return
 	}
 
@@ -77,7 +77,7 @@ func (h *StreamHandler) handleProgressivePlaylist(w http.ResponseWriter, req *st
 
 	// 已有足够分片可用，直接返回（智能判断）
 	if hlsState != nil && hlsState.HasEnoughSegmentsToPlay() {
-		h.writeM3U8Response(w, hlsState)
+		writeProgressivePlaylist(w, hlsState)
 		return
 	}
 
@@ -87,7 +87,7 @@ func (h *StreamHandler) handleProgressivePlaylist(w http.ResponseWriter, req *st
 		logger.Bool("isNetease", req.key.Netease))
 
 	if hlsState = h.waitForPlayable(req.key.ID, 15*time.Second); hlsState != nil {
-		h.writeM3U8Response(w, hlsState)
+		writeProgressivePlaylist(w, hlsState)
 		return
 	}
 	if h.serveStored(w, req) {
@@ -109,7 +109,7 @@ func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, req *streamR
 	// 先尝试直接获取
 	data, contentType, err := h.streamProcessor.StreamGet(req.key.ID, req.fileName, req.key.Netease)
 	if err == nil {
-		h.writeStreamResponse(w, data, contentType, false)
+		writeStream(w, data, contentType, true)
 		return
 	}
 
@@ -120,7 +120,7 @@ func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, req *streamR
 
 	data, contentType = h.waitForSegment(req, 3*time.Second)
 	if data != nil {
-		h.writeStreamResponse(w, data, contentType, false)
+		writeStream(w, data, contentType, true)
 		return
 	}
 
@@ -143,7 +143,7 @@ func (h *StreamHandler) handleNeteaseReprocess(w http.ResponseWriter, req *strea
 			logger.String("streamId", req.key.ID),
 			logger.Int("segmentCount", hlsState.GetCompletedSegmentCount()),
 			logger.Bool("isComplete", !hlsState.IsProcessing()))
-		h.writeM3U8Response(w, hlsState)
+		writeProgressivePlaylist(w, hlsState)
 		return
 	}
 	if h.serveStored(w, req) {
@@ -177,7 +177,7 @@ func (h *StreamHandler) serveStored(w http.ResponseWriter, req *streamRequest) b
 	if err != nil {
 		return false
 	}
-	h.writeStreamResponse(w, data, contentType, false)
+	writeStream(w, data, contentType, true)
 	return true
 }
 
@@ -197,32 +197,22 @@ func (h *StreamHandler) waitForSegment(req *streamRequest, timeout time.Duration
 	return nil, ""
 }
 
-// writeStreamResponse 写入流媒体响应
-func (h *StreamHandler) writeStreamResponse(w http.ResponseWriter, data []byte, contentType string, noCache bool) {
+// writeStream 写回流文件。immutable 为 true 表示内容不会再变（已完成的分片与播放列表），允许浏览器与 CDN 长期缓存；
+// 仍在增长的渐进式播放列表必须每次重新获取。
+func writeStream(w http.ResponseWriter, data []byte, contentType string, immutable bool) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if noCache {
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	} else {
+	if immutable {
 		w.Header().Set("Cache-Control", "public, max-age=31536000")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	}
-
 	if _, err := w.Write(data); err != nil {
 		logger.Error("写入响应失败", logger.ErrorField(err))
 	}
 }
 
-// writeM3U8Response 写入 M3U8 响应
-func (h *StreamHandler) writeM3U8Response(w http.ResponseWriter, hlsState *audio.ProgressiveHLSState) {
-	content := hlsState.GenerateM3U8()
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
-	if hlsState.IsProcessing() {
-		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=31536000")
-	}
-
-	w.Write([]byte(content))
+// writeProgressivePlaylist 写回按已完成分片生成的播放列表；处理结束后它与最终播放列表一致，才可长期缓存
+func writeProgressivePlaylist(w http.ResponseWriter, hlsState *audio.ProgressiveHLSState) {
+	writeStream(w, []byte(hlsState.GenerateM3U8()), "application/vnd.apple.mpegurl", !hlsState.IsProcessing())
 }

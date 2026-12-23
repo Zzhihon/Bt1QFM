@@ -16,6 +16,7 @@
 | T-SEC-D1 | P0 | DECIDE | 设置真正的 `JWT_SECRET` 会让所有已签发 token 失效（用户需重新登录一次） | — | 需要负责人在生产环境配置 `JWT_SECRET` 并接受一次性重新登录；种子用户密码已在 git 历史中，需要轮换 |
 | T-SEC-06 | P1 | DONE | `InitMinio` 把 AccessKey/SecretKey 前 4 个字符写进日志；端点或区域短于 4 个字符时 `[:4]` 切片在启动时 panic | `storage/minio.go` | 批次 5：只记录端点与存储桶 |
 | T-SEC-07 | P1 | DONE | `ProfileView`/`SettingsView` 每次打开都把 `Object.entries(localStorage)`（完整 JWT）、`document.cookie`、用户资料写进浏览器控制台；`MusicLibraryView` 打印 token 前缀 | `web/ui/src/components/views/` | 批次 11：删除全部调试输出，token 改取 `useAuth().authToken`；`make web-check` 增加 AST 检查 |
+| T-SEC-09 | P2 | DONE | `ParseStreamPath` 接受多余的段、`..`、`.env` 等任意名字，而流 ID 与文件名被拼进本地临时目录与对象存储路径：handler 单独挂载时 `/streams/../secret.txt` 会读出 `<StaticDir>/temp/secret.txt`。生产路由 `mux.NewRouter()` 默认清理路径（`..`、`%2e%2e`、`..%2f` 均被 301 到 `/secret.txt`），当前不可利用；安全性依赖路由配置，流接口也没有任何 HTTP 层测试 | `model/stream.go`、`server/stream_handler.go` | 批次 27：段数必须精确，ID 与文件名只能是不以 `.` 开头的简单名字；`server/stream_handler_test.go` 用真实 ffmpeg 固定状态码、Content-Type、缓存头与按需处理的契约 |
 
 ## 稳定性 / 正确性（REL）
 
