@@ -14,6 +14,7 @@
 | T-SEC-04 | P0 | DONE | `/ws/stream/{track_id}` 无鉴权，前端无调用方；任何人可按 ID 拉取任意用户的私有曲目，且每个连接拉起一个 ffmpeg 进程 | `server/ws_stream.go`，`grep ws/stream web/ui/src` 无结果 | 删除端点与实现 |
 | T-SEC-05 | P1 | DONE | `VerifyPassword` 在 Debug 日志打印密码哈希前 10 位与长度 | `core/auth/auth.go` | 删除这些日志 |
 | T-SEC-D1 | P0 | DECIDE | 设置真正的 `JWT_SECRET` 会让所有已签发 token 失效（用户需重新登录一次） | — | 需要负责人在生产环境配置 `JWT_SECRET` 并接受一次性重新登录；种子用户密码已在 git 历史中，需要轮换 |
+| T-SEC-06 | P1 | DONE | `InitMinio` 把 AccessKey/SecretKey 前 4 个字符写进日志；端点或区域短于 4 个字符时 `[:4]` 切片在启动时 panic | `storage/minio.go` | 批次 5：只记录端点与存储桶 |
 
 ## 稳定性 / 正确性（REL）
 
@@ -23,7 +24,7 @@
 | T-REL-02 | P1 | DONE | 数据竞争：`broadcastToRoom` 无锁读 `client.Mode`；`sendConnectionState` 无锁读 `LastHeartbeat`；`registerClient` 持有 hub 全局锁做 Redis I/O | `core/room/hub.go` | 批次 2：`send`/`mode`/心跳改为私有字段 + 加锁方法，`trySend` 杜绝向已关闭通道发送；只写不读的 Redis presence 整体删除 |
 | T-REL-03 | P1 | DONE | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 批次 3：只认连续前缀；同时修复分片丢失、半截分片上传、最终播放列表从未持久化 |
 | T-REL-04 | P1 | TODO | 三个独立的 `MP3Processor` 实例 = 三张互不相通的"处理锁"表，外加 4 个空转 worker 协程 | `server/server.go`、`server/track_handlers.go:56`、`core/netease/netease_handler.go:35` | 只保留 server.go 注入的一个 |
-| T-REL-05 | P1 | TODO | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 配置启动时加载一次并注入；Client 超时在构造时确定 |
+| T-REL-05 | P1 | DONE | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 批次 5：配置只在 `server/server.go`、`cmd/` 加载并注入（archtest 约束）；超时在构造时确定 |
 | T-REL-06 | P2 | TODO | 同一首歌的 temp 目录固定为 `temp/streams/<id>`，`processStream` 在 900 s 后无条件删除它：期间重新处理会被旧的清理协程删掉新目录；`ProgressiveHLSState` 完成后从不移除；ffmpeg 不感知 ctx，取消后仍要等它跑完 | `core/audio/stream_handler.go` `processStream`、`core/audio/ffmpeg_processor.go` | 每次处理用独立目录（`os.MkdirTemp`），完成后由流水线自己清理并移除状态；ffmpeg 用 `exec.CommandContext` |
 
 ## 性能（PERF）

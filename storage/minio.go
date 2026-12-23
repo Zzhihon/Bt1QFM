@@ -15,22 +15,13 @@ import (
 
 var (
 	minioClient *minio.Client
+	minioBucket string
 )
 
-// InitMinio 初始化 MinIO 客户端
-func InitMinio() error {
-	cfg := config.Load()
-
-	log.Printf("正在连接 MinIO 服务器...")
-	log.Printf("Endpoint: %s...", cfg.MinioEndpoint[:4])
-	log.Printf("Region: %s...", cfg.MinioRegion[:4])
-	log.Printf("Bucket: %s", cfg.MinioBucket)
-	if len(cfg.MinioAccessKey) > 4 {
-		log.Printf("AccessKey: %s...", cfg.MinioAccessKey[:4])
-	}
-	if len(cfg.MinioSecretKey) > 4 {
-		log.Printf("SecretKey: %s...", cfg.MinioSecretKey[:4])
-	}
+// InitMinio 初始化 MinIO 客户端，并验证存储桶的读写删权限
+func InitMinio(cfg *config.Config) error {
+	// 只记录端点与存储桶：密钥的任何片段都不进日志
+	log.Printf("正在连接 MinIO 服务器 %s，存储桶 %s", cfg.MinioEndpoint, cfg.MinioBucket)
 
 	// 初始化 MinIO 客户端
 	client, err := minio.New(cfg.MinioEndpoint, &minio.Options{
@@ -103,6 +94,7 @@ func InitMinio() error {
 
 	// 保存客户端实例
 	minioClient = client
+	minioBucket = cfg.MinioBucket
 	log.Println("✅ MinIO 客户端初始化成功！")
 	return nil
 }

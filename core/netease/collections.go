@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 
-	"Bt1QFM/config"
 	"Bt1QFM/logger"
 	// "Bt1QFM/core/audio"
 )
@@ -19,12 +18,10 @@ func (h *NeteaseHandler) HandleUserPlaylists(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// 从配置获取网易云API URL
-	cfg := config.Load()
-	apiURL := fmt.Sprintf("%s/user/playlist?uid=%s", cfg.NeteaseAPIURL, url.QueryEscape(uid))
+	apiURL := fmt.Sprintf("%s/user/playlist?uid=%s", h.client.BaseURL, url.QueryEscape(uid))
 
 	// 发送请求到网易云API
-	resp, err := http.Get(apiURL)
+	resp, err := h.client.HTTPClient.Get(apiURL)
 	if err != nil {
 		logger.Error("获取用户歌单失败", logger.ErrorField(err))
 		http.Error(w, "Failed to fetch user playlists", http.StatusInternalServerError)
@@ -61,12 +58,10 @@ func (h *NeteaseHandler) HandleGetUserIDs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// 从配置获取网易云API URL
-	cfg := config.Load()
-	apiURL := fmt.Sprintf("%s/get/userids?nicknames=%s", cfg.NeteaseAPIURL, url.QueryEscape(nicknames))
+	apiURL := fmt.Sprintf("%s/get/userids?nicknames=%s", h.client.BaseURL, url.QueryEscape(nicknames))
 
 	// 发送请求到网易云API
-	resp, err := http.Get(apiURL)
+	resp, err := h.client.HTTPClient.Get(apiURL)
 	if err != nil {
 		logger.Error("获取用户ID失败", logger.ErrorField(err))
 		http.Error(w, "Failed to fetch user IDs", http.StatusInternalServerError)
@@ -103,14 +98,11 @@ func (h *NeteaseHandler) HandlePlaylistDetail(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// 从配置获取网易云API URL
-	cfg := config.Load()
-
 	// 首先获取歌单基本信息
-	playlistInfoURL := fmt.Sprintf("%s/playlist/detail?id=%s", cfg.NeteaseAPIURL, url.QueryEscape(id))
+	playlistInfoURL := fmt.Sprintf("%s/playlist/detail?id=%s", h.client.BaseURL, url.QueryEscape(id))
 
 	// 发送请求获取歌单基本信息
-	playlistResp, err := http.Get(playlistInfoURL)
+	playlistResp, err := h.client.HTTPClient.Get(playlistInfoURL)
 	if err != nil {
 		logger.Error("获取歌单基本信息失败", logger.ErrorField(err))
 		http.Error(w, "Failed to fetch playlist info", http.StatusInternalServerError)
@@ -127,10 +119,10 @@ func (h *NeteaseHandler) HandlePlaylistDetail(w http.ResponseWriter, r *http.Req
 	}
 
 	// 获取歌单完整歌曲列表
-	trackListURL := fmt.Sprintf("%s/playlist/track/all?id=%s", cfg.NeteaseAPIURL, url.QueryEscape(id))
+	trackListURL := fmt.Sprintf("%s/playlist/track/all?id=%s", h.client.BaseURL, url.QueryEscape(id))
 
 	// 发送请求获取完整歌曲列表
-	trackResp, err := http.Get(trackListURL)
+	trackResp, err := h.client.HTTPClient.Get(trackListURL)
 	if err != nil {
 		logger.Error("获取歌单歌曲列表失败", logger.ErrorField(err))
 		http.Error(w, "Failed to fetch track list", http.StatusInternalServerError)

@@ -29,7 +29,7 @@ var minioCmd = &cobra.Command{
 		fmt.Printf("MinIO配置: %s, Bucket: %s\n", cfg.MinioEndpoint, cfg.MinioBucket)
 
 		// 初始化MinIO客户端
-		if err := storage.InitMinio(); err != nil {
+		if err := storage.InitMinio(cfg); err != nil {
 			log.Fatalf("无法连接到MinIO: %v", err)
 		}
 		fmt.Println("MinIO连接成功！")

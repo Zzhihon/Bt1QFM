@@ -31,7 +31,8 @@ func NewClient() *Client {
 	return &Client{
 		BaseURL: baseURL,
 		HTTPClient: &http.Client{
-			Timeout: 10 * time.Second, // 设置默认超时
+			// 超时在构造时确定：Client 被多个请求共享，运行中修改 Timeout 是数据竞争
+			Timeout: 30 * time.Second,
 		},
 	}
 }
@@ -39,11 +40,6 @@ func NewClient() *Client {
 // SetBaseURL 设置API的基础URL
 func (c *Client) SetBaseURL(url string) {
 	c.BaseURL = url
-}
-
-// SetTimeout 设置请求超时时间
-func (c *Client) SetTimeout(timeout time.Duration) {
-	c.HTTPClient.Timeout = timeout
 }
 
 // SetCookie 设置Cookie

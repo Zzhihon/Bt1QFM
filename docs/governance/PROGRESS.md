@@ -205,3 +205,26 @@
 未做浏览器内手工验证。
 
 **遗留**：`RoomMembers.tsx` 中被注释隐藏的"转让房主"按钮仍引用已删除的 `handleTransferOwner`，取消注释时需一并恢复。
+
+## 批次 5：配置单次加载并注入；MinIO 密钥不再进日志（2026-12-23）
+
+**问题**
+
+- `config.Load()` 在入口以外的 7 处被调用（网易云歌单接口每次请求 1 次、上传文件、MinIO 初始化与统计），每次重读 `.env` 并打印日志；
+  同一进程可能出现多份配置。
+- `InitMinio` 把 AccessKey、SecretKey 的前 4 个字符写进启动日志（T-SEC-06）；端点或区域短于 4 个字符时 `[:4]` 直接 panic。
+- `netease.Client` 被多个请求共享，`GetSongURL` 在请求中把 `HTTPClient.Timeout` 从 10 s 改成 30 s：数据竞争，
+  且从第一次取播放地址起所有请求都变成 30 s。
+- 网易云歌单相关 3 个接口用无超时的 `http.Get`，上游卡住时 handler 协程永久挂起。
+
+**改动**
+
+- `storage.InitMinio(cfg)`；存储桶名随客户端一起保存，`ListBucketObjects`/`PrintBucketStatus` 不再自行加载配置。
+- `APIHandler.uploadFileToMinio` 用注入的 `h.cfg`；歌单接口用 handler 自己的网易云客户端（同一个 `NETEASE_API_URL`，带超时）。
+- `netease.Client` 超时在构造时定为 30 s（即原先第一次 `GetSongURL` 之后的实际值），删除运行中的修改与无调用方的 `SetTimeout`。
+- `internal/archtest.TestConfigLoadedOnlyAtEntryPoints`：`config.Load()` 只允许出现在 `server/server.go` 与 `cmd/`（已做变异验证）；
+  顺带把 archtest 的文件遍历提取为 `inspectGoFiles`，两条 AST 规则共用。
+
+**验证**：`go build ./...`、`go vet ./...`、`go test -race -count=1 ./...` 退出码 0；音频集成测试改为直接把配置传给 `InitMinio`。
+
+**行为变化**：进程启动后、第一次取播放地址之前的网易云请求超时从 10 s 变为 30 s；歌单接口获得 30 s 超时（原先无超时）。

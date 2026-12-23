@@ -48,7 +48,7 @@ func Start() {
 	}
 
 	// 初始化 MinIO 客户端
-	if err := storage.InitMinio(); err != nil {
+	if err := storage.InitMinio(cfg); err != nil {
 		logger.Fatal("初始化 MinIO 失败", logger.ErrorField(err))
 	}
 

@@ -48,16 +48,17 @@ func useMinIO(t *testing.T) *config.Config {
 		endpoint, user, pass = startMinIO(t)
 	}
 
-	t.Setenv("MINIO_ENDPOINT", endpoint)
-	t.Setenv("MINIO_ACCESS_KEY", user)
-	t.Setenv("MINIO_SECRET_KEY", pass)
-	t.Setenv("MINIO_BUCKET", testBucket)
-	t.Setenv("MINIO_REGION", "us-east-1")
-	t.Setenv("MINIO_USE_SSL", "false")
-	if err := storage.InitMinio(); err != nil {
+	cfg := &config.Config{
+		MinioEndpoint:  endpoint,
+		MinioAccessKey: user,
+		MinioSecretKey: pass,
+		MinioBucket:    testBucket,
+		MinioRegion:    "us-east-1",
+	}
+	if err := storage.InitMinio(cfg); err != nil {
 		t.Fatalf("连接 MinIO 失败: %v", err)
 	}
-	return &config.Config{MinioBucket: testBucket}
+	return cfg
 }
 
 func startMinIO(t *testing.T) (endpoint, user, pass string) {

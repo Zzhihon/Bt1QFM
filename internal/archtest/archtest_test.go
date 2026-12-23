@@ -183,7 +183,9 @@ func collectImports(t *testing.T, root string) map[string]map[string]bool {
 
 // TestNoStringContextKeys 禁止 ctx.Value("xxx") / context.WithValue(ctx, "xxx", v)。
 // 身份只能通过 auth.WithIdentity / auth.IdentityFrom 传递（ADR 0003）。
-func TestNoStringContextKeys(t *testing.T) {
+// inspectGoFiles 解析模块内除 web/、node_modules/、隐藏目录以外的全部 .go 文件。
+func inspectGoFiles(t *testing.T, visit func(rel string, fset *token.FileSet, file *ast.File)) {
+	t.Helper()
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -203,6 +205,20 @@ func TestNoStringContextKeys(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		visit(filepath.ToSlash(rel), fset, file)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNoStringContextKeys(t *testing.T) {
+	inspectGoFiles(t, func(_ string, fset *token.FileSet, file *ast.File) {
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -227,9 +243,32 @@ func TestNoStringContextKeys(t *testing.T) {
 			}
 			return true
 		})
-		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
+}
+
+// TestConfigLoadedOnlyAtEntryPoints：配置在进程入口加载一次再注入。
+// 运行中调用 config.Load() 会重读 .env、打印日志，并让同一进程里出现多份可能不一致的配置。
+func TestConfigLoadedOnlyAtEntryPoints(t *testing.T) {
+	isEntryPoint := func(rel string) bool {
+		return rel == "server/server.go" || strings.HasPrefix(rel, "cmd/")
 	}
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if isEntryPoint(rel) || strings.HasSuffix(rel, "_test.go") {
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Load" {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "config" {
+				t.Errorf("%s: config.Load() outside entry points; inject *config.Config instead", fset.Position(call.Pos()))
+			}
+			return true
+		})
+	})
 }

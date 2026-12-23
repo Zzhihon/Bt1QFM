@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"time"
 
 	// "Bt1QFM/config"
 	"Bt1QFM/core/audio"
@@ -35,9 +34,6 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 		Name:  "os",
 		Value: "pc",
 	})
-
-	// 设置超时时间
-	c.HTTPClient.Timeout = 30 * time.Second
 
 	// 发送请求
 	logger.Debug("[GetSongURL] 发送请求到网易云API", logger.String("song_id", songID))

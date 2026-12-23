@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"Bt1QFM/config"
 	"context"
 	"fmt"
 	"log"
@@ -114,14 +113,13 @@ func ListBucketObjects(prefix string, recursive bool) ([]ObjectInfo, *BucketStat
 	}
 
 	ctx := context.Background()
-	cfg := config.Load()
 
 	// 初始化统计信息
 	stats := &BucketStats{}
 	var objects []ObjectInfo
 
 	// 创建对象列表通道
-	objectCh := minioClient.ListObjects(ctx, cfg.MinioBucket, minio.ListObjectsOptions{
+	objectCh := minioClient.ListObjects(ctx, minioBucket, minio.ListObjectsOptions{
 		Prefix:    prefix,
 		Recursive: recursive,
 	})
@@ -159,8 +157,7 @@ func PrintBucketStatus(prefix string) error {
 		return err
 	}
 
-	cfg := config.Load()
-	log.Printf("\n📊 存储桶状态报告: %s", cfg.MinioBucket)
+	log.Printf("\n📊 存储桶状态报告: %s", minioBucket)
 	log.Printf("🔍 前缀过滤: %s", prefix)
 	log.Printf("📝 总文件数: %d", stats.TotalObjects)
 	log.Printf("💾 总存储大小: %s", formatSize(stats.TotalSize))

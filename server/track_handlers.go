@@ -525,7 +525,6 @@ func (h *APIHandler) uploadFileToMinio(file multipart.File, objectPath, contentT
 		return fmt.Errorf("MinIO client not initialized")
 	}
 
-	cfg := config.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -546,7 +545,7 @@ func (h *APIHandler) uploadFileToMinio(file multipart.File, objectPath, contentT
 		DisableMultipart: true,
 	}
 
-	_, err = client.PutObject(ctx, cfg.MinioBucket, objectPath, bytes.NewReader(buffer.Bytes()), size, opts)
+	_, err = client.PutObject(ctx, h.cfg.MinioBucket, objectPath, bytes.NewReader(buffer.Bytes()), size, opts)
 	if err != nil {
 		return fmt.Errorf("failed to upload to MinIO: %v", err)
 	}
