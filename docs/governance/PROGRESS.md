@@ -28,3 +28,5 @@
 - `go build ./... && go vet ./...` 通过。
 - `go test ./internal/archtest/` 通过。
 - `yarn install --immutable && yarn build` 通过。
+- 追加：`web/ui/Dockerfile` 原先 `COPY package-lock.json` 后又删掉重装（不可复现），改为 Yarn 4 `--immutable`，并新增 `web/ui/.dockerignore`。
+  **未验证项**：本机 Docker daemon 未运行、`neo-hs` 不可达、`mac-air` 无 Docker，镜像未实际构建；只验证了其中的 `yarn install --immutable` 与 `yarn build` 两条命令。

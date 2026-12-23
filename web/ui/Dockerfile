@@ -7,19 +7,16 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.ustc.edu.cn/g' /etc/apk/repositorie
 
 WORKDIR /app
 
-# 设置 npm 镜像为 npmmirror
-RUN npm config set registry https://registry.npmmirror.com
-
-COPY package.json package-lock.json ./
-
-# 添加 lodash 安装
-RUN rm -rf node_modules package-lock.json && npm install lodash && npm install
+# 与 CI 相同：Yarn 4 + 已提交的 yarn.lock（--immutable 保证可复现）
+RUN corepack enable
+COPY package.json yarn.lock .yarnrc.yml ./
+RUN yarn config set npmRegistryServer https://registry.npmmirror.com \
+    && yarn install --immutable
 
 # 复制项目所有文件（忽略 .dockerignore 中配置的）
 COPY . .
 
-# 跳过 TypeScript 类型检查执行 Vite 构建
-RUN npx vite build --mode production
+RUN yarn build
 
 # -------- Stage 2: 最终镜像 --------
 FROM alpine:latest
