@@ -1581,3 +1581,55 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS，负载 4.4–5.3）：`make check` 退出码 0，e2e 34/34 通过，`cache` 包的两个测试用本机启动的 `redis-server` 实际运行。
 **未验证**：真实后端与 Redis 里的历史数据（只用构造的旧成员验证了按原样删除）。
+
+## 批次 46：打乱播放列表能到达服务端，打乱的是播放列表项本身（2026-12-24）
+
+**问题**（T-REL-09，批次 45 发现）：
+- 播放列表面板的"打乱"发 `PUT /api/playlist?shuffle=true`，而路由 `/api/playlist` 只注册了 GET/POST/DELETE。PUT 落到 `server.go` 最后的 `PathPrefix("/")` 静态文件服务，拿到 `404 page not found`，从未到达 `ShufflePlaylistHandler`。前端只在控制台记一条错误。
+- 服务端的打乱本身也有问题，只是因为走不到才没有造成损害：
+  - `ShufflePlaylist` 先取出每项的 ID，打乱 ID 列表，再交给 `UpdatePlaylistOrder`。后者按不带来源的 ID 建 `map[int64]PlaylistItem`，本地曲目与网易云歌曲 ID 相同时互相覆盖。测试实测：本地曲目 1–4 与网易云歌曲 1–4 打乱后，列表变成每首网易云歌曲各两份，本地曲目全部丢失。
+  - "洗牌"用 `time.Now().UnixNano() % (i+1)` 取下标。循环里时间几乎不变，结果接近固定。
+  - 重写列表是先 `DEL` 再逐条 `ZADD`，中途的读请求会看到空的或残缺的列表。
+- `UpdatePlaylistOrderHandler`（PUT 不带 `shuffle`）同样走不到，前端也没有调用方。
+- 前端打乱后用的是打乱前的列表：`handleShuffleNext` 等 `fetchPlaylist()` 返回后读的是闭包里的 `playerState.playlist`，按旧位置找"下一首"。
+
+**改动**：
+- `RegisterPlaylistRoutes`：与房间、公告的路由注册方式一致，列出每条路由接受的方法，`/api/playlist` 加上 PUT。PUT 只支持 `?shuffle=true`，否则返回 400。
+- `ShufflePlaylist`：用 `math/rand/v2` 的 `rand.Shuffle` 打乱播放列表项本身，交给新的 `writePlaylist` 写回。
+- `writePlaylist`：按给定顺序整体重写，位置从 0 编号。`DEL` 与所有 `ZADD` 在一个事务（`TxPipelined`）里完成。删歌后的重新编号（`reorderPlaylist`）也改用它。过期时间的行为与改动前一致，不设置（见下面的 T-DB-03）。
+- 删除 `UpdatePlaylistOrder` 与 `UpdatePlaylistOrderHandler`。拖拽排序以后需要持久化时，按来源与 ID 重新设计（T-WEB-28）。
+- 前端：`fetchPlaylist` 返回取回的列表（失败为 null）。打乱后在新列表里按 `sameStream` 找到当前歌，播放它后面的一首；当前歌不在列表里时从第一首开始。打乱失败时提示，原先只记控制台。
+- 测试用的真实 Redis 连接抽成 `internal/testredis`（`Use(t, &cache.RedisClient)`），`cache` 与 `server` 两个包的测试共用。它只被测试导入，从 `main` 不可达，`make go-dead` 因此把这个包排除在外。验证过排除后门禁仍能抓住新增的不可达函数。
+
+**测试**（都用真实 Redis）：
+- `TestShufflePlaylistKeepsEverySongAndRenumbers`：本地曲目 1–4 与网易云歌曲 1–4 共 8 首。每次打乱后歌曲集合不变、位置从 0 连续编号；5 次之内顺序至少变一次。旧实现失败：列表变成网易云歌曲各两份。
+- `TestPlaylistShuffleIsRouted`：只注册 `RegisterPlaylistRoutes` 和兜底的 `PathPrefix("/")`。带令牌的 `PUT ?shuffle=true` 要得到处理函数的 200 JSON；不带 `shuffle` 的 PUT 要得到 400。去掉 PUT 后失败，拿到兜底路由的 404。
+- e2e 新增"播放列表：点打乱后按服务端打乱后的顺序播放当前歌的下一首"：
+  - 替身后端收到打乱请求之后，播放列表接口返回打乱后的顺序（本地歌 3、网易云 4、网易云 2）；
+  - 点"打乱"后要播放网易云歌曲 4（5 秒），播放器里的列表换成新顺序。
+  - 旧前端失败：按打乱前的列表播放了网易云歌曲 2。
+
+**另记**（T-DB-03，待确认）：个人播放列表的过期时间前后不一。加歌把过期时间重设为 24 小时；删歌、打乱时整体重写，过期时间被去掉，列表从此不过期。用户是否预期播放列表一天不动就消失，需要产品决定。
+
+**独立审查**（backend-architect，只读）：没有阻塞合并的问题。审查者自己跑了 `go test -race ./cache ./server ./internal/...`，退出码 0，确认 4 个 Redis 测试实际执行，没有被跳过。确认无误的部分：
+- 重写列表只会丢掉结构体里已经没有的字段，返回播放列表时按来源与 ID 派生地址，不读它们；
+- `TxPipelined` 用法正确，空列表跳过 `ZADD`；
+- 前端所有 POST/PUT/DELETE 调用都能路由到处理函数，没有第二个落到兜底路由的；
+- `fetchPlaylist` 的其余 4 个调用方忽略返回值，不受影响。
+
+提出的问题与处理：
+1. 中，这次修复之后才能触发：听歌模式下，"打乱"会把房间切到房主的个人歌。
+   - 进入听歌模式时播放器的列表被清空，"打乱"不可用。但"添加全部"之后 `fetchPlaylist` 把个人列表写回了播放器显示的列表，"打乱"随即可用。
+   - `handleShuffleNext` 直接 `playTrack`，不像 `handleNext` 那样先判断是否在听歌模式。房主点了以后，`RoomView` 立即上报新歌，全房间切走。
+   - 以前 PUT 拿 404，走不到 `playTrack`。
+   - 根因修复：听歌模式下 `fetchPlaylist` 取回的列表写进进房前的快照，退出时恢复，不替换播放器显示的列表。
+   - 另外：`handleShuffleNext` 在听歌模式下直接返回。重新加入仍在听歌模式的房间时，播放器仍显示个人列表，"打乱"可以点。
+   - 新增 e2e"听歌模式下点添加全部：个人播放列表写进进房前的快照，不显示在播放器里，打乱不可用；离开房间后恢复出来"。修复前失败：听歌模式下播放器显示 2 首个人歌，"打乱"可用。
+   - 听歌模式下个人播放列表的其余不一致记为 T-WEB-29：去重查不到、"已在列表里"的显示、删后切歌会切房间的歌。
+2. 低到中：先读后写有并发丢失。打乱或删歌后的重新编号读完列表、提交之前，另一个请求加的歌会被清掉。不比以前差：窗口从"清空加逐条写入"缩短到"读到提交"。记为 T-REL-10，附审查建议的 `WATCH` 方案。
+3. 低：`handleShuffleNext` 在两次请求之后读的是点击那一刻的当前歌。请求期间若自动切到下一首，会接着旧歌往后找。已改为读 `playerStateRef`。
+4. 低：`testredis` 启动 redis-server 失败时，只能看到"5 秒内没有就绪"。已改为收集 redis-server 的输出，失败时先结束进程、再一并打印。先占端口再释放、再交给 redis-server 之间有被抢占的窗口，这一点保留，失败时能从输出里看出原因。
+5. 审查顺带提到："打乱"会立即切到下一首，暂停中也会开始播放。这沿用了旧代码的意图，没有改。
+
+**验证**（本机 macOS，负载 4.0–4.2）：`make check` 退出码 0，e2e 36/36 通过。`cache`、`server` 包的 4 个 Redis 测试用本机启动的 `redis-server` 实际运行。
+**未验证**：真实后端上的打乱（只在测试路由与真实 Redis 上验证）；CI 上共用 Redis 的运行（`TEST_REDIS_ADDR` 分支本机没有跑）。

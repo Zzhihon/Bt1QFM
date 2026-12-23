@@ -28,7 +28,8 @@ interface PlayerContextType {
   removeFromPlaylist: (track: Track) => Promise<void>;
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
-  fetchPlaylist: () => Promise<void>;
+  /** 从服务端取回个人播放列表；返回取回的列表，失败时为 null。听歌模式下写进进房前的快照（退出时恢复），不替换播放器显示的房间状态 */
+  fetchPlaylist: () => Promise<Track[] | null>;
   addAllTracksToPlaylist: () => Promise<void>;
   updatePlaylist: (newPlaylist: Track[]) => void;
   audioRef: React.RefObject<HTMLAudioElement>;
@@ -226,8 +227,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [playerState.currentTrack, playerState.playlist]);
 
   // 获取播放列表
-  const fetchPlaylist = async () => {
-    if (!currentUser) return;
+  const fetchPlaylist = async (): Promise<Track[] | null> => {
+    if (!currentUser) return null;
     
     setIsLoadingPlaylist(true);
     try {
@@ -242,18 +243,24 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       if (response.status === 401) {
         console.log('获取播放列表收到401响应，触发登录重定向');
         authInterceptor.triggerUnauthorized();
-        return;
+        return null;
       }
-      
+
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
       }
-      
+
       const data = await response.json();
-      const playlist = data.playlist || [];
-      setPlayerState(prev => ({ ...prev, playlist }));
+      const playlist: Track[] = data.playlist || [];
+      if (personalSnapshotRef.current) {
+        personalSnapshotRef.current.playlist = playlist;
+      } else {
+        setPlayerState(prev => ({ ...prev, playlist }));
+      }
+      return playlist;
     } catch (error) {
       console.error('获取播放列表失败:', error);
+      return null;
     } finally {
       setIsLoadingPlaylist(false);
     }
@@ -733,43 +740,36 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   };
   
-  // 随机播放下一首
+  // 打乱个人播放列表（在服务端），然后按打乱后的顺序播放当前歌的下一首（当前歌不在列表里时从第一首开始）。
+  // 听歌模式下播放器跟着房间走，不打乱：重新加入仍在听歌模式的房间时，播放器仍显示个人列表，按钮可点
   const handleShuffleNext = async () => {
-    if (!currentUser) return;
-    
+    if (!currentUser || isInRoomMode()) return;
+
     try {
-      // 调用后端API打乱播放列表
       const response = await fetch(`${backendUrl}/api/playlist?shuffle=true`, {
         method: 'PUT',
         headers: {
           ...(authToken && { 'Authorization': `Bearer ${authToken}` })
         }
       });
-      
+
+      if (response.status === 401) {
+        authInterceptor.triggerUnauthorized();
+        return;
+      }
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
       }
-      
-      // 重新获取打乱后的播放列表
-      await fetchPlaylist();
-      
-      // 获取当前播放歌曲的position
-      const currentPosition = playerState.currentTrack?.position ?? -1;
-      let nextPosition = 0;
-      
-      if (currentPosition !== -1) {
-        // 计算下一个position
-        nextPosition = (currentPosition + 1) % playerState.playlist.length;
-      }
-      
-      // 根据position找到下一首歌
-      const nextTrack = playerState.playlist.find(track => track.position === nextPosition);
-      if (nextTrack) {
-        console.log('Playing next track after shuffle:', nextTrack);
-        playTrack(nextTrack);
-      }
+
+      // 下一首按打乱后的列表找：播放器状态里的列表与当前歌的位置还是打乱前的
+      const playlist = await fetchPlaylist();
+      if (!playlist || playlist.length === 0) return;
+      // 当前歌取最新的：请求期间可能已自动切到下一首
+      const current = playlist.findIndex(track => sameStream(track, playerStateRef.current.currentTrack));
+      playTrack(playlist[(current + 1) % playlist.length]);
     } catch (error) {
       console.error('Failed to shuffle playlist:', error);
+      addToast({ type: 'error', message: '打乱播放列表失败', duration: 3000 });
     }
   };
   

@@ -190,9 +190,7 @@ func Start() {
 	router.HandleFunc("/api/upload", requireAuth(apiHandler.UploadTrackHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/upload/cover", requireAuth(apiHandler.UploadCoverHandler)).Methods(http.MethodPost)
 
-	// 播放列表相关的API端点
-	router.HandleFunc("/api/playlist", requireAuth(apiHandler.PlaylistHandler)).Methods(http.MethodGet, http.MethodPost, http.MethodDelete)
-	router.HandleFunc("/api/playlist/all", requireAuth(apiHandler.AddAllTracksToPlaylistHandler)).Methods(http.MethodPost)
+	RegisterPlaylistRoutes(router, apiHandler, requireAuth)
 
 	// 专辑相关的API端点
 	router.HandleFunc("/api/albums", requireAuth(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)

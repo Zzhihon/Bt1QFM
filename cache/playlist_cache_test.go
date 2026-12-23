@@ -3,73 +3,15 @@ package cache
 import (
 	"context"
 	"fmt"
-	"net"
-	"os"
-	"os/exec"
-	"strconv"
+	"sort"
 	"testing"
 	"time"
 
+	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
 
 	"github.com/go-redis/redis/v8"
 )
-
-// useRealRedis 让 RedisClient 指向真实 Redis：优先用 TEST_REDIS_ADDR（CI 的服务容器），
-// 否则在随机端口启动本机 redis-server，都没有则 Skip（ADR 0001）。
-func useRealRedis(t *testing.T) {
-	t.Helper()
-	addr := os.Getenv("TEST_REDIS_ADDR")
-	if addr == "" {
-		addr = startRedisServer(t)
-	}
-	prev := RedisClient
-	RedisClient = redis.NewClient(&redis.Options{Addr: addr})
-	t.Cleanup(func() {
-		RedisClient.Close()
-		RedisClient = prev
-	})
-	if err := RedisClient.Ping(context.Background()).Err(); err != nil {
-		t.Fatalf("连接 Redis %s 失败: %v", addr, err)
-	}
-}
-
-func startRedisServer(t *testing.T) string {
-	t.Helper()
-	bin, err := exec.LookPath("redis-server")
-	if err != nil {
-		t.Skip("需要真实 Redis：未设置 TEST_REDIS_ADDR，本机也没有 redis-server")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("分配端口失败: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
-
-	cmd := exec.Command(bin, "--port", strconv.Itoa(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("启动 redis-server 失败: %v", err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			return addr
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("redis-server 在 %s 上 5 秒内没有就绪: %v", addr, err)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
 
 func playlistTitles(t *testing.T, ctx context.Context, userID int64) []string {
 	t.Helper()
@@ -86,7 +28,7 @@ func playlistTitles(t *testing.T, ctx context.Context, userID int64) []string {
 
 // 本地曲目与网易云歌曲的 ID 可能相同：删除时来源与 ID 都要对上，不能删掉另一首
 func TestRemoveTrackFromPlaylistMatchesSourceAndID(t *testing.T) {
-	useRealRedis(t)
+	testredis.Use(t, &RedisClient)
 	ctx := context.Background()
 	userID := time.Now().UnixNano() // CI 的 Redis 是共用的，用不会与别的测试撞上的用户
 	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
@@ -122,7 +64,7 @@ func TestRemoveTrackFromPlaylistMatchesSourceAndID(t *testing.T) {
 
 // 旧数据的成员 JSON 带着现在已没有的字段：按解析后重新序列化的字节删不到，要按存的原样删
 func TestRemoveTrackFromPlaylistRemovesLegacyMember(t *testing.T) {
-	useRealRedis(t)
+	testredis.Use(t, &RedisClient)
 	ctx := context.Background()
 	userID := time.Now().UnixNano()
 	key := GetPlaylistKey(userID)
@@ -138,5 +80,54 @@ func TestRemoveTrackFromPlaylistRemovesLegacyMember(t *testing.T) {
 	}
 	if got := playlistTitles(t, ctx, userID); len(got) != 0 {
 		t.Fatalf("删除后列表应为空，实际 %v", got)
+	}
+}
+
+// 打乱的是播放列表项本身：ID 相同的本地曲目与网易云歌曲都要留下，位置重新从 0 编号，顺序确实会变
+func TestShufflePlaylistKeepsEverySongAndRenumbers(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	userID := time.Now().UnixNano()
+	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
+
+	var want []string
+	for id := int64(1); id <= 4; id++ {
+		for _, item := range []PlaylistItem{
+			{TrackID: id, Title: fmt.Sprintf("local-%d", id)},
+			{NeteaseID: id, Title: fmt.Sprintf("netease-%d", id)},
+		} {
+			if err := AddTrackToPlaylist(ctx, userID, item); err != nil {
+				t.Fatalf("AddTrackToPlaylist(%s): %v", item.Title, err)
+			}
+			want = append(want, item.Title)
+		}
+	}
+	original := fmt.Sprint(want)
+	sort.Strings(want)
+
+	changed := false
+	for round := 0; round < 5 && !changed; round++ {
+		if err := ShufflePlaylist(ctx, userID); err != nil {
+			t.Fatalf("ShufflePlaylist: %v", err)
+		}
+		items, err := GetPlaylist(ctx, userID)
+		if err != nil {
+			t.Fatalf("GetPlaylist: %v", err)
+		}
+		got := make([]string, 0, len(items))
+		for i, item := range items {
+			if item.Position != i {
+				t.Fatalf("打乱后第 %d 项的位置是 %d，应从 0 连续编号", i, item.Position)
+			}
+			got = append(got, item.Title)
+		}
+		changed = fmt.Sprint(got) != original
+		sort.Strings(got)
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("打乱后的歌应与原来相同，实际 %v", got)
+		}
+	}
+	if !changed {
+		t.Fatal("8 首歌连续打乱 5 次，顺序都没变")
 	}
 }

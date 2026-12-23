@@ -15,6 +15,7 @@
 // - 刷新后音源没挂上、进出听歌模式后，点播放按显示的歌与进度重新加载，加载期间再点不重复加载；
 //   听歌模式切歌按切歌者的进度与播放状态加载，加载期间房主改变播放状态以最新的为准，退出听歌模式后不出声（批次 44）
 // - 播放列表与 Bot 页按来源与 ID 判断同一首歌，加入与移除都经过服务端（批次 45）
+// - 打乱播放列表后按服务端打乱后的顺序播放下一首；听歌模式下取回的个人播放列表只写进进房前的快照（批次 46）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -965,6 +966,97 @@ const tests = [
       await resuming.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'bot-song'`, '继续播放当前歌');
       assert(resuming.exceptions.length === 0, `页面异常：${resuming.exceptions.join('\n')}`);
       await resuming.close();
+    },
+  },
+  {
+    name: '播放列表：点打乱后按服务端打乱后的顺序播放当前歌的下一首',
+    async run({ chrome, app }) {
+      const long = { trackId: 3, title: 'personal-long', artist: 'e2e' }; // 本地歌 3，20 秒
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e' }; // 30 秒
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e' }; // 5 秒
+      const numbered = (tracks) => tracks.map((track, position) => ({ ...track, position }));
+      const before = numbered([long, netease2, netease4]);
+      const after = numbered([long, netease4, netease2]);
+      // 替身后端：收到打乱请求之后，播放列表接口返回打乱后的顺序
+      let shuffled = false;
+      const playlistBody = (url) => {
+        if (url.searchParams.get('shuffle') === 'true') {
+          shuffled = true;
+          return { message: 'Playlist shuffled successfully' };
+        }
+        return { playlist: shuffled ? after : before };
+      };
+      const saved = { currentTrack: before[0], isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: before };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/playlist*', body: playlistBody }],
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.querySelectorAll('[data-playlist-item]').length === 3`, '播放列表展开');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '打乱').click()`);
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'short-netease' && Math.round(s.duration) === 5; })()`,
+        '播放打乱后排在当前歌后面的网易云歌曲 4（5 秒）',
+      );
+      assert(shuffled, '应向服务端发出打乱请求');
+      const order = await page.evaluate(`${storedPlayer}.playlist.map((t) => t.title).join(',')`);
+      assert(order === 'personal-long,short-netease,room-netease', `播放器里的列表应换成打乱后的顺序，实际：${order}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '听歌模式下点添加全部：个人播放列表写进进房前的快照，不显示在播放器里，打乱不可用；离开房间后恢复出来',
+    async run({ chrome, app, wsMessages }) {
+      const long = { ...LOCAL_LONG, position: 0 };
+      const short = { neteaseId: 4, title: 'short-netease', artist: 'e2e', position: 1 };
+      // 替身后端：收到"添加全部"之后，播放列表多出一首
+      let addedAll = false;
+      const playlistBody = (url) => {
+        if (url.pathname.endsWith('/api/playlist/all')) {
+          addedAll = true;
+          return { message: 'ok' };
+        }
+        return { playlist: addedAll ? [long, short] : [long] };
+      };
+      const saved = { currentTrack: long, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [long] };
+      const seed = `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`;
+      const since = wsMessages.length;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [...roomResponses(), { urlPattern: '*/api/playlist*', body: playlistBody }],
+        initScript: loggedIn(seed),
+      });
+      await page.goto(`${app}${BASE}/room`);
+      const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
+      await page.waitFor(`!!${input}`, '加入房间表单渲染');
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: ROOM_ID });
+      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'listen'), '房主进入听歌模式');
+      await page.waitFor(`${storedPlayer}.playlist.length === 0`, '播放器让位给房间');
+
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`!!${button('添加全部')}`, '播放列表面板展开');
+      await page.evaluate(`${button('添加全部')}.click()`);
+      await until(() => addedAll, '发出添加全部');
+      await sleep(800); // 取回播放列表
+      const during = await page.evaluate(`({ length: ${storedPlayer}.playlist.length, shuffleDisabled: ${button('打乱')}.disabled })`);
+      assert(during.length === 0 && during.shuffleDisabled, `听歌模式下个人播放列表不应显示在播放器里，打乱应不可用：${JSON.stringify(during)}`);
+
+      await page.evaluate(`document.querySelector('button[title="离开房间"]').click()`);
+      await page.waitFor(`!!${button('暂时离开')}`, '离开确认弹窗');
+      await page.evaluate(`${button('暂时离开')}.click()`);
+      await page.waitFor(
+        `${storedPlayer}.playlist.map((t) => t.title).join(',') === 'personal-long,short-netease'`,
+        '离开房间后恢复的个人播放列表是取回的最新列表',
+      );
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
     },
   },
   {

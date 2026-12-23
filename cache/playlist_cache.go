@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"Bt1QFM/model"
@@ -187,132 +188,56 @@ func ClearPlaylist(ctx context.Context, userID int64) error {
 	return nil
 }
 
-// UpdatePlaylistOrder 更新播放列表中的歌曲顺序
-func UpdatePlaylistOrder(ctx context.Context, userID int64, trackIDs []int64) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	// 获取当前播放列表
-	items, err := GetPlaylist(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get playlist: %w", err)
-	}
-
-	// 创建trackID到播放列表项的映射
-	itemMap := make(map[int64]PlaylistItem)
-	for _, item := range items {
-		if item.TrackID != 0 {
-			itemMap[item.TrackID] = item
-		}
-		if item.NeteaseID != 0 {
-			itemMap[item.NeteaseID] = item
-		}
-	}
-
-	// 清空当前播放列表
-	err = ClearPlaylist(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to clear playlist before reordering: %w", err)
-	}
-
-	// 按照新的顺序重新添加项目
-	playlistKey := GetPlaylistKey(userID)
-	for i, trackID := range trackIDs {
-		if item, exists := itemMap[trackID]; exists {
-			item.Position = i
-			itemJSON, err := json.Marshal(item)
-			if err != nil {
-				return fmt.Errorf("failed to marshal playlist item: %w", err)
-			}
-
-			err = RedisClient.ZAdd(ctx, playlistKey, &redis.Z{
-				Score:  float64(i),
-				Member: itemJSON,
-			}).Err()
-
-			if err != nil {
-				return fmt.Errorf("failed to add track to reordered playlist: %w", err)
-			}
-		}
-	}
-
-	// 设置播放列表的过期时间
-	err = RedisClient.Expire(ctx, playlistKey, 24*time.Hour).Err()
-	if err != nil {
-		return fmt.Errorf("failed to set playlist expiration: %w", err)
-	}
-
-	return nil
-}
-
-// ShufflePlaylist 随机打乱用户的播放列表顺序
+// ShufflePlaylist 随机打乱用户的播放列表，位置重新从 0 编号。打乱的是播放列表项本身：
+// 本地曲目与网易云歌曲的 ID 可能相同，不能按 ID 找回原来的项
 func ShufflePlaylist(ctx context.Context, userID int64) error {
 	if RedisClient == nil {
 		return fmt.Errorf("Redis client not initialized")
 	}
 
-	// 获取当前播放列表
 	items, err := GetPlaylist(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("failed to get playlist: %w", err)
 	}
-
 	if len(items) <= 1 {
-		return nil // 如果列表为空或只有一项，无需打乱
+		return nil
 	}
 
-	// 创建一个随机顺序的trackID列表
-	trackIDs := make([]int64, len(items))
-	for i, item := range items {
-		if item.TrackID != 0 {
-			trackIDs[i] = item.TrackID
-		} else {
-			trackIDs[i] = item.NeteaseID
-		}
-	}
-
-	// Fisher-Yates 洗牌算法
-	for i := len(trackIDs) - 1; i > 0; i-- {
-		j := int64(time.Now().UnixNano()) % int64(i+1)
-		trackIDs[i], trackIDs[j] = trackIDs[j], trackIDs[i]
-	}
-
-	// 更新播放列表顺序
-	return UpdatePlaylistOrder(ctx, userID, trackIDs)
+	rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+	return writePlaylist(ctx, userID, items)
 }
 
-// reorderPlaylist 重新排序播放列表
+// reorderPlaylist 删歌后把位置重新从 0 编号
 func reorderPlaylist(ctx context.Context, userID int64) error {
 	items, err := GetPlaylist(ctx, userID)
 	if err != nil {
 		return err
 	}
+	return writePlaylist(ctx, userID, items)
+}
 
-	// 清空当前播放列表
-	playlistKey := GetPlaylistKey(userID)
-	err = RedisClient.Del(ctx, playlistKey).Err()
-	if err != nil {
-		return err
-	}
-
-	// 重新设置每个项目的位置并添加回播放列表
+// writePlaylist 按 items 的顺序整体重写播放列表，位置从 0 编号。清空与写入在一个事务里，
+// 期间读播放列表的请求不会看到清空了一半的列表。（与改动前一样不设过期时间，见 T-DB-03）
+func writePlaylist(ctx context.Context, userID int64, items []PlaylistItem) error {
+	key := GetPlaylistKey(userID)
+	members := make([]*redis.Z, 0, len(items))
 	for i, item := range items {
 		item.Position = i
-		itemJSON, err := json.Marshal(item)
+		member, err := json.Marshal(item)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to marshal playlist item: %w", err)
 		}
-
-		err = RedisClient.ZAdd(ctx, playlistKey, &redis.Z{
-			Score:  float64(i),
-			Member: itemJSON,
-		}).Err()
-
-		if err != nil {
-			return err
-		}
+		members = append(members, &redis.Z{Score: float64(i), Member: member})
 	}
-
+	_, err := RedisClient.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Del(ctx, key)
+		if len(members) > 0 {
+			pipe.ZAdd(ctx, key, members...)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to rewrite playlist: %w", err)
+	}
 	return nil
 }

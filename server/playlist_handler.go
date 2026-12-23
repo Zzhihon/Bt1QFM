@@ -11,7 +11,16 @@ import (
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
+
+	"github.com/gorilla/mux"
 )
+
+// RegisterPlaylistRoutes 注册个人播放列表的接口。每条路由列出它接受的方法：没列出的方法会落到
+// server.go 最后的 PathPrefix("/") 静态文件服务，拿到 404，到不了这里的处理函数
+func RegisterPlaylistRoutes(router *mux.Router, h *APIHandler, requireAuth func(http.HandlerFunc) http.HandlerFunc) {
+	router.HandleFunc("/api/playlist", requireAuth(h.PlaylistHandler)).Methods(http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete)
+	router.HandleFunc("/api/playlist/all", requireAuth(h.AddAllTracksToPlaylistHandler)).Methods(http.MethodPost)
+}
 
 // PlaylistHandler 处理播放列表相关的请求
 // CORS 头与预检由 server.go 的路由中间件统一处理。
@@ -40,12 +49,12 @@ func (h *APIHandler) PlaylistHandler(w http.ResponseWriter, r *http.Request) {
 			h.RemoveFromPlaylistHandler(ctx, userID, w, r)
 		}
 	case http.MethodPut:
-		// 可能是更新播放列表顺序或洗牌
-		if r.URL.Query().Get("shuffle") == "true" {
-			h.ShufflePlaylistHandler(ctx, userID, w, r)
-		} else {
-			h.UpdatePlaylistOrderHandler(ctx, userID, w, r)
+		// 目前只支持打乱
+		if r.URL.Query().Get("shuffle") != "true" {
+			http.Error(w, "Only PUT ?shuffle=true is supported", http.StatusBadRequest)
+			return
 		}
+		h.ShufflePlaylistHandler(ctx, userID, w, r)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -274,34 +283,6 @@ func (h *APIHandler) ClearPlaylistHandler(ctx context.Context, userID int64, w h
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"message": "Playlist cleared successfully",
-	})
-}
-
-// UpdatePlaylistOrderHandler 更新播放列表顺序
-func (h *APIHandler) UpdatePlaylistOrderHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
-	var requestData struct {
-		TrackIDs []int64 `json:"trackIds"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&requestData); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	if len(requestData.TrackIDs) == 0 {
-		http.Error(w, "Track IDs list cannot be empty", http.StatusBadRequest)
-		return
-	}
-
-	if err := cache.UpdatePlaylistOrder(ctx, userID, requestData.TrackIDs); err != nil {
-		logger.Error("更新播放列表顺序失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to update playlist order: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
-		"message": "Playlist order updated successfully",
 	})
 }
 
