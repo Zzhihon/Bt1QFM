@@ -208,7 +208,9 @@ const tests = [
       // 播放途中才收到房间歌单，与重新加入一个我仍在听歌模式的房间时 RoomContext 派发的更新同一路径
       const since = backendLog.length;
       const page = await openPlayingLocalTrack(chrome, app, [LOCAL_SHORT]);
+      assert(await page.evaluate(`document.querySelector('button[aria-label="下一首"]').disabled`), '个人列表只有一首时下一首应不可用');
       await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: true, isListenMode: true, canControl: true });
+      await page.waitFor(`!document.querySelector('button[aria-label="下一首"]').disabled`, '房主在听歌模式下可以切歌');
 
       await page.waitFor(
         `(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'room-netease' && Math.round(s.duration) === 30; })()`,
@@ -232,9 +234,9 @@ const tests = [
       const since = backendLog.length;
       const page = await openPlayingLocalTrack(chrome, app, [LOCAL_LONG, LOCAL_SHORT]);
       await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST, isOwner: true, isListenMode: true, canControl: true });
-      // 听歌模式下只有歌单变化：仍在听歌模式，不打断播放
-      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST.slice(0, 1), isOwner: true, isListenMode: true, canControl: true });
-      await sleep(300);
+      // 听歌模式下只有歌单或权限变化：仍在听歌模式，不打断播放；失去切歌权限后下一首不可用
+      await dispatchRoomUpdate(page, { playlist: ROOM_PLAYLIST.slice(0, 1), isOwner: false, isListenMode: true, canControl: false });
+      await page.waitFor(`document.querySelector('button[aria-label="下一首"]').disabled`, '没有切歌权限时下一首不可用');
       assert(await page.evaluate(`${storedPlayer}.isPlaying`), '歌单更新不应打断播放');
 
       // 不在房间：RoomContext 派发空歌单与 isListenMode=false（在其他页面时离开了房间）。

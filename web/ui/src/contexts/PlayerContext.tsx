@@ -37,6 +37,8 @@ interface PlayerContextType {
   resumeTrack: () => void;
   stopTrack: () => void;
   currentSongId: string | number | null;
+  // 播放器条的上一首/下一首是否可用：个人模式下列表至少两首；听歌模式下是房主或有切歌权限，且房间歌单非空
+  canSkip: boolean;
   // 房间听歌模式：上一首/下一首与房主的自动下一首按房间歌单走。进入时保存个人播放状态，退出时恢复；重复调用无副作用
   enterRoomMode: () => void;
   exitRoomMode: () => void;
@@ -76,6 +78,15 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     playlist: [],
     permissions: { isOwner: false, canControl: false }
   });
+  // 上面两个 ref 中唯一需要渲染的结论：听歌模式下能否切歌；个人模式为 null。
+  // 进入、退出听歌模式与每次房间更新后都要调用 refreshRoomSkip
+  const [roomSkip, setRoomSkip] = useState<boolean | null>(null);
+  const refreshRoomSkip = useCallback(() => {
+    const { playlist, permissions } = roomDataRef.current;
+    setRoomSkip(personalSnapshotRef.current
+      ? (permissions.isOwner || permissions.canControl) && playlist.length > 0
+      : null);
+  }, []);
 
   // 获取后端 URL - 移动到组件顶部
   const backendUrl = getBackendUrl();
@@ -1077,8 +1088,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     savePersonalSnapshot();
     audio.pause();
     setPlayerState(prev => ({ ...prev, playlist: [], currentTrack: null, isPlaying: false, currentTime: 0 }));
+    refreshRoomSkip();
     addToast({ type: 'info', message: '已切换到房间播放列表', duration: 2000 });
-  }, [audio, savePersonalSnapshot, addToast]);
+  }, [audio, savePersonalSnapshot, refreshRoomSkip, addToast]);
 
   // 退出听歌模式（切回聊天、离开或解散房间、房间消失）：恢复进入时的个人播放状态
   const exitRoomMode = useCallback(() => {
@@ -1093,8 +1105,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       isPlaying: false,
       currentTime: snapshot.time,
     }));
+    refreshRoomSkip();
     addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
-  }, [audio, addToast]);
+  }, [audio, refreshRoomSkip, addToast]);
 
   // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
   // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
@@ -1102,13 +1115,15 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const handleRoomPlaylistUpdate = ({ playlist, isOwner, isListenMode, canControl }: RoomPlaylistUpdate) => {
     roomDataRef.current = { playlist, permissions: { isOwner, canControl } };
 
-    if (isListenMode === confirmedListenModeRef.current) return;
-    confirmedListenModeRef.current = isListenMode;
-    if (!isListenMode) {
-      exitRoomMode();
-    } else if (!personalSnapshotRef.current) {
-      savePersonalSnapshot();
+    if (isListenMode !== confirmedListenModeRef.current) {
+      confirmedListenModeRef.current = isListenMode;
+      if (!isListenMode) {
+        exitRoomMode();
+      } else if (!personalSnapshotRef.current) {
+        savePersonalSnapshot();
+      }
     }
+    refreshRoomSkip();
   };
   const handleRoomPlaylistUpdateRef = React.useRef(handleRoomPlaylistUpdate);
   handleRoomPlaylistUpdateRef.current = handleRoomPlaylistUpdate;
@@ -1172,6 +1187,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           }
         },
         currentSongId,
+        canSkip: roomSkip ?? playerState.playlist.length >= 2,
         enterRoomMode,
         exitRoomMode,
       }}

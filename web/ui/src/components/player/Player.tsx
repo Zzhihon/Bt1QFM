@@ -35,6 +35,7 @@ const Player: React.FC = () => {
     togglePlayPause,
     handlePrevious,
     handleNext,
+    canSkip,
     toggleMute,
     setVolume,
     togglePlayMode,
@@ -685,7 +686,7 @@ const Player: React.FC = () => {
                 onClick={handlePrevious}
                 aria-label="上一首"
                 className="text-cyber-secondary hover:text-cyber-primary transition-colors p-2 md:p-0"
-                disabled={playerState.playlist.length < 2}
+                disabled={!canSkip}
               >
                 <SkipBack className="h-6 w-6 md:h-5 md:w-5" />
               </button>
@@ -706,7 +707,7 @@ const Player: React.FC = () => {
                 onClick={handleNext}
                 aria-label="下一首"
                 className="text-cyber-secondary hover:text-cyber-primary transition-colors p-2 md:p-0"
-                disabled={playerState.playlist.length < 2}
+                disabled={!canSkip}
               >
                 <SkipForward className="h-6 w-6 md:h-5 md:w-5" />
               </button>

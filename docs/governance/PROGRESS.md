@@ -967,3 +967,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
 **未验证**：RoomView 需要后端 WebSocket 与房间接口，e2e 覆盖不到。失败分支靠类型检查与代码阅读确认。
+
+## 批次 33：听歌模式下播放器条的上一首/下一首按切歌权限启用（2026-12-24）
+
+**问题**（T-WEB-13，批次 28 记录）：播放器条的上一首/下一首以 `playerState.playlist.length < 2` 判断是否禁用，`enterRoomMode` 却会清空播放器列表。房主与有切歌权限的成员在听歌模式下按钮一直是灰的，`handleRoomStep` 已经写好却点不到；只有房主的自动下一首能切歌。
+
+**改动**：
+- PlayerContext 导出 `canSkip`，按钮的启用条件只在这里定义一次：
+  - 个人模式：播放器列表至少两首（与原来相同）；
+  - 听歌模式：房主或 `canControl`，且房间歌单非空（与 `handleRoomStep` 的前提一致）。
+- 房间歌单与权限仍放在 `roomDataRef`（事件回调读取，不触发渲染）。新增一个 `roomSkip` 状态保存其中唯一需要渲染的结论，个人模式为 `null`。进入、退出听歌模式与每次房间更新后都调用 `refreshRoomSkip` 重新计算。
+- `handleRoomPlaylistUpdate` 去掉提前返回：模式未变化时也要刷新 `canSkip`，例如房主转让、权限变更、歌单从空变为非空。
+- 播放器列表仍不显示房间歌单，房间页已经显示，这次不改。
+
+**测试**（e2e，真实 Chrome + vite preview）：
+- 批次 26 的房间用例：个人列表只有一首时下一首不可用；收到房主身份的房间更新后变为可用。
+- 房间消失用例：第二次更新改为非房主、无切歌权限，断言下一首不可用。
+- 变异：Player 换回 `playlist.length < 2`，或房间更新后不调用 `refreshRoomSkip`，两次都是 2/13 失败（“房主在听歌模式下可以切歌”“没有切歌权限时下一首不可用”）；还原后 `cmp` 一致。
+
+**验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
+**未验证**：真实 WebSocket 下的权限变更（房主转让、`canControl` 授予或收回）只经过 `RoomPlaylistUpdate` 事件这一入口，e2e 直接派发该事件，未经过 RoomContext。
