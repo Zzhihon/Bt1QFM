@@ -53,7 +53,7 @@
 | T-AUTH-01 | P2 | DONE | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
 | T-ARCH-D2 | P2 | DECIDE | 每个分片写 temp、Redis、MinIO 三份；Redis 缓存与分片的 `Cache-Control: max-age=31536000` 重复，且最占内存 | 去掉 Redis 分片缓存，改为 MinIO + HTTP 缓存；需确认部署是否有反向代理缓存。见 `FIRST_PRINCIPLES.md` §3.3 |
 | T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
-| T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |
+| T-DEP-01 | P3 | DONE | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy`；项目统一使用 `go-redis/redis/v8` |
 
 ## 工具链（TOOL）
 
