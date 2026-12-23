@@ -70,3 +70,4 @@
 | T-WEB-01 | P1 | DONE | 前端 `tsc --noEmit` 基线 90 个错误，构建不做类型检查 | 批次 4 清零，`make web-check` 先 typecheck 再 build |
 | T-WEB-02 | P2 | DONE | 前端 9 个文件约 24 处手拼 `/streams/[netease/]<id>/playlist.m3u8`，`netease_`/`local_` 前缀的剥离也各写一份 | `web/ui/src` | 批次 16：`src/utils/stream.ts` 的 `streamPlaylistUrl` / `parseRoomSongId`，24 处迁移；`check-conventions.mjs` 禁止其他文件的字面量出现 `streams/` |
 | T-WEB-03 | P2 | DONE | `getBackendUrl` 在 6 个文件里逐字复制（且都用 `(window as any)` 绕过已有的 `Window.__ENV__` 类型）；`vite.config.ts` 定义的 `__BACKEND_URL__` 无人引用 | `web/ui/src` | 批次 17：收敛为 `src/utils/backend.ts`，删除无用 define |
+| T-WEB-04 | P3 | DONE | 5 个运行时依赖零导入：`file-type`、`id3-parser`、`jsmediatags`、`lottie-react`、`music-metadata-browser`；另有从未使用的 `window.jsmediatags` 全局声明与 `jsmediatags.d.ts` | `web/ui/package.json` | 批次 18：`yarn remove`，删除无用声明 |

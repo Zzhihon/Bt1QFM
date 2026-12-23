@@ -462,3 +462,13 @@ archtest `TestStreamPathsBuiltOnlyByStreamKey` 禁止 `model/stream.go` 以外�
 **改动**：新增 `src/utils/backend.ts`（运行时 `window.__ENV__` → 构建时 `VITE_BACKEND_URL` → 本机默认，优先级不变），6 处改为导入；删除无用 define。
 
 **验证**：`make web-check` 退出码 0（本机）。
+
+## 批次 18：删除 5 个零导入的前端依赖（2026-12-23）
+
+**问题**（T-WEB-04）：`file-type`、`id3-parser`、`jsmediatags`、`lottie-react`、`music-metadata-browser` 在 `web/ui` 中（`src`、配置、脚本、`index.html`）零导入；
+`MusicLibraryView` 里声明的 `window.jsmediatags` 全局类型与 `src/types/jsmediatags.d.ts` 也从未被使用。它们不进产物（已被摇树），
+只增加安装体积、`yarn.lock` 噪音与供应链暴露面。
+
+**改动**：`yarn remove` 这 5 个包（`yarn.lock` 净减约 290 行），删除两处无用类型声明。
+
+**验证**：`make web-install`（`yarn install --immutable`，与 CI 相同）与 `make web-check` 退出码均为 0（本机）；主包 936.59 kB，与删除前相同。

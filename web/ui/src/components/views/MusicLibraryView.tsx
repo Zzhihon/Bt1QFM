@@ -10,18 +10,6 @@ import { authInterceptor } from '../../utils/authInterceptor';
 import AddToTargetMenu from '../common/AddToTargetMenu';
 import { streamPlaylistUrl } from '../../utils/stream';
 
-// 声明全局jsmediatags类型
-declare global {
-  interface Window {
-    jsmediatags: {
-      read: (file: File, callbacks: {
-        onSuccess: (tag: any) => void;
-        onError: (error: Error) => void;
-      }) => void;
-    };
-  }
-}
-
 const MusicLibraryView: React.FC = () => {
   const { currentUser, authToken } = useAuth();
   const {
