@@ -7,11 +7,11 @@
 GO_PACKAGES := ./...
 WEB_DIR     := web/ui
 
-.PHONY: check go-check go-fmt go-build go-vet go-test arch-check web-check web-install
+.PHONY: check go-check go-fmt go-build go-vet go-test go-dead arch-check web-check web-install
 
 check: go-check web-check
 
-go-check: go-fmt go-build go-vet go-test
+go-check: go-fmt go-build go-vet go-test go-dead
 
 go-build:
 	go build $(GO_PACKAGES)
@@ -19,6 +19,11 @@ go-build:
 # 格式由 gofmt 唯一决定：有未格式化文件即失败，并列出文件名
 go-fmt:
 	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+# 不可达函数为零：删掉调用方时必须一并删掉被调用方。版本固定，与 go.mod 的 go 1.24 兼容。
+DEADCODE := golang.org/x/tools/cmd/deadcode@v0.38.0
+go-dead:
+	@out=$$(GOTOOLCHAIN=local go run $(DEADCODE) ./...); if [ -n "$$out" ]; then echo "unreachable functions:"; echo "$$out"; exit 1; fi
 
 go-vet:
 	go vet $(GO_PACKAGES)

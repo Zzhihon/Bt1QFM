@@ -3,8 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -56,12 +54,6 @@ func NewAPIHandler(
 
 var nonAlphaNumeric = regexp.MustCompile(`[^a-zA-Z0-9_\-\.]`)
 var multipleSpaces = regexp.MustCompile(`\s+`)
-
-func generateUniqueSuffix() string {
-	b := make([]byte, 4)
-	rand.Read(b)
-	return hex.EncodeToString(b)
-}
 
 func generateSafeFilenamePrefix(title, artist, album string) string {
 	// Fallback for empty title

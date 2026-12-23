@@ -500,11 +500,6 @@ func (h *ChatHandler) handleMusicSearchAndGetCards(conn *websocket.Conn, userID 
 	return songCards
 }
 
-// handleMusicSearch 执行音乐搜索并发送歌曲卡片 (保留兼容性)
-func (h *ChatHandler) handleMusicSearch(conn *websocket.Conn, userID int64, query string) {
-	h.handleMusicSearchAndGetCards(conn, userID, query)
-}
-
 // convertToSongCardsWithDetail 将 PluginSong 转换为 SongCard，并获取详细封面
 func (h *ChatHandler) convertToSongCardsWithDetail(songs []plugin.PluginSong) []model.SongCard {
 	cards := make([]model.SongCard, len(songs))
@@ -525,24 +520,6 @@ func (h *ChatHandler) convertToSongCardsWithDetail(songs []plugin.PluginSong) []
 			Album:    song.Album,
 			Duration: song.Duration,
 			CoverURL: coverURL,
-			HLSURL:   song.HLSURL,
-			Source:   song.Source,
-		}
-	}
-	return cards
-}
-
-// convertToSongCards 将 PluginSong 转换为 SongCard (简单版本)
-func (h *ChatHandler) convertToSongCards(songs []plugin.PluginSong) []model.SongCard {
-	cards := make([]model.SongCard, len(songs))
-	for i, song := range songs {
-		cards[i] = model.SongCard{
-			ID:       song.ID,
-			Name:     song.Name,
-			Artists:  song.Artists,
-			Album:    song.Album,
-			Duration: song.Duration,
-			CoverURL: song.CoverURL,
 			HLSURL:   song.HLSURL,
 			Source:   song.Source,
 		}

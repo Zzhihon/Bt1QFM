@@ -15,7 +15,6 @@ import (
 
 var (
 	minioClient *minio.Client
-	minioBucket string
 )
 
 // InitMinio 初始化 MinIO 客户端，并验证存储桶的读写删权限
@@ -94,7 +93,6 @@ func InitMinio(cfg *config.Config) error {
 
 	// 保存客户端实例
 	minioClient = client
-	minioBucket = cfg.MinioBucket
 	log.Println("✅ MinIO 客户端初始化成功！")
 	return nil
 }

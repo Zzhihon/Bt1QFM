@@ -248,3 +248,13 @@
 **验证**：`go build ./...`、`go vet ./...`、`go test -race -count=1 ./...` 退出码 0。
 
 **遗留**：T-REL-07——"正在处理"仍有 `ProcessingLocks` 与 `StreamProcessor.processing` 两张表，网易云"下载 + 转码"编排有两份。
+
+## 批次 7：不可达函数清零并纳入闸门（2026-12-23）
+
+**改动**：删除最后 26 个不可达函数（`cache` 9 个、`storage/minio_mc.go` 5 个、从未被使用的 `MusicPluginManager` 5 个方法及其类型、
+`server` 4 个、`repository` 3 个），以及 `unused` 检查发现的随之孤立的字段与变量；共删除约 460 行。
+deadcode 从治理开始时的 58 个降到 0。
+
+**防回归**：`make go-dead`（`deadcode@v0.38.0`，与 go 1.24 兼容）纳入 `make go-check`，输出非空即失败（已用探针函数验证）。
+
+**验证**：`go build`、`go vet`、`golangci-lint run --default=none -E unused`（0 issues）、`go test -race -count=1 ./...` 均通过。

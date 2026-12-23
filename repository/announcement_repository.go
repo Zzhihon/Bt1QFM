@@ -243,22 +243,6 @@ func (r *AnnouncementRepository) MarkAsRead(userID uint, announcementID string) 
 	return nil
 }
 
-// IsUserRead 检查用户是否已读公告
-func (r *AnnouncementRepository) IsUserRead(userID uint, announcementID string) (bool, error) {
-	var count int
-	query := `SELECT COUNT(*) FROM user_announcement_reads WHERE user_id = ? AND announcement_id = ?`
-	err := r.DB.QueryRow(query, userID, announcementID).Scan(&count)
-	return count > 0, err
-}
-
-// GetUserReadCount 获取用户已读公告数量统计
-func (r *AnnouncementRepository) GetUserReadCount(userID uint) (int64, error) {
-	var count int64
-	query := `SELECT COUNT(*) FROM user_announcement_reads WHERE user_id = ?`
-	err := r.DB.QueryRow(query, userID).Scan(&count)
-	return count, err
-}
-
 // GetAnnouncementStats 获取公告统计信息
 func (r *AnnouncementRepository) GetAnnouncementStats() (map[string]interface{}, error) {
 	var totalCount, activeCount int64

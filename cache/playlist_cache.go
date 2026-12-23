@@ -326,26 +326,6 @@ func GetUserPlaybackKey(userID int64) string {
 	return fmt.Sprintf("%s%d", userPlaybackKeyPrefix, userID)
 }
 
-// SetUserPlaybackState 设置用户播放状态
-func SetUserPlaybackState(ctx context.Context, userID int64, state *UserPlaybackState) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := GetUserPlaybackKey(userID)
-	data, err := json.Marshal(state)
-	if err != nil {
-		return fmt.Errorf("failed to marshal user playback state: %w", err)
-	}
-
-	err = RedisClient.Set(ctx, key, data, userPlaybackTTL).Err()
-	if err != nil {
-		return fmt.Errorf("failed to set user playback state: %w", err)
-	}
-
-	return nil
-}
-
 // GetUserPlaybackState 获取用户播放状态
 func GetUserPlaybackState(ctx context.Context, userID int64) (*UserPlaybackState, error) {
 	if RedisClient == nil {
@@ -367,38 +347,6 @@ func GetUserPlaybackState(ctx context.Context, userID int64) (*UserPlaybackState
 	}
 
 	return &state, nil
-}
-
-// UpdateUserPlaybackPosition 更新用户播放位置
-func UpdateUserPlaybackPosition(ctx context.Context, userID int64, position float64) error {
-	state, err := GetUserPlaybackState(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if state == nil {
-		state = &UserPlaybackState{}
-	}
-
-	state.Position = position
-	state.UpdatedAt = time.Now().UnixMilli()
-	return SetUserPlaybackState(ctx, userID, state)
-}
-
-// UpdateUserPlaybackIndex 更新用户当前播放索引
-func UpdateUserPlaybackIndex(ctx context.Context, userID int64, index int, isPlaying bool) error {
-	state, err := GetUserPlaybackState(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if state == nil {
-		state = &UserPlaybackState{}
-	}
-
-	state.CurrentIndex = index
-	state.IsPlaying = isPlaying
-	state.Position = 0 // 切歌时重置位置
-	state.UpdatedAt = time.Now().UnixMilli()
-	return SetUserPlaybackState(ctx, userID, state)
 }
 
 // GetUserNextSong 获取用户播放列表中的下一首歌
@@ -483,14 +431,4 @@ func GetActiveUserPlaybacks(ctx context.Context) ([]int64, error) {
 	}
 
 	return userIDs, nil
-}
-
-// ClearUserPlaybackState 清除用户播放状态
-func ClearUserPlaybackState(ctx context.Context, userID int64) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := GetUserPlaybackKey(userID)
-	return RedisClient.Del(ctx, key).Err()
 }

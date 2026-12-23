@@ -45,13 +45,6 @@ func (repo *NeteaseSongRepository) InsertNeteaseSong(song *model.NeteaseSongDB) 
 	return res.LastInsertId()
 }
 
-// UpdateNeteaseSongHLS 更新netease_song表中的hls_playlist_path字段
-func (repo *NeteaseSongRepository) UpdateNeteaseSongHLS(songID string, hlsPath string) error {
-	query := `UPDATE netease_song SET hls_playlist_path = ? WHERE id = ?`
-	_, err := repo.DB.Exec(query, hlsPath, songID)
-	return err
-}
-
 // GetNeteaseSongByID 根据ID获取网易云歌曲信息
 func (repo *NeteaseSongRepository) GetNeteaseSongByID(songID string) (*model.NeteaseSongDB, error) {
 	// 将字符串ID转换为int64

@@ -2,9 +2,7 @@ package server
 
 import (
 	"bytes"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -143,32 +141,6 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		"message": "Tracks uploaded successfully",
 		"count":   len(trackIDs),
 	})
-}
-
-// generateSafeFilename 生成安全的文件名
-func generateSafeFilename(originalName string) string {
-	// 生成随机字符串
-	randomBytes := make([]byte, 8)
-	rand.Read(randomBytes)
-	randomStr := hex.EncodeToString(randomBytes)
-
-	// 获取文件扩展名
-	ext := filepath.Ext(originalName)
-	if ext == "" {
-		ext = ".mp3" // 默认扩展名
-	}
-
-	// 清理文件名
-	baseName := strings.TrimSuffix(originalName, ext)
-	baseName = strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			return r
-		}
-		return '-'
-	}, baseName)
-
-	// 组合新的文件名
-	return baseName + "-" + randomStr + ext
 }
 
 // GetUserAlbumsHandler 获取用户的所有专辑

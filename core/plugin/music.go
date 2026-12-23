@@ -31,39 +31,3 @@ type MusicPlugin interface {
 	// GetSource 获取插件来源标识
 	GetSource() string
 }
-
-// MusicPluginManager 音乐插件管理器
-type MusicPluginManager struct {
-	plugins map[string]MusicPlugin
-}
-
-// NewMusicPluginManager 创建插件管理器
-func NewMusicPluginManager() *MusicPluginManager {
-	return &MusicPluginManager{
-		plugins: make(map[string]MusicPlugin),
-	}
-}
-
-// Register 注册插件
-func (m *MusicPluginManager) Register(plugin MusicPlugin) {
-	m.plugins[plugin.GetSource()] = plugin
-}
-
-// Get 获取指定来源的插件
-func (m *MusicPluginManager) Get(source string) MusicPlugin {
-	return m.plugins[source]
-}
-
-// GetDefault 获取默认插件（网易云）
-func (m *MusicPluginManager) GetDefault() MusicPlugin {
-	return m.plugins["netease"]
-}
-
-// Search 使用默认插件搜索
-func (m *MusicPluginManager) Search(query string, limit int) ([]PluginSong, error) {
-	plugin := m.GetDefault()
-	if plugin == nil {
-		return nil, nil
-	}
-	return plugin.Search(query, limit)
-}
