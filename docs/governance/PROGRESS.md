@@ -1972,3 +1972,14 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 审查前的版本单独跑过一次：退出码 0，e2e 42/42。
 
 **未验证**：真实的模型接口与网易云搜索；真实的 MySQL 聊天记录；前端聊天页在真实后端上的显示（前端没有改，协议的消息类型与字段不变，`songs` 现在保证在 `end` 之前到达）。
+
+## 批次 52：房间 WebSocket 一条消息一帧（2026-12-24）
+
+**问题**（T-REL-12）：房间 `WritePump` 每发一条消息，会把发送队列里此刻积压的消息用换行接在同一帧里。前端 `RoomContext.handleWSMessage` 对整帧做一次 `JSON.parse`，几条消息拼在一起时解析失败，整帧只打一条日志就丢掉了。转让房主时连发的两条 `role_update` 会触发；网络慢、几条广播（`master_sync`、`playlist`、`pong`）挤在一起时也会。
+
+**改动**（`core/room/hub.go`）：删掉合并逻辑，每条消息用一次 `WriteMessage` 单独成帧。前端不需要改。
+
+**测试**：新增 `core/room/writepump_test.go` 的 `TestWritePumpSendsOneMessagePerFrame`，经真实的 WebSocket 连接（`httptest` 加 gorilla 客户端）测试：先在客户端的发送队列里积压三条消息，再启动 `WritePump`。客户端要收到三帧，每帧是一条完整的 JSON。HEAD 的代码失败：第一帧是三条消息用换行拼起来的。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 42/42 通过（与批次 51 在同一次运行里验证）。
+**未验证**：真实后端上房主转让、慢网络时的消息到达。
