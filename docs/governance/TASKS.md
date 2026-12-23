@@ -1,0 +1,60 @@
+# 治理任务池
+
+状态：`TODO` 待做 · `DONE` 已完成（见 PROGRESS.md 对应批次） · `DECIDE` 需要产品/负责人确认，未实施
+
+优先级：P0 安全或数据正确性 · P1 稳定性/性能 · P2 结构熵 · P3 体验与工具
+
+## 安全（SEC）
+
+| ID | P | 状态 | 问题 | 证据 | 方案 |
+|---|---|---|---|---|---|
+| T-SEC-01 | P0 | TODO | 房间 WebSocket 不校验 token，`userId`/`username` 直接取自 query，任何人可冒充任何用户（含房主）控制房间 | `server/room_handler.go` `WebSocketHandler` 的 `// TODO: 验证 token` | 用 `auth.ParseToken` 校验，身份取自 claims；query 中 `userId` 与 claims 不一致直接 403 |
+| T-SEC-02 | P0 | TODO | JWT 签名密钥硬编码为 `your-secret-key`，仓库公开 → 任何人可伪造任意用户 token | `core/auth/auth.go:13` | 读取 `JWT_SECRET`；未设置时沿用旧值并打印 Error 日志（不让现有登录全部失效），见 T-SEC-D1 |
+| T-SEC-03 | P0 | TODO | 种子用户的用户名、邮箱、手机号、明文密码硬编码在公开仓库 | `db/database.go` `migrateInitialUserAndTracks` | 改为仅在设置 `BOOTSTRAP_ADMIN_*` 环境变量时执行；删除硬编码凭据；同时消除 `db -> core/auth` 违规 |
+| T-SEC-04 | P0 | TODO | `/ws/stream/{track_id}` 无鉴权，前端无调用方；任何人可按 ID 拉取任意用户的私有曲目，且每个连接拉起一个 ffmpeg 进程 | `server/ws_stream.go`，`grep ws/stream web/ui/src` 无结果 | 删除端点与实现 |
+| T-SEC-05 | P1 | TODO | `VerifyPassword` 在 Debug 日志打印密码哈希前 10 位与长度 | `core/auth/auth.go` | 删除这些日志 |
+| T-SEC-D1 | P0 | DECIDE | 设置真正的 `JWT_SECRET` 会让所有已签发 token 失效（用户需重新登录一次） | — | 需要负责人在生产环境配置 `JWT_SECRET` 并接受一次性重新登录；种子用户密码已在 git 历史中，需要轮换 |
+
+## 稳定性 / 正确性（REL）
+
+| ID | P | 状态 | 问题 | 证据 | 方案 |
+|---|---|---|---|---|---|
+| T-REL-01 | P0 | TODO | RoomHub 自死锁：`Run` 循环里的 `broadcastToRoom`（发送缓冲满时）与 `performHealthCheck`（心跳超时时）向无缓冲的 `h.unregister` 发送，而唯一的接收者就是 `Run` 自己 → 所有房间永久卡死 | `core/room/hub.go` | 在 Run 循环内直接调用 `unregisterClient`；补并发测试 |
+| T-REL-02 | P1 | TODO | 数据竞争：`broadcastToRoom` 无锁读 `client.Mode`；`sendConnectionState` 无锁读 `LastHeartbeat`；`registerClient` 持有 hub 全局锁做 Redis I/O | `core/room/hub.go` | 用 `GetMode()` 等加锁访问器；Redis I/O 移出锁 |
+| T-REL-03 | P1 | TODO | 渐进式 HLS 播放列表可能出现空洞：8 个 worker 并行登记分片，`GenerateM3U8` 输出所有已登记索引而非连续前缀，播放器会跳过缺失分片 | `core/audio/progressive_hls.go` `GenerateM3U8` | 只输出从 0 开始的连续前缀；补单测 |
+| T-REL-04 | P1 | TODO | 三个独立的 `MP3Processor` 实例 = 三张互不相通的"处理锁"表，外加 4 个空转 worker 协程 | `server/server.go`、`server/track_handlers.go:56`、`core/netease/netease_handler.go:35` | 只保留 server.go 注入的一个 |
+| T-REL-05 | P1 | TODO | 运行时多处调用 `config.Load()`，每次都重新读 `.env` 并打印日志；`netease.Client` 在请求中修改共享 `HTTPClient.Timeout`（数据竞争） | `core/netease/collections.go`、`server/track_handlers.go`、`storage/minio*.go`、`core/netease/song.go:39` | 配置启动时加载一次并注入；Client 超时在构造时确定 |
+
+## 性能（PERF）
+
+| ID | P | 状态 | 问题 | 方案 |
+|---|---|---|---|---|
+| T-PERF-01 | P1 | TODO | `/api/netease/search` 对每条结果串行请求一次动态封面：延迟 = N × RTT（limit 最大 50） | 有界并发获取，结果顺序不变 |
+| T-PERF-02 | P1 | TODO | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02 |
+| T-PERF-D1 | P1 | DECIDE | 网易云播放链路：下载 `level=lossless`（FLAC，~30MB）→ ffmpeg 转 AAC 192k → 每个分片写 temp + Redis + MinIO 三份。见 `FIRST_PRINCIPLES.md` | 需要确认音质目标后再决定 |
+
+## 结构熵（ARCH）
+
+| ID | P | 状态 | 问题 | 方案 |
+|---|---|---|---|---|
+| T-AUD-01 | P2 | TODO | `StreamProcessor` 的 legacy 模式（`processStreamLegacy`/`storeSegmentsToRedis`/`uploadToMinIO`/`SetPipelineMode`）从未启用 | 删除 |
+| T-AUD-02 | P2 | TODO | `MP3Processor` 预处理 worker 池（`PreprocessSong`/`OptimizeMP3`/`worker`）无调用方 | 删除，`MP3Processor` 收敛为"处理锁表" |
+| T-AUD-03 | P2 | TODO | ffmpeg HLS 转码有 4 份参数不同的实现：`FFmpegProcessor.ProcessToHLS`、`MP3Processor.ProcessToHLS`、`PipelineProcessor.ProcessToHLSWithProgress`、`ws_stream.go` | 收敛为一个 |
+| T-AUD-04 | P2 | TODO | `ffprobe` 时长探测 2 份；`worker` 与 `workerWithHLS` 两份几乎相同 | 各留一份 |
+| T-AUD-05 | P2 | TODO | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型 |
+| T-AUD-06 | P2 | TODO | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 留一份带超时与状态码检查的实现 |
+| T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
+| T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
+| T-DEAD-01 | P2 | TODO | deadcode 报告 58 个不可达函数（`/tmp` 中保存的原始报告见 PROGRESS 批次 0） | 分批删除 |
+| T-AUTH-01 | P2 | TODO | context key 用裸字符串 `"userID"`，`GetUserIDFromContext` 与各 handler 直接 `ctx.Value("userID")` 并存 | 私有 key 类型 + 唯一访问函数 |
+| T-DB-01 | P2 | DECIDE | MySQL 同时使用 `database/sql` 手写 SQL 与 GORM 两套访问方式、两个连接池；迁移有启动时 `CREATE TABLE`、GORM AutoMigrate、`db/migrations/*.sql`（未被执行）三套 | 需要确认生产库当前 schema 后再统一 |
+| T-DEP-01 | P3 | TODO | `go.mod` 声明了未使用的 `github.com/redis/go-redis/v9` | `go mod tidy` |
+
+## 工具链（TOOL）
+
+| ID | P | 状态 | 问题 | 方案 |
+|---|---|---|---|---|
+| T-TOOL-01 | P1 | DONE | 无 CI 质量闸门；`go build ./...` 失败；无测试 | 批次 0 |
+| T-TOOL-02 | P3 | TODO | `frontend-deploy.yml` 仍用非 immutable 安装 | 改为 `make web-install` |
+| T-TOOL-03 | P3 | TODO | `.air.toml`（Windows 专用路径）与 `reflex.conf` 两套热重载配置 | 保留一套 |
+| T-WEB-01 | P1 | TODO | 前端 `tsc --noEmit` 基线 90 个错误，构建不做类型检查 | 清零后在 `web-check` 加上 typecheck |

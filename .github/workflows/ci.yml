@@ -1,0 +1,45 @@
+name: CI
+
+# 质量闸门：只调用 Makefile 目标，保证本地 `make check` 与 CI 结果一致。
+# 镜像发布（docker-image.yml）与前端部署（frontend-deploy.yml）不在这里。
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      TEST_REDIS_ADDR: localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build, vet, test (incl. architecture rules)
+        run: make go-check
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: corepack enable
+      - name: Install
+        run: make web-install
+      - name: Typecheck & build
+        run: make web-check

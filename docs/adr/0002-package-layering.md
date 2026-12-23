@@ -1,0 +1,45 @@
+# ADR 0002：Go 包分层与依赖方向
+
+- 状态：已采纳（2026-12-23）
+- 执行：`internal/archtest/archtest_test.go`（`make arch-check`，CI 的 `go-check` 包含它）
+
+## 背景
+
+治理开始时的包依赖（`go list` 实测）存在三类问题：
+
+1. `db` 依赖 `core/auth`：基础设施层为了给种子用户做密码哈希，反向依赖了领域层。
+2. `core/netease` 依赖 `core/audio`：网易云 HTTP 处理器私自创建了一个 `MP3Processor`（第二把"处理锁"），
+   而这个实例只被已注释掉的预处理代码使用。
+3. 没有任何机制阻止新的反向依赖。
+
+## 决策
+
+按"离用户越远越底层"分 7 层，只允许高层依赖低层；同层依赖必须在 `sameLayerAllowed` 显式批准：
+
+| 层 | 包 | 职责 |
+|---|---|---|
+| 0 | `config` `logger` `model` | 配置、日志、纯数据结构，不依赖任何内部包 |
+| 1 | `db` `cache` `storage` `core/utils` | 外部系统连接（MySQL / Redis / MinIO）与无状态工具 |
+| 2 | `repository` | 数据访问 |
+| 3 | `core/*` | 领域服务：音频、房间、网易云、Agent、认证 |
+| 4 | `server` | HTTP / WebSocket 传输层 |
+| 5 | `cmd` | CLI 入口 |
+| 6 | 模块根（`main`） | 进程入口 |
+
+批准的同层依赖：
+
+- `core/plugin -> core/netease`：插件是网易云客户端的适配层。
+- `core/agent -> core/plugin`：Agent 通过插件接口搜索音乐。
+- `core/room -> core/netease`：房间内 `/netease` 命令搜索。
+
+## 棘轮规则
+
+`knownViolations` 记录治理开始时已存在的违规。测试同时检查两件事：
+
+- 出现不在名单里的新违规 → 失败。
+- 名单里的违规已经消失但没删名单 → 失败（逼迫名单只缩不涨）。
+
+## 后果
+
+- 新包必须先在 `layers` 里登记层级，否则测试失败，这迫使新增模块时先想清楚它属于哪一层。
+- 改动分层规则需要同时改本 ADR 与测试。
