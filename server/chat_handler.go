@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +21,9 @@ type ChatHandler struct {
 	chatRepo   repository.ChatRepository
 	musicAgent *agent.MusicAgent
 	upgrader   websocket.Upgrader
+
+	// 首段回复迟迟不到时的两级提示，默认取 softTimeout、hardTimeout（测试里调短）
+	softTimeout, hardTimeout time.Duration
 }
 
 const (
@@ -39,8 +41,10 @@ const (
 // NewChatHandler creates a new ChatHandler.
 func NewChatHandler(chatRepo repository.ChatRepository, musicAgent *agent.MusicAgent) *ChatHandler {
 	return &ChatHandler{
-		chatRepo:   chatRepo,
-		musicAgent: musicAgent,
+		chatRepo:    chatRepo,
+		musicAgent:  musicAgent,
+		softTimeout: softTimeout,
+		hardTimeout: hardTimeout,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096, // 增加读缓冲
 			WriteBufferSize: 4096, // 增加写缓冲
@@ -154,6 +158,7 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 	})
 
 	defer conn.Close()
+	out := &chatConn{ws: conn}
 
 	logger.Info("WebSocket connected",
 		logger.Int64("userID", userID))
@@ -164,7 +169,7 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 		logger.Error("Failed to get or create session",
 			logger.Int64("userID", userID),
 			logger.ErrorField(err))
-		h.sendWebSocketError(conn, "Failed to initialize chat session")
+		out.sendError("Failed to initialize chat session")
 		return
 	}
 
@@ -185,24 +190,45 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 			break
 		}
 
-		// Reset read deadline after receiving message
-		conn.SetReadDeadline(time.Now().Add(pongWait))
-
 		// Parse message
 		var msgReq model.ChatMessageRequest
 		if err := json.Unmarshal(message, &msgReq); err != nil {
-			h.sendWebSocketError(conn, "Invalid message format")
+			out.sendError("Invalid message format")
 			continue
 		}
 
 		if msgReq.Content == "" {
-			h.sendWebSocketError(conn, "Message content is required")
+			out.sendError("Message content is required")
 			continue
 		}
 
 		// Process the message
-		h.handleChatMessage(conn, session, userID, msgReq.Content)
+		h.handleChatMessage(out, session, userID, msgReq.Content)
+		// 读超时从处理完这条消息算起：处理期间（模型回复加搜歌，可能超过 pongWait）不读连接，pong 也就得不到处理
+		conn.SetReadDeadline(time.Now().Add(pongWait))
 	}
+}
+
+// chatConn 串行化同一条连接上的写入：gorilla/websocket 同一时刻只允许一个写者（并发写会 panic），
+// 而回复与超时提示由不同的协程发出。ping 走 WriteControl，可以与这些写入并发。
+type chatConn struct {
+	ws *websocket.Conn
+	mu sync.Mutex
+}
+
+func (c *chatConn) send(msg any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ws.SetWriteDeadline(time.Now().Add(writeWait))
+	return c.ws.WriteJSON(msg)
+}
+
+func (c *chatConn) sendText(kind, content string) error {
+	return c.send(model.WebSocketMessage{Type: kind, Content: content})
+}
+
+func (c *chatConn) sendError(errMsg string) {
+	c.sendText("error", errMsg)
 }
 
 // pingLoop sends periodic pings to keep the connection alive.
@@ -213,8 +239,7 @@ func (h *ChatHandler) pingLoop(conn *websocket.Conn, done chan struct{}) {
 	for {
 		select {
 		case <-ticker.C:
-			conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeWait)); err != nil {
 				return
 			}
 		case <-done:
@@ -223,27 +248,24 @@ func (h *ChatHandler) pingLoop(conn *websocket.Conn, done chan struct{}) {
 	}
 }
 
-// handleChatMessage processes a chat message and streams the response.
-func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.ChatSession, userID int64, content string) {
+// handleChatMessage 处理一条用户消息，按 start、content（若干段）、songs（有搜歌结果时）、end 的顺序回复。
+// 搜歌标签不发给用户；搜歌在回复结束后进行（标签按约定在回复末尾），歌曲卡片在 end 之前发出并随回复存进聊天记录。
+func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSession, userID int64, content string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Save user message
-	userMsg := &model.ChatMessage{
+	userMsgID, err := h.chatRepo.CreateMessage(&model.ChatMessage{
 		SessionID: session.ID,
 		Role:      "user",
 		Content:   content,
-	}
-	userMsgID, err := h.chatRepo.CreateMessage(userMsg)
+	})
 	if err != nil {
 		logger.Error("Failed to save user message",
 			logger.Int64("userID", userID),
 			logger.ErrorField(err))
-		h.sendWebSocketError(conn, "Failed to save message")
+		conn.sendError("Failed to save message")
 		return
 	}
-	userMsg.ID = userMsgID
-	userMsg.CreatedAt = time.Now()
 
 	// Get history for context
 	history, err := h.chatRepo.GetMessagesBySessionID(session.ID, 50)
@@ -251,7 +273,7 @@ func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.Cha
 		logger.Error("Failed to get history",
 			logger.Int64("sessionID", session.ID),
 			logger.ErrorField(err))
-		h.sendWebSocketError(conn, "Failed to load chat history")
+		conn.sendError("Failed to load chat history")
 		return
 	}
 
@@ -260,205 +282,96 @@ func (h *ChatHandler) handleChatMessage(conn *websocket.Conn, session *model.Cha
 		history = history[:len(history)-1]
 	}
 
-	// Send start signal
-	h.sendWebSocketMessage(conn, model.WebSocketMessage{
-		Type:    "start",
-		Content: "",
-	})
+	conn.sendText("start", "")
 
-	// 用于跟踪是否收到首个响应
 	firstChunkReceived := make(chan struct{})
 	var firstChunkOnce sync.Once
+	go h.timeoutWatcher(ctx, conn, firstChunkReceived)
 
-	// 启动超时检测 goroutine
-	go h.timeoutWatcher(conn, firstChunkReceived, ctx)
-
-	// 流式解析状态：实时检测 <search_music> 标签
-	var streamBuffer strings.Builder // 累积的完整响应
-	var searchMusicTriggered bool    // 标记是否已触发搜索
-	var searchQuery string           // 提取的搜索关键词
-	var songCards []model.SongCard   // 搜索结果
-	var searchMu sync.Mutex          // 保护并发访问
-
-	// Stream response from AI
-	var fullResponse string
-	fullResponse, err = h.musicAgent.ChatStream(ctx, history, content, func(chunk string) error {
-		// 标记已收到首个响应
-		firstChunkOnce.Do(func() {
-			close(firstChunkReceived)
-		})
-
-		// 累积响应文本
-		searchMu.Lock()
-		streamBuffer.WriteString(chunk)
-		currentText := streamBuffer.String()
-
-		// 实时检测完整的 <search_music>...</search_music> 标签
-		if !searchMusicTriggered {
-			cleanText, query := h.musicAgent.ParseSearchMusic(currentText)
-			if query != "" {
-				// 检测到完整标签，立即触发搜索
-				searchMusicTriggered = true
-				searchQuery = query
-				searchMu.Unlock()
-
-				logger.Info("[ChatHandler] 实时检测到音乐搜索标签，立即触发搜索",
-					logger.Int64("userID", userID),
-					logger.String("query", query))
-
-				// 并行执行搜索，不阻塞流式响应
-				go func() {
-					cards := h.handleMusicSearchAndGetCards(conn, userID, query)
-					searchMu.Lock()
-					songCards = cards
-					searchMu.Unlock()
-				}()
-
-				// 发送清理后的文本（移除标签）
-				return h.sendWebSocketMessage(conn, model.WebSocketMessage{
-					Type:    "content",
-					Content: cleanText,
-				})
-			}
+	var reply agent.Reply
+	err = h.musicAgent.ChatStream(ctx, history, content, func(chunk string) error {
+		firstChunkOnce.Do(func() { close(firstChunkReceived) })
+		if visible := reply.Add(chunk); visible != "" {
+			return conn.sendText("content", visible)
 		}
-		searchMu.Unlock()
-
-		// 正常发送原始文本块
-		return h.sendWebSocketMessage(conn, model.WebSocketMessage{
-			Type:    "content",
-			Content: chunk,
-		})
+		return nil
 	})
-
 	if err != nil {
 		logger.Error("Failed to get AI response",
 			logger.Int64("userID", userID),
 			logger.ErrorField(err))
-		h.sendWebSocketError(conn, "Failed to get AI response: "+err.Error())
+		// 回复中途失败：用户已经看到的半截回复照样收尾、存进聊天记录，界面与记录一致；不补发扣下的内容（可能是半截标签），也不搜歌
+		if text := reply.Text(); text != "" {
+			h.saveReply(session.ID, userID, text, nil)
+			conn.sendText("end", "")
+		}
+		conn.sendError("Failed to get AI response: " + err.Error())
 		return
 	}
 
-	// 如果流式过程中未触发搜索，在结束后再解析一次（兜底）
-	searchMu.Lock()
-	if !searchMusicTriggered {
-		cleanContent, query := h.musicAgent.ParseSearchMusic(fullResponse)
-		if query != "" {
-			logger.Info("[ChatHandler] 兜底解析到音乐搜索标签",
-				logger.Int64("userID", userID),
-				logger.String("query", query))
-			searchQuery = query
-			songCards = h.handleMusicSearchAndGetCards(conn, userID, query)
-		}
-		fullResponse = cleanContent
+	rest, query := reply.Finish()
+	if rest != "" {
+		conn.sendText("content", rest)
 	}
-	finalSongCards := songCards
-	searchMu.Unlock()
-
-	// 确保只保留第一首歌曲
-	if len(finalSongCards) > 1 {
-		finalSongCards = finalSongCards[:1]
-		logger.Info("[ChatHandler] 限制为单首歌曲展示",
-			logger.Int64("userID", userID),
-			logger.String("query", searchQuery))
+	songs := h.searchSongCards(userID, query)
+	if len(songs) > 0 {
+		conn.send(model.ChatSongsMessage{Type: "songs", Songs: songs})
 	}
 
-	// 解析清理后的内容（移除标签）
-	cleanContent, _ := h.musicAgent.ParseSearchMusic(fullResponse)
-
-	// Save assistant message (保存清理后的内容和歌曲数据)
-	assistantMsg := &model.ChatMessage{
-		SessionID: session.ID,
-		Role:      "assistant",
-		Content:   cleanContent,   // 保存不含标签的内容
-		Songs:     finalSongCards, // 保存歌曲卡片数据
-	}
-	assistantMsgID, err := h.chatRepo.CreateMessage(assistantMsg)
-	if err != nil {
-		logger.Error("Failed to save assistant message",
-			logger.Int64("userID", userID),
-			logger.ErrorField(err))
-		// Don't return error to user since they already got the response
-	}
-	assistantMsg.ID = assistantMsgID
-	assistantMsg.CreatedAt = time.Now()
-
-	// Send end signal
-	h.sendWebSocketMessage(conn, model.WebSocketMessage{
-		Type:    "end",
-		Content: "",
-	})
+	h.saveReply(session.ID, userID, reply.Text(), songs)
+	conn.sendText("end", "")
 
 	logger.Info("Chat message processed",
 		logger.Int64("userID", userID),
-		logger.Int("responseLength", len(fullResponse)),
-		logger.String("musicQuery", searchQuery),
-		logger.Int("songsCount", len(finalSongCards)))
+		logger.String("musicQuery", query),
+		logger.Int("songsCount", len(songs)))
+}
+
+// saveReply 把助手的回复存进聊天记录；失败只记日志（用户已经收到了回复）
+func (h *ChatHandler) saveReply(sessionID, userID int64, text string, songs []model.SongCard) {
+	if _, err := h.chatRepo.CreateMessage(&model.ChatMessage{
+		SessionID: sessionID,
+		Role:      "assistant",
+		Content:   text,
+		Songs:     songs,
+	}); err != nil {
+		logger.Error("Failed to save assistant message",
+			logger.Int64("userID", userID),
+			logger.ErrorField(err))
+	}
 }
 
 // timeoutWatcher 监控首响应超时，发送分层超时提示
-func (h *ChatHandler) timeoutWatcher(conn *websocket.Conn, firstChunkReceived <-chan struct{}, ctx context.Context) {
-	softTimer := time.NewTimer(softTimeout)
-	hardTimer := time.NewTimer(hardTimeout)
+func (h *ChatHandler) timeoutWatcher(ctx context.Context, conn *chatConn, firstChunkReceived <-chan struct{}) {
+	softTimer := time.NewTimer(h.softTimeout)
+	hardTimer := time.NewTimer(h.hardTimeout)
 	defer softTimer.Stop()
 	defer hardTimer.Stop()
-
-	softNotified := false
 
 	for {
 		select {
 		case <-firstChunkReceived:
-			// 已收到首个响应，停止超时检测
-			logger.Debug("First chunk received, stopping timeout watcher")
 			return
-
 		case <-ctx.Done():
-			// 上下文已取消
 			return
-
 		case <-softTimer.C:
-			// 软超时：8秒未收到响应，发送提示
-			if !softNotified {
-				softNotified = true
-				logger.Info("Soft timeout reached, notifying user")
-				h.sendWebSocketMessage(conn, model.WebSocketMessage{
-					Type:    "slow",
-					Content: "AI正在思考中，请稍候...",
-				})
-			}
-
+			// 软超时：提示还在思考
+			logger.Info("Soft timeout reached, notifying user")
+			conn.sendText("slow", "AI正在思考中，请稍候...")
 		case <-hardTimer.C:
-			// 硬超时：30秒未收到响应，提示可以重试
+			// 硬超时：提示可以重试
 			logger.Warn("Hard timeout reached, suggesting retry")
-			h.sendWebSocketMessage(conn, model.WebSocketMessage{
-				Type:    "timeout",
-				Content: "响应时间较长，您可以选择继续等待或重试",
-			})
+			conn.sendText("timeout", "响应时间较长，您可以选择继续等待或重试")
 			return
 		}
 	}
 }
 
-// sendWebSocketMessage sends a message through WebSocket with proper deadline.
-func (h *ChatHandler) sendWebSocketMessage(conn *websocket.Conn, msg model.WebSocketMessage) error {
-	conn.SetWriteDeadline(time.Now().Add(writeWait))
-	return conn.WriteJSON(msg)
-}
-
-// sendWebSocketError sends an error message through WebSocket.
-func (h *ChatHandler) sendWebSocketError(conn *websocket.Conn, errMsg string) {
-	h.sendWebSocketMessage(conn, model.WebSocketMessage{
-		Type:    "error",
-		Content: errMsg,
-	})
-}
-
-// handleMusicSearchAndGetCards 执行音乐搜索，发送歌曲卡片，并返回卡片数据用于持久化
-func (h *ChatHandler) handleMusicSearchAndGetCards(conn *websocket.Conn, userID int64, query string) []model.SongCard {
-	logger.Info("[ChatHandler] 执行音乐搜索",
-		logger.Int64("userID", userID),
-		logger.String("query", query))
-
-	// 执行搜索（只搜索1首，避免浪费）
+// searchSongCards 按模型给出的搜索词搜一首歌，生成歌曲卡片；没有搜索词、搜索失败或没搜到时返回 nil
+func (h *ChatHandler) searchSongCards(userID int64, query string) []model.SongCard {
+	if query == "" {
+		return nil
+	}
 	songs, err := h.musicAgent.SearchMusic(query, 1)
 	if err != nil {
 		logger.Error("[ChatHandler] 音乐搜索失败",
@@ -467,37 +380,13 @@ func (h *ChatHandler) handleMusicSearchAndGetCards(conn *websocket.Conn, userID 
 			logger.ErrorField(err))
 		return nil
 	}
-
 	if len(songs) == 0 {
 		logger.Info("[ChatHandler] 未找到歌曲",
 			logger.Int64("userID", userID),
 			logger.String("query", query))
 		return nil
 	}
-
-	// 转换为 SongCard 格式，并获取详细封面
-	songCards := h.convertToSongCardsWithDetail(songs)
-
-	// 发送歌曲卡片消息
-	songsMsg := model.ChatMessageWithSongs{
-		Type:    "songs",
-		Content: "",
-		Songs:   songCards,
-	}
-
-	conn.SetWriteDeadline(time.Now().Add(writeWait))
-	if err := conn.WriteJSON(songsMsg); err != nil {
-		logger.Error("[ChatHandler] 发送歌曲卡片失败",
-			logger.Int64("userID", userID),
-			logger.ErrorField(err))
-		return songCards // 即使发送失败也返回数据用于持久化
-	}
-
-	logger.Info("[ChatHandler] 歌曲卡片已发送",
-		logger.Int64("userID", userID),
-		logger.Int("count", len(songCards)))
-
-	return songCards
+	return h.convertToSongCardsWithDetail(songs[:1])
 }
 
 // convertToSongCardsWithDetail 将 PluginSong 转换为 SongCard，并获取详细封面

@@ -113,7 +113,7 @@ Using WebSocket to implement typewriter effect for AI responses:
 ```
 User Input → WebSocket Connection → AI Streaming Generation → Character-by-Character Display
                           ↓
-                   Detect <search_music> Tag → Real-time Trigger Search
+                   Hold back <search_music> Tag → Search After Reply Ends
                           ↓
                    Return Song Card → Click to Play
 ```

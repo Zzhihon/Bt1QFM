@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -283,33 +282,6 @@ func NewMusicAgent(config *MusicAgentConfig, musicPlugin plugin.MusicPlugin) *Mu
 	}
 }
 
-// searchMusicPattern 用于匹配 <search_music>...</search_music> 标签
-var searchMusicPattern = regexp.MustCompile(`<search_music>(.*?)</search_music>`)
-
-// ParseSearchMusic 解析回复中的音乐搜索标签
-// 返回：清理后的文本、搜索关键词（如果有）
-// 注意：如果有多个标签，只取第一个
-func (a *MusicAgent) ParseSearchMusic(content string) (string, string) {
-	matches := searchMusicPattern.FindStringSubmatch(content)
-	if len(matches) < 2 {
-		return content, ""
-	}
-
-	// 只取第一个匹配的标签
-	query := strings.TrimSpace(matches[1])
-
-	// 移除所有标签，保留前后文本
-	cleanContent := searchMusicPattern.ReplaceAllString(content, "")
-	cleanContent = strings.TrimSpace(cleanContent)
-
-	logger.Debug("[ParseSearchMusic] 解析音乐搜索标签",
-		logger.String("originalContent", content),
-		logger.String("extractedQuery", query),
-		logger.String("cleanContent", cleanContent))
-
-	return cleanContent, query
-}
-
 // SearchMusic 执行音乐搜索
 func (a *MusicAgent) SearchMusic(query string, limit int) ([]plugin.PluginSong, error) {
 	if a.musicPlugin == nil {
@@ -410,37 +382,37 @@ func (a *MusicAgent) Chat(ctx context.Context, history []*model.ChatMessage, use
 // StreamCallback is called for each chunk of the streaming response.
 type StreamCallback func(chunk string) error
 
-// ChatStream sends a message and streams the response.
-// If streaming fails to produce content, it falls back to non-streaming mode.
-func (a *MusicAgent) ChatStream(ctx context.Context, history []*model.ChatMessage, userMessage string, callback StreamCallback) (string, error) {
-	// Try streaming first
-	result, err := a.chatStreamInternal(ctx, history, userMessage, callback)
+// ChatStream 流式获取回复，每段文本经 callback 发出，回复的全部内容就是这些段落。
+// 流式请求失败或没有返回任何内容时，回退到非流式请求，把整段回复作为一段发出；
+// 已经发出过内容就不再回退：发给用户的收不回来，不能再换成另一次请求的回复。
+// callback 返回的错误只记日志，不中断回复（用户断开后，回复仍要写完存进聊天记录）。
+func (a *MusicAgent) ChatStream(ctx context.Context, history []*model.ChatMessage, userMessage string, callback StreamCallback) error {
+	emitted := false
+	emit := func(chunk string) {
+		emitted = true
+		if err := callback(chunk); err != nil {
+			logger.Warn("Callback error during streaming, continuing", logger.ErrorField(err))
+		}
+	}
+	err := a.chatStreamInternal(ctx, history, userMessage, emit)
+	if emitted {
+		return err
+	}
 	if err != nil {
-		logger.Warn("Streaming chat failed, falling back to non-streaming",
-			logger.ErrorField(err))
-		// Fall back to non-streaming
-		return a.Chat(ctx, history, userMessage)
-	}
-
-	// If streaming returned empty, fall back to non-streaming
-	if result == "" {
+		logger.Warn("Streaming chat failed, falling back to non-streaming", logger.ErrorField(err))
+	} else {
 		logger.Warn("Streaming returned empty response, falling back to non-streaming")
-		nonStreamResult, err := a.Chat(ctx, history, userMessage)
-		if err != nil {
-			return "", err
-		}
-		// Send the full response as a single chunk
-		if callback != nil {
-			callback(nonStreamResult)
-		}
-		return nonStreamResult, nil
 	}
-
-	return result, nil
+	reply, err := a.Chat(ctx, history, userMessage)
+	if err != nil {
+		return err
+	}
+	emit(reply)
+	return nil
 }
 
 // chatStreamInternal is the internal streaming implementation.
-func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.ChatMessage, userMessage string, callback StreamCallback) (string, error) {
+func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.ChatMessage, userMessage string, emit func(chunk string)) error {
 	messages := a.buildMessages(history, userMessage)
 
 	reqBody := model.OpenAIChatRequest{
@@ -453,7 +425,7 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 
 	jsonBody, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
 	logger.Info("Sending streaming chat request",
@@ -464,7 +436,7 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 
 	req, err := http.NewRequestWithContext(ctx, "POST", a.config.APIBaseURL+"/chat/completions", bytes.NewBuffer(jsonBody))
 	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
+		return fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -473,27 +445,27 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send request: %w", err)
+		return fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+		return fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	logger.Info("Stream response started",
 		logger.Int("statusCode", resp.StatusCode),
 		logger.String("contentType", resp.Header.Get("Content-Type")))
 
-	var fullContent strings.Builder
+	contentLen := 0 // 只用于日志
 	reader := bufio.NewReader(resp.Body)
 	lineCount := 0
 
 	for {
 		select {
 		case <-ctx.Done():
-			return fullContent.String(), ctx.Err()
+			return ctx.Err()
 		default:
 		}
 
@@ -502,10 +474,10 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 			if err == io.EOF {
 				logger.Info("Stream ended with EOF",
 					logger.Int("linesRead", lineCount),
-					logger.Int("contentLength", fullContent.Len()))
+					logger.Int("contentLength", contentLen))
 				break
 			}
-			return fullContent.String(), fmt.Errorf("failed to read stream: %w", err)
+			return fmt.Errorf("failed to read stream: %w", err)
 		}
 
 		lineCount++
@@ -534,7 +506,7 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 		if data == "[DONE]" {
 			logger.Info("Stream completed with [DONE]",
 				logger.Int("totalLines", lineCount),
-				logger.Int("contentLength", fullContent.Len()))
+				logger.Int("contentLength", contentLen))
 			break
 		}
 
@@ -549,24 +521,15 @@ func (a *MusicAgent) chatStreamInternal(ctx context.Context, history []*model.Ch
 		if len(chunk.Choices) > 0 {
 			delta := chunk.Choices[0].Delta
 			if delta.Content != "" {
-				content := delta.Content
-				fullContent.WriteString(content)
-
-				if callback != nil {
-					if err := callback(content); err != nil {
-						// 记录错误但继续处理流，不要因为单次写入失败就中断
-						logger.Warn("Callback error during streaming, continuing",
-							logger.ErrorField(err),
-							logger.Int("contentLenSoFar", fullContent.Len()))
-					}
-				}
+				contentLen += len(delta.Content)
+				emit(delta.Content)
 			}
 		}
 	}
 
 	logger.Info("ChatStream completed",
 		logger.Int("totalLinesRead", lineCount),
-		logger.Int("finalContentLength", fullContent.Len()))
+		logger.Int("finalContentLength", contentLen))
 
-	return fullContent.String(), nil
+	return nil
 }

@@ -270,23 +270,23 @@
       loop SSE 流式回复
           AI-->>MA: chunk: "好的！"
           MA-->>CH: callback(chunk)
-          CH-->>U: 推送文本
+          CH->>CH: agent.Reply.Add（扣下可能是标签开头的部分）
+          CH-->>U: content "好的！"
 
-          AI-->>MA: chunk: "<search_music>稻香
-  周杰伦</search_music>"
+          AI-->>MA: chunk: "<search_music>稻香 周杰伦</search_music>"
           MA-->>CH: callback(chunk)
-          CH-->>U: 推送文本
+          CH->>CH: 标签不发给用户
       end
 
-      MA->>MA: ParseSearchMusic()
-      MA->>MP: Search("稻香 周杰伦", 3)
+      CH->>CH: agent.Reply.Finish → 剩余正文 + 搜索词
+      CH->>MA: SearchMusic("稻香 周杰伦", 1)
+      MA->>MP: Search
       MP->>N: 搜索歌曲
       N-->>MP: 返回搜索结果
-      MP-->>MA: 返回歌曲列表
-
-      MA-->>CH: 返回完整回复 + 歌曲列表
-      CH->>CH: 保存聊天记录
-      CH-->>U: 推送歌曲卡片
+      CH->>MP: GetDetail（补封面）
+      CH-->>U: songs（歌曲卡片）
+      CH->>CH: 保存聊天记录（正文 + 卡片）
+      CH-->>U: end
 
   ---
   🔧 启动流程（server.go:28-302）

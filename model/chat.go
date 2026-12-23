@@ -105,9 +105,8 @@ type SongCard struct {
 	Source   string   `json:"source"` // "netease" 等
 }
 
-// ChatMessageWithSongs 带歌曲卡片的聊天消息
-type ChatMessageWithSongs struct {
-	Type    string     `json:"type"`    // "songs"
-	Content string     `json:"content"` // 文本内容
-	Songs   []SongCard `json:"songs"`   // 歌曲列表
+// ChatSongsMessage 是聊天 WebSocket 的歌曲卡片消息，在回复的 end 之前发出
+type ChatSongsMessage struct {
+	Type  string     `json:"type"` // "songs"
+	Songs []SongCard `json:"songs"`
 }
