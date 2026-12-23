@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useRoom } from '../../contexts/RoomContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { RoomPlaylistItem, Track } from '../../types/index';
 import { parseRoomSongId, streamPlaylistUrl } from '../../utils/stream';
+import { getSongMeta } from '../../utils/songMeta';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
@@ -26,63 +27,33 @@ const RoomPlaylist: React.FC = () => {
   const [isSearching, setIsSearching] = useState(false);
   // 本地封面缓存，用于补充服务端缺失的封面
   const [coverCache, setCoverCache] = useState<Record<string, string>>({});
-  const fetchedIdsRef = useRef<Set<string>>(new Set());
 
   // 拖拽状态
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
-  // 当 playlist 变化时，获取缺失的封面
+  // 房间歌单里缺封面的网易云歌曲（songId 可能不带 netease_ 前缀），按 ID 一次批量查详情补上
   useEffect(() => {
-    const fetchMissingCovers = async () => {
-      // 找出没有封面且尚未获取过的歌曲
-      const songsNeedCover = playlist.filter(item => {
-        const songId = item.songId.replace('netease_', '');
-        return !item.cover && !coverCache[songId] && !fetchedIdsRef.current.has(songId);
-      });
-
-      if (songsNeedCover.length === 0) return;
-
-      // 标记为正在获取
-      songsNeedCover.forEach(item => {
-        const songId = item.songId.replace('netease_', '');
-        fetchedIdsRef.current.add(songId);
-      });
-
-      // 批量获取歌曲详情
-      const songIds = songsNeedCover.map(item => item.songId.replace('netease_', '')).join(',');
-
-      try {
-        const response = await fetch(`/api/netease/song/detail?ids=${songIds}`);
-        const data = await response.json();
-
-        if (data.success && data.data) {
-          const details = Array.isArray(data.data) ? data.data : [data.data];
-          const newCovers: Record<string, string> = {};
-
-          details.forEach((detail: any) => {
-            if (detail && detail.id && detail.al?.picUrl) {
-              newCovers[String(detail.id)] = detail.al.picUrl;
-            }
-          });
-
-          if (Object.keys(newCovers).length > 0) {
-            setCoverCache(prev => ({ ...prev, ...newCovers }));
-          }
-        }
-      } catch (error) {
-        console.warn('获取封面失败:', error);
-      }
+    const ids = playlist
+      .filter((item) => !item.cover)
+      .map((item) => parseRoomSongId(item.songId))
+      .filter(({ source, id }) => source === 'netease' && !coverCache[id])
+      .map(({ id }) => id);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    getSongMeta(ids).then((meta) => {
+      if (cancelled) return;
+      const covers = Object.fromEntries([...meta].filter(([, m]) => m.coverArtPath).map(([id, m]) => [id, m.coverArtPath]));
+      if (Object.keys(covers).length > 0) setCoverCache((prev) => ({ ...prev, ...covers }));
+    });
+    return () => {
+      cancelled = true;
     };
-
-    fetchMissingCovers();
   }, [playlist, coverCache]);
 
   // 获取歌曲封面（优先使用 item.cover，其次使用缓存）
   const getCover = (item: RoomPlaylistItem): string => {
-    if (item.cover) return item.cover;
-    const songId = item.songId.replace('netease_', '');
-    return coverCache[songId] || '';
+    return item.cover || coverCache[parseRoomSongId(item.songId).id] || '';
   };
 
   // 检查是否可以控制
@@ -112,38 +83,12 @@ const RoomPlaylist: React.FC = () => {
       if (data.success && data.data) {
         const searchData = data.data;
 
-        // 获取歌曲详情以获取完整封面 - 逐个获取确保正确
-        const detailsMap = new Map<number, any>();
-
-        // 批量获取可能有问题，改为逐个获取前20首歌的详情
-        const fetchPromises = searchData.slice(0, 20).map(async (item: any) => {
-          try {
-            const detailResponse = await fetch(`/api/netease/song/detail?ids=${item.id}`);
-            const detailData = await detailResponse.json();
-
-            if (detailData.success && detailData.data) {
-              const detail = detailData.data;
-              if (detail && detail.id) {
-                detailsMap.set(detail.id, detail);
-              }
-            }
-          } catch (e) {
-            console.warn(`获取歌曲 ${item.id} 详情失败`);
-          }
-        });
-
-        // 并行获取所有详情
-        await Promise.all(fetchPromises);
-
-        // 合并数据
-        const enrichedResults = searchData.map((item: any) => {
-          const detail = detailsMap.get(item.id);
-          return {
-            ...item,
-            // 优先使用详情接口的封面（detail.al.picUrl）
-            picUrl: detail?.al?.picUrl || item.picUrl || '',
-          };
-        });
+        // 搜索接口不带专辑封面：按 ID 一次批量查详情补上
+        const meta = await getSongMeta(searchData.map((item: any) => item.id));
+        const enrichedResults = searchData.map((item: any) => ({
+          ...item,
+          picUrl: meta.get(String(item.id))?.coverArtPath || item.picUrl || '',
+        }));
 
         setSearchResults(enrichedResults);
       } else {

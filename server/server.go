@@ -176,6 +176,7 @@ func Start() {
 	// 网易云音乐相关的API端点
 	router.HandleFunc("/api/netease/search", neteaseHandler.search).Methods(http.MethodGet)
 	router.HandleFunc("/api/netease/song/detail", neteaseHandler.songDetail).Methods(http.MethodGet)
+	router.HandleFunc("/api/netease/song/details", neteaseHandler.songDetails).Methods(http.MethodGet)
 	router.HandleFunc("/api/netease/song/dynamic/cover", neteaseHandler.dynamicCover).Methods(http.MethodGet)
 	router.HandleFunc("/api/netease/lyric/new", neteaseHandler.lyric).Methods(http.MethodGet)
 	// 网易云收藏：按 uid、昵称或歌单 id 查询，客户端以匿名身份请求

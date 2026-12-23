@@ -2,13 +2,19 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 
 	"Bt1QFM/core/netease"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 )
+
+// maxSongDetailIDs 是 /api/netease/song/details 一次查询的歌曲数上限（前端按它分批）
+const maxSongDetailIDs = 100
 
 // dynamicCoverConcurrency 是单次搜索同时向上游请求动态封面的上限：
 // 足以把 20 条结果的等待从 20 个 RTT 压到 3 个，又不至于把上游代理打满。
@@ -122,6 +128,48 @@ func (h *neteaseHandler) songDetail(w http.ResponseWriter, r *http.Request) {
 		song.CoverURL = song.Album.PicURL
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": song})
 	}
+}
+
+// songDetails 处理 GET /api/netease/song/details?ids=1,2,3：一次返回多首歌的详情（data 是数组，
+// 上游查不到的歌不在其中），至多 maxSongDetailIDs 首。前端补全封面、歌手用它，代替逐首请求 /song/detail
+func (h *neteaseHandler) songDetails(w http.ResponseWriter, r *http.Request) {
+	ids, err := parseSongIDs(r.URL.Query().Get("ids"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	songs, err := h.client.GetSongDetails(ids)
+	if err != nil {
+		logger.Error("批量获取网易云歌曲详情失败", logger.Int("count", len(ids)), logger.ErrorField(err))
+		http.Error(w, "Failed to fetch song details: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	data := make([]model.NeteaseSong, 0, len(songs))
+	for _, song := range songs {
+		song.CoverURL = song.Album.PicURL
+		data = append(data, song)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})
+}
+
+// parseSongIDs 解析逗号分隔的歌曲 ID：1～maxSongDetailIDs 个正整数
+func parseSongIDs(raw string) ([]int64, error) {
+	if raw == "" {
+		return nil, errors.New("Missing required parameter: ids")
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > maxSongDetailIDs {
+		return nil, fmt.Errorf("Too many ids: at most %d", maxSongDetailIDs)
+	}
+	ids := make([]int64, len(parts))
+	for i, part := range parts {
+		id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("Invalid id: %q", part)
+		}
+		ids[i] = id
+	}
+	return ids, nil
 }
 
 // dynamicCover 处理 GET /api/netease/song/dynamic/cover?id=

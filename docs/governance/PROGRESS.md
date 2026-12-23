@@ -1216,3 +1216,44 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS，负载 3.3–8.4）：`make web-check` 退出码 0，`make web-e2e` 18/18 通过。
 **未验证**：真实网易云歌词接口（e2e 用替身应答）；开发环境 StrictMode 下仍会 GET 两次（第一次的结果被丢弃，没有中止请求）。
+
+## 批次 39：网易云歌曲详情只从一处取，按 ID 批量请求（2026-12-24）
+
+**问题**（T-WEB-24、T-WEB-18、T-PERF-05）：网易云歌曲的标题、歌手、专辑、封面在 7 处各自请求 `/api/netease/song/detail`（一次一首）。
+- `GET /api/playlist` 不返回网易云歌曲的封面，`fetchPlaylist` 因此逐首**串行**请求详情；30 首歌 30 次请求，全部完成后才显示歌单。
+- `Player.tsx` 另有三个 effect、一个 30 s 定时器和模块级缓存做同样的事。它的判断条件把 `id` 存在而 `trackId` 不存在的本地歌曲也当作网易云 ID 去查。
+- `addToPlaylist` 先查一次详情，却把封面写死为同一张图；添加后一段 `setTimeout` 在旧闭包的歌单里找刚添加的歌，永远找不到，从未生效。
+- `RoomPlaylist` 把多个 ID 拼成一次请求，后端只返回第一首（T-WEB-18）；它的搜索对前 20 条结果各请求一次（T-PERF-05）。`BotView` 也有一处。
+
+**改动**：
+- 后端：`netease.Client.GetSongDetails(ids)`，一次上游 `/song/detail?ids=a,b,c`；`GET /api/netease/song/details?ids=`，返回 `{success, data: [...]}`，每首带 `coverUrl`，查不到的歌不在其中；至多 100 个正整数 ID，否则 400；上游 code ≠ 200 时 500。旧接口 `/song/detail` 不变。
+- 前端 `utils/songMeta.ts`：唯一的取数入口，每个 ID 一个 Promise 缓存，查到的、查不到的与正在查的都不再请求，失败的移出缓存以便重试；每 100 个 ID 一次请求。`neteaseIdOf`、`lacksSongMeta`、`withSongMeta`（没有变化时返回原对象）。
+- `PlayerContext`：
+  - 一个补全 effect 覆盖当前歌曲与歌单；`fillPlayerSongMeta` 没有变化时返回原状态，不会循环；
+  - `fetchPlaylist` 直接显示后端歌单，不再等逐首详情；
+  - `addToPlaylist` 先补全再保存，封面取自详情；
+  - 删除失效的 `setTimeout` 与只给它用的 `updatePlaylistTrackInfo`。
+- `Player.tsx` 删除约 200 行补全代码；`RoomPlaylist` 的封面补全与搜索补全、`BotView` 的搜索补全改用 `getSongMeta`。`lodash` 不再使用，从依赖中删除。
+
+**e2e**："网易云歌曲的详情：拉取歌单后一次批量请求补全歌手与封面"。
+- 后端歌单返回 30 首不带封面的网易云歌曲，打开播放列表：要显示详情里的歌手与封面，且只有一次 `/song/details` 请求、带 30 个 ID。
+- 换回旧前端运行：30 次 `/song/detail?ids=300` … `329`，用例失败。
+- 变异"补全 effect 直接返回"：等不到歌手与封面。
+- 夹具的替身应答支持按 URL 计算（`body` 可以是函数）。
+
+**独立审查**（frontend-architect 子代理，只读），三处已修：
+- 房间歌单的 `songId` 可能不带 `netease_` 前缀（房间聊天里的歌曲卡片写入的是裸 ID，`parseRoomSongId` 视为网易云）。新代码只认带前缀的，这类歌不再补封面。改为用 `parseRoomSongId` 判断来源。
+- 后端对整批里任何一个非法 ID 都回 400。房间听众的当前歌曲可能是 `{ id: "undefined", source: "netease" }`（房主播放只有 `trackId` 的本地歌时上报的 `songId`），它和整个歌单在同一批，会让整批失败，之后每次变化都再失败一次。旧代码逐首请求，不会互相连累。改为 `getSongMeta` 只发数字 ID。用例在恢复的当前歌曲里放了这样的 ID：批量请求必须恰好是 30 个数字 ID。变异"去掉过滤"时多出一次 `ids=undefined` 请求，被抓住。
+- 补全不再改标题：旧 `Player.tsx` 的补全只改封面、歌手、专辑；`SongMeta` 去掉 `title`。
+- 房主上报 `songId: "undefined"` 本身是另一处问题（本地歌只有 `trackId`），与 T-WEB-20 的流地址统一一起看。
+
+**Go 测试**：`TestSongDetailsContract`，覆盖：
+- 全部 ID 一次发给上游；
+- 带站点账号 Cookie；
+- 数组与 `coverUrl`；
+- 查不到时返回空数组；
+- 上游拒绝时 500；
+- 空值、非数字、空项、0、负数、超过 100 个时 400。
+
+**验证**（本机 macOS，负载 3.3–6.0）：`make check`（go-check + web-check + web-e2e）退出码 0，e2e 19/19 通过。
+**未验证**：真实网易云代理对多个 ID 的 `/song/detail` 应答（按 NeteaseCloudMusicApi 文档：`ids` 逗号分隔，返回 `songs` 数组；Go 测试用替身上游）；`addToPlaylist`、`RoomPlaylist`、`BotView` 的补全没有 e2e 覆盖（入口在聊天卡片、网易云收藏、房间搜索与 Bot 命令），只经类型检查与审查。

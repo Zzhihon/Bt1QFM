@@ -103,17 +103,40 @@ func truncateChars(s string) string {
 
 // GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。没有这首歌时返回 ErrSongNotFound
 func (c *Client) GetSongDetail(ids string) (*model.NeteaseSong, error) {
+	songs, code, err := c.songDetail(ids)
+	if err != nil {
+		return nil, err
+	}
+	if code != 200 || len(songs) == 0 {
+		return nil, ErrSongNotFound
+	}
+	return &songs[0], nil
+}
+
+// GetSongDetails 一次查询多首歌的详情；上游查不到的歌不在结果里
+func (c *Client) GetSongDetails(ids []int64) ([]model.NeteaseSong, error) {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	songs, code, err := c.songDetail(strings.Join(parts, ","))
+	if err != nil {
+		return nil, err
+	}
+	if code != 200 {
+		return nil, fmt.Errorf("song/detail 返回 code %d", code)
+	}
+	return songs, nil
+}
+
+// songDetail 请求上游 /song/detail（ids 逗号分隔），返回歌曲与上游的 code
+func (c *Client) songDetail(ids string) ([]model.NeteaseSong, int, error) {
 	var result struct {
 		Songs []model.NeteaseSong `json:"songs"`
 		Code  int                 `json:"code"`
 	}
-	if err := c.getJSON(asAccount, "/song/detail", url.Values{"ids": {ids}}, &result); err != nil {
-		return nil, err
-	}
-	if result.Code != 200 || len(result.Songs) == 0 {
-		return nil, ErrSongNotFound
-	}
-	return &result.Songs[0], nil
+	err := c.getJSON(asAccount, "/song/detail", url.Values{"ids": {ids}}, &result)
+	return result.Songs, result.Code, err
 }
 
 // SearchSongs 搜索歌曲

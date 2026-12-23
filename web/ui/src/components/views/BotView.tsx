@@ -8,6 +8,7 @@ import type { Track } from '../../types';
 import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
 import { streamPlaylistUrl } from '../../utils/stream';
+import { getSongMeta } from '../../utils/songMeta';
 import { getBackendUrl } from '../../utils/backend';
 
 interface Message {
@@ -136,32 +137,21 @@ const BotView: React.FC = () => {
         // 获取搜索结果
         const searchResults = data.data.slice(0, 1);
         
-        // 获取歌曲详情
-        const songIds = searchResults.map((item: any) => item.id).join(',');
-        const detailResponse = await fetch(`/api/netease/song/detail?ids=${songIds}`);
-        const detailData = await detailResponse.json();
-        
-        // 创建ID到详情的映射
-        const detailsMap = new Map();
-        if (detailData.success && detailData.data) {
-          const detail = detailData.data;
-          if (detail && detail.id) {
-            detailsMap.set(detail.id, detail);
-          }
-        }
+        // 搜索结果不带封面与准确时长：按 ID 查详情补上
+        const meta = await getSongMeta(searchResults.map((item: any) => item.id));
 
         // 转换数据格式
         const songs = searchResults.map((item: any) => {
-          const detail = detailsMap.get(item.id);
+          const detail = meta.get(String(item.id));
           return {
             id: item.id,
             name: item.name,
             artists: item.artists || [],
             album: item.album || '',
-            duration: detail?.dt || item.duration || 0,
+            duration: detail?.durationMs || item.duration || 0,
             picUrl: item.picUrl || '',
             videoUrl: item.videoUrl || '',
-            coverUrl: detail?.al?.picUrl || '',
+            coverUrl: detail?.coverArtPath || '',
             addedToPlaylist: false,
             source: 'netease'
           };

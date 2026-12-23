@@ -387,6 +387,40 @@ const tests = [
     },
   },
   {
+    name: '网易云歌曲的详情：拉取歌单后一次批量请求补全歌手与封面',
+    async run({ chrome, app, fixtures }) {
+      // 后端的歌单接口不给网易云歌曲的封面，前端按 ID 查详情补全
+      const playlist = Array.from({ length: 30 }, (_, i) => ({ neteaseId: 300 + i, title: `stored-${300 + i}`, artist: '', album: '', position: i }));
+      const detail = (id) => ({ id: Number(id), name: `详情-${id}`, ar: [{ name: `歌手-${id}` }], al: { name: `专辑-${id}`, picUrl: `http://cover.invalid/${id}.jpg` } });
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/playlist', body: { playlist } },
+          { urlPattern: '*/api/netease/song/detail?ids=*', body: (url) => ({ success: true, data: detail(url.searchParams.get('ids').split(',')[0]) }) },
+          { urlPattern: '*/api/netease/song/details?ids=*', body: (url) => ({ success: true, data: url.searchParams.get('ids').split(',').map(detail) }) },
+        ],
+        // 当前歌曲的 ID 不是数字（房间听众按房主上报的 "undefined" 构造过这样的歌）：不能混进批量请求，
+        // 后端对整批里任何一个非法 ID 都回 400
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify({
+          currentTrack: { id: 'undefined', source: 'netease', title: 'broken', hlsPlaylistUrl: `${fixtures}/a/playlist.m3u8`, position: 0 },
+          isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [],
+        }))});`),
+      });
+      const detailRequests = () => page.requests.filter((r) => r.method === 'GET' && /\/api\/netease\/song\/details?\?/.test(r.url)).map((r) => new URL(r.url));
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('歌手-329') && !!document.querySelector('img[src="http://cover.invalid/329.jpg"]')`, '歌单补全了歌手与封面');
+      await sleep(1500);
+      // 原先逐首请求 /song/detail，30 首歌 30 次（串行）
+      const onLoad = detailRequests();
+      const batch = onLoad.length === 1 && onLoad[0].pathname.endsWith('/song/details') ? onLoad[0].searchParams.get('ids').split(',') : [];
+      assert(batch.length === 30 && batch.every((id) => /^\d+$/.test(id)), `拉取歌单后的详情请求：${onLoad.map((url) => url.pathname + url.search).join(' ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '播放时只有进度条随进度渲染：曲库页 30 首歌',
     async run({ chrome, app, fixtures }) {
       const library = Array.from({ length: 30 }, (_, i) => ({ id: 100 + i, title: `library-${i}`, artist: 'e2e', hlsPlaylistUrl: `/streams/${100 + i}/playlist.m3u8` }));

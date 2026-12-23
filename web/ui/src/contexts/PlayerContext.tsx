@@ -8,6 +8,7 @@ import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { seekWhenLoaded, waitUntilPlayable } from '../utils/media';
 import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
+import { SongMeta, getSongMeta, lacksSongMeta, neteaseIdOf, withSongMeta } from '../utils/songMeta';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -62,6 +63,19 @@ const DEFAULT_PLAYER: PlayerState = {
   playMode: PlayMode.SEQUENTIAL,
   playlist: [],
 };
+
+// 用元数据补全当前歌曲与歌单里缺信息的网易云歌曲；没有变化时返回原状态
+function fillPlayerSongMeta(state: PlayerState, meta: Map<string, SongMeta>): PlayerState {
+  const fill = <T extends Track>(track: T): T => {
+    const id = lacksSongMeta(track) ? neteaseIdOf(track) : null;
+    const filled = id ? withSongMeta(track, meta.get(id)) : track;
+    return filled === track ? track : { ...filled, source: 'netease' };
+  };
+  const playlist = state.playlist.map(fill);
+  const currentTrack = state.currentTrack && fill(state.currentTrack);
+  const changed = currentTrack !== state.currentTrack || playlist.some((track, i) => track !== state.playlist[i]);
+  return changed ? { ...state, currentTrack, playlist } : state;
+}
 
 // 读取上次保存的快照；刷新后不自动播放，进度保留
 function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
@@ -168,6 +182,22 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   }, [backendUrl]);
   
+  // 补全缺封面或歌手的网易云歌曲：后端的歌单接口不返回网易云歌曲的封面，房间歌单、搜索结果也可能不带。
+  // 详情按 ID 去重缓存、一次批量请求（utils/songMeta）；查不到的歌保持原样
+  useEffect(() => {
+    const ids = [playerState.currentTrack, ...playerState.playlist]
+      .filter((track): track is Track => !!track && lacksSongMeta(track))
+      .map((track) => neteaseIdOf(track) as string);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    getSongMeta(ids).then((meta) => {
+      if (!cancelled && meta.size > 0) setPlayerState((prev) => fillPlayerSongMeta(prev, meta));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playerState.currentTrack, playerState.playlist]);
+
   // 获取播放列表
   const fetchPlaylist = async () => {
     if (!currentUser) return;
@@ -193,66 +223,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
       
       const data = await response.json();
-      let playlist = data.playlist || [];
-      console.log('获取到原始播放列表:', playlist);
-
-      // 处理网易云音乐的歌曲
-      const neteaseTracks = playlist.filter((track: any) => track.neteaseId);
-      console.log('找到网易云音乐歌曲:', neteaseTracks);
-      
-      if (neteaseTracks.length > 0) {
-        // 创建ID到详情的映射
-        const detailsMap = new Map();
-        
-        // 逐个获取每首歌曲的详情
-        for (const track of neteaseTracks) {
-          try {
-            console.log(`获取歌曲 ${track.neteaseId} 的详情...`);
-            const detailResponse = await fetch(`/api/netease/song/detail?ids=${track.neteaseId}`);
-            const detailData = await detailResponse.json();
-            
-            if (detailData.success && detailData.data) {
-              const detail = detailData.data;
-              if (detail && detail.id) {
-                detailsMap.set(detail.id, detail);
-                console.log(`成功获取歌曲 ${track.neteaseId} 的详情:`, detail);
-              }
-            } else {
-              console.warn(`获取歌曲 ${track.neteaseId} 的详情失败:`, detailData);
-            }
-          } catch (error) {
-            console.error(`获取歌曲 ${track.neteaseId} 的详情时出错:`, error);
-          }
-        }
-        
-        console.log('创建详情映射:', Object.fromEntries(detailsMap));
-
-        // 更新播放列表中的网易云音乐歌曲信息
-        playlist = playlist.map((track: any) => {
-          if (track.neteaseId) {
-            const detail = detailsMap.get(track.neteaseId);
-            console.log(`处理歌曲 ${track.neteaseId}:`, { original: track, detail });
-            
-            if (detail) {
-              const updatedTrack = {
-                ...track,
-                title: detail.name || track.title,
-                artist: detail.ar ? detail.ar.map((a: { name: string }) => a.name).join(', ') : '',
-                album: detail.al ? detail.al.name : '',
-                coverArtPath: detail.al?.picUrl || detail.coverUrl || '',
-                source: 'netease'
-              };
-              console.log(`更新后的歌曲信息:`, updatedTrack);
-              return updatedTrack;
-            } else {
-              console.warn(`未找到歌曲 ${track.neteaseId} 的详情信息`);
-            }
-          }
-          return track;
-        });
-      }
-
-      console.log('最终更新后的播放列表:', playlist);
+      const playlist = data.playlist || [];
       setPlayerState(prev => ({ ...prev, playlist }));
     } catch (error) {
       console.error('获取播放列表失败:', error);
@@ -581,19 +552,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   }, [audio, progress]);
   
-  // 更新播放列表中的特定歌曲的信息
-  const updatePlaylistTrackInfo = useCallback((trackId: string | number, trackInfo: Partial<Track>) => {
-    setPlayerState(prev => {
-      const newPlaylist = prev.playlist.map(track => {
-        const currentId = (track as any).neteaseId || (track as any).trackId || track.id;
-        if (currentId === trackId) {
-          return { ...track, ...trackInfo };
-        }
-        return track;
-      });
-      return { ...prev, playlist: newPlaylist };
-    });
-  }, [setPlayerState]);
 
   // 添加到播放列表
   const addToPlaylist = useCallback(async (track: Track) => {
@@ -618,45 +576,11 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
     
     try {
-      let playlistTrack: Track = track;
-      // 1. 如果是网易云，先查详情
-      if ((track as any).neteaseId || (track as any).source === 'netease') {
-        const neteaseId = (track as any).neteaseId || track.id;
-        try {
-          const detailResponse = await fetch(`/api/netease/song/detail?ids=${neteaseId}`);
-          const detailData = await detailResponse.json();
-          if (detailData.success && detailData.data) {
-            const detail = detailData.data;
-            playlistTrack = {
-              ...track,
-              title: detail.name || track.title,
-              artist: detail.ar ? detail.ar.map((a: { name: string }) => a.name).join(', ') : track.artist,
-              album: detail.al ? detail.al.name : track.album,
-              coverArtPath: 'https://p1.music.126.net/tzmGFZ0-DPOulXS97H5rmA==/18712588395102549.jpg', // mock
-              neteaseId: neteaseId,
-            };
-          } else {
-            playlistTrack = {
-              ...track,
-              coverArtPath: 'https://p1.music.126.net/tzmGFZ0-DPOulXS97H5rmA==/18712588395102549.jpg', // mock
-              neteaseId: neteaseId,
-            };
-          }
-        } catch (e) {
-          playlistTrack = {
-            ...track,
-            coverArtPath: 'https://p1.music.126.net/tzmGFZ0-DPOulXS97H5rmA==/18712588395102549.jpg', // mock
-            neteaseId: neteaseId,
-          };
-        }
-      } else {
-        // 本地歌曲保持原有逻辑，不mock封面
-        playlistTrack = {
-          ...track
-        };
-      }
-      
-      console.log('Adding to playlist:', playlistTrack);
+      // 网易云歌曲先补全歌手、专辑与封面：它们随歌单项保存在后端
+      const neteaseId = neteaseIdOf(track);
+      const playlistTrack: Track = neteaseId
+        ? { ...withSongMeta(track, (await getSongMeta([neteaseId])).get(neteaseId)), neteaseId: Number(neteaseId) }
+        : track;
 
       const requestData = {
         trackId: playlistTrack.source === 'netease' ? 0 : Number(playlistTrack.id),
@@ -693,41 +617,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       // 成功添加到后端后，重新获取播放列表以更新前端状态
       await fetchPlaylist();
       
-      // 如果是网易云音乐歌曲，并且成功获取到详情，更新播放列表中的信息
-      if (playlistTrack.neteaseId !== undefined) {
-         // 延迟一小会儿，等待fetchPlaylist更新状态
-         setTimeout(async () => {
-           const updatedTrackInPlaylist = playerState.playlist.find(item => {
-             const itemId = (item as any).neteaseId || item.id;
-             return itemId === playlistTrack.neteaseId;
-           });
-
-           if (updatedTrackInPlaylist && (updatedTrackInPlaylist as any).neteaseId) {
-             const neteaseIdStr = (updatedTrackInPlaylist as any).neteaseId.toString();
-             
-             // 直接调用获取详情的API，绕过Player组件的useEffect
-             try {
-                const detailResponse = await fetch(`${backendUrl}/api/netease/song/detail?ids=${neteaseIdStr}`);
-                const detailData = await detailResponse.json();
-
-                if(detailData.success && detailData.data) {
-                    const detail = detailData.data;
-                    // 调用PlayerContext中的updatePlaylistTrackInfo来更新播放列表中的歌曲信息
-                    updatePlaylistTrackInfo(String(playlistTrack.neteaseId), {
-                        title: detail.name,
-                        artist: detail.ar ? detail.ar.map((a: { name: string }) => a.name).join(', ') : 'Unknown Artist',
-                        album: detail.al ? detail.al.name : '未知专辑',
-                        coverArtPath: detail.al && detail.al.picUrl ? detail.al.picUrl : '',
-                    });
-                } else {
-                    console.warn(`Failed to fetch detail for newly added netease track ID ${playlistTrack.neteaseId}`, detailData.error);
-                }
-             } catch (detailError) {
-                console.error(`Error fetching detail for newly added netease track ID ${playlistTrack.neteaseId}:`, detailError);
-             }
-           }
-         }, 100); // 延迟100ms，确保playlist状态已更新
-      }
 
       addToast({
         message: `《${track.title}》已添加到播放列表`,
@@ -742,7 +631,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         duration: 5000,
       });
     }
-  }, [currentUser, playerState.playlist, authToken, fetchPlaylist, addToast, updatePlaylistTrackInfo]);
+  }, [currentUser, playerState.playlist, authToken, fetchPlaylist, addToast]);
   
   // 从播放列表移除
   const removeFromPlaylist = async (trackId: string | number) => {

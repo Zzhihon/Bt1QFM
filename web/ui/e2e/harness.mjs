@@ -201,7 +201,8 @@ class Page {
   #waiters = [];
 
   // blockedUrls：拦下这些 URL（CDP 通配符，* 匹配任意串），请求以 BlockedByClient 失败；
-  // responses：[{ urlPattern, body }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls。
+  // responses：[{ urlPattern, body }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls；
+  // body 也可以是函数，按请求的 URL 返回应答。
   // 两者都经 Fetch 域实现：Network.setBlockedURLs 会在 Fetch 之前拦下请求，替身就无从应答。
   static async open(cdp, { initScript, blockedUrls = [], responses = [] } = {}) {
     const { browserContextId } = await cdp.send('Target.createBrowserContext');
@@ -238,7 +239,7 @@ class Page {
             { name: 'Access-Control-Allow-Origin', value: '*' },
             { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
           ],
-          body: Buffer.from(JSON.stringify(stub.body)).toString('base64'),
+          body: Buffer.from(JSON.stringify(typeof stub.body === 'function' ? stub.body(new URL(params.request.url)) : stub.body)).toString('base64'),
         });
       }
       if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type });

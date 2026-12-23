@@ -97,19 +97,21 @@ func TestSearchFetchesDynamicCoversConcurrentlyAndKeepsOrder(t *testing.T) {
 	}
 }
 
-// fakeNetease 按路径返回固定 JSON，并记录每个路径收到的 Cookie 请求头
+// fakeNetease 按路径返回固定 JSON，并记录每个路径收到的 Cookie 请求头与查询串
 type fakeNetease struct {
 	bodies  map[string]string
 	mu      sync.Mutex
 	cookies map[string]string
+	queries map[string]string
 }
 
 func newFakeNetease(t *testing.T, bodies map[string]string) (*fakeNetease, *netease.Client) {
 	t.Helper()
-	f := &fakeNetease{bodies: bodies, cookies: map[string]string{}}
+	f := &fakeNetease{bodies: bodies, cookies: map[string]string{}, queries: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.cookies[r.URL.Path] = r.Header.Get("Cookie")
+		f.queries[r.URL.Path] = r.URL.RawQuery
 		f.mu.Unlock()
 		body, ok := f.bodies[r.URL.Path]
 		if !ok {
@@ -281,6 +283,48 @@ func TestSongDetailContract(t *testing.T) {
 	down := netease.NewClient("http://127.0.0.1:1", "")
 	if rec := serve(newNeteaseHandler(down).songDetail, "/api/netease/song/detail?ids=1"); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("upstream down: status = %d, want 500", rec.Code)
+	}
+}
+
+// 批量详情：一次上游请求带上全部 ID，data 是数组（每首带 coverUrl），查不到的歌不在其中
+func TestSongDetailsContract(t *testing.T) {
+	fake, client := newFakeNetease(t, map[string]string{
+		"/song/detail": `{"code":200,"songs":[{"id":1,"name":"a","al":{"picUrl":"http://p/1.jpg"}},{"id":3,"name":"c","al":{"picUrl":"http://p/3.jpg"}}]}`,
+	})
+	h := newNeteaseHandler(client)
+	body := decodeJSON(t, serve(h.songDetails, "/api/netease/song/details?ids=1,2,3"))
+	data, ok := body["data"].([]any)
+	if body["success"] != true || !ok || len(data) != 2 {
+		t.Fatalf("body = %v", body)
+	}
+	if first := data[0].(map[string]any); first["name"] != "a" || first["coverUrl"] != "http://p/1.jpg" {
+		t.Fatalf("data[0] = %v", first)
+	}
+	fake.mu.Lock()
+	query := fake.queries["/song/detail"]
+	fake.mu.Unlock()
+	if query != "ids=1%2C2%2C3" {
+		t.Fatalf("upstream query = %q, want all ids in one request", query)
+	}
+	if c, _ := fake.cookie("/song/detail"); !strings.Contains(c, "MUSIC_U=site-account") {
+		t.Fatalf("song/detail Cookie=%q, want the site account cookie", c)
+	}
+
+	_, empty := newFakeNetease(t, map[string]string{"/song/detail": `{"code":200,"songs":[]}`})
+	if body := decodeJSON(t, serve(newNeteaseHandler(empty).songDetails, "/api/netease/song/details?ids=9")); body["success"] != true || len(body["data"].([]any)) != 0 {
+		t.Fatalf("none found: body = %v, want success with an empty array", body)
+	}
+
+	_, refused := newFakeNetease(t, map[string]string{"/song/detail": `{"code":-460,"msg":"Cheating"}`})
+	if rec := serve(newNeteaseHandler(refused).songDetails, "/api/netease/song/details?ids=1"); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("upstream refused: status = %d, want 500", rec.Code)
+	}
+
+	tooMany := strings.TrimSuffix(strings.Repeat("1,", maxSongDetailIDs+1), ",")
+	for _, ids := range []string{"", "1,abc", "1,,2", "0", "-1", tooMany} {
+		if rec := serve(h.songDetails, "/api/netease/song/details?ids="+ids); rec.Code != http.StatusBadRequest {
+			t.Errorf("ids=%.20q: status = %d, want 400", ids, rec.Code)
+		}
 	}
 }
 
