@@ -3,11 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
-import { retryWithDelay } from '../../utils/retry';
 import type { Track } from '../../types';
-import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Headphones, X, Type, MessageSquare } from 'lucide-react';
+import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Check, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
 import { getSongMeta } from '../../utils/songMeta';
+import { sameStream } from '../../utils/stream';
 
 interface Message {
   id: string;
@@ -29,15 +29,29 @@ interface NeteaseSong {
   coverUrl?: string;
 }
 
+// 搜到的网易云歌曲转成播放器的歌曲：播放与加入播放列表共用
+const songToTrack = (song: NeteaseSong): Track => ({
+  id: song.id,
+  neteaseId: song.id,
+  title: song.name,
+  artist: Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家'),
+  album: song.album || '未知专辑',
+  coverArtPath: song.coverUrl || song.picUrl || '',
+  position: 0,
+  source: 'netease',
+});
+
 const BotView: React.FC = () => {
   const navigate = useNavigate();
-  const { currentUser, authToken } = useAuth();
-  const { 
-    playTrack, 
-    playerState, 
-    updatePlaylist,
+  const { currentUser } = useAuth();
+  const {
+    playTrack,
+    resumeTrack,
+    playerState,
+    addToPlaylist,
+    removeFromPlaylist,
     showPlaylist,
-    setShowPlaylist 
+    setShowPlaylist
   } = usePlayer();
   const { addToast } = useToast();
   const [command, setCommand] = useState('');
@@ -179,14 +193,13 @@ const BotView: React.FC = () => {
       currentTime: new Date().toISOString()
     });
 
-    // 检查是否是当前正在播放的歌曲
-    if (playerState.currentTrack && playerState.currentTrack.id === song.id) {
-      console.log('⚠️ 歌曲已在播放中:', song.id);
-      addToast({
-        type: 'info',
-        message: '播放中...',
-        duration: 2000,
-      });
+    // 已是播放器里的当前歌：在放就提示，暂停或音源没挂上就继续播放（从显示的进度）
+    if (sameStream(playerState.currentTrack, songToTrack(song))) {
+      if (playerState.isPlaying) {
+        addToast({ type: 'info', message: '播放中...', duration: 2000 });
+      } else {
+        resumeTrack();
+      }
       return;
     }
 
@@ -204,17 +217,7 @@ const BotView: React.FC = () => {
     // 能否播放由 playTrack 判断（失败时它会弹出提示），这里只负责处理中状态与聊天消息
     setProcessingSongs(prev => new Set([...prev, song.id]));
     try {
-      const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-      const trackData: Track = {
-        id: song.id,
-        neteaseId: song.id,
-        title: song.name,
-        artist: artistStr,
-        album: song.album || '未知专辑',
-        coverArtPath: song.coverUrl || song.picUrl || '',
-        position: 0,
-        source: 'netease'
-      };
+      const trackData = songToTrack(song);
 
       addToast({ type: 'info', message: `正在准备播放: ${song.name}`, duration: 3000 });
       const played = await playTrack(trackData);
@@ -238,110 +241,15 @@ const BotView: React.FC = () => {
     }
   };
 
+  // 加入播放列表；已在列表里的歌再点一次即移除。都经过服务端，提示由 PlayerContext 给出
   const handleAddToPlaylist = async (song: NeteaseSong) => {
-    try {
-        // 检查歌曲是否已经在播放列表中
-        const isInPlaylist = playerState.playlist.some(track => track.id === song.id);
-        
-        if (isInPlaylist) {
-            // 如果歌曲已在播放列表中，则移除它
-            const updatedPlaylist = playerState.playlist.filter(track => track.id !== song.id);
-            updatePlaylist(updatedPlaylist);
-            
-            addToast({
-                type: 'success',
-                message: '已从播放列表移除',
-                duration: 2000,
-            });
-            return;
-        }
-
-        // 显示添加开始提示
-        addToast({
-            type: 'info',
-            message: `正在添加: ${song.name}`,
-            duration: 2000,
-        });
-
-        // 确保艺术家是数组格式，正确处理
-        const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-
-        const requestData = {
-            neteaseId: song.id,
-            title: song.name,
-            artist: artistStr,
-            album: song.album || '未知专辑',
-        };
-        
-        console.log('Adding to playlist:', requestData);
-
-        // 使用重试机制来处理添加到播放列表的请求
-        await retryWithDelay(async () => {
-            const response = await fetch('/api/playlist', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${authToken}`,
-                },
-                body: JSON.stringify(requestData),
-            });
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-                console.error('Server response:', errorData);
-                
-                // 如果是临时错误，抛出错误以便重试
-                if (response.status >= 500 || response.status === 408) {
-                    throw new Error(`服务器繁忙 (${response.status})，正在重试...`);
-                }
-                
-                // 其他错误不重试
-                throw new Error(errorData.error || `HTTP error ${response.status}`);
-            }
-
-            return response;
-        }, 5, 50); // 最多重试5次，每次间隔50ms
-
-        // 更新前端状态 - 添加 neteaseId 字段和更完整的封面信息
-        const trackData = {
-            id: song.id,
-            neteaseId: song.id, // 关键：添加 neteaseId 字段
-            title: song.name,
-            artist: artistStr,
-            album: song.album || '未知专辑',
-            coverArtPath: song.coverUrl || song.picUrl || '', // 优先使用 coverUrl
-            position: playerState.playlist.length,
-        };
-        
-        // 添加到播放列表并立即更新状态
-        const newPlaylist = [...playerState.playlist, trackData];
-        updatePlaylist(newPlaylist);
-        
-        // 如果播放列表是隐藏的，显示它
-        if (!showPlaylist) {
-            setShowPlaylist(true);
-        }
-
-        addToast({
-            type: 'success',
-            message: '已添加到播放列表',
-            duration: 2000,
-        });
-    } catch (error) {
-        console.error('Error adding to playlist:', error);
-        
-        let errorMessage = '添加到播放列表失败';
-        if (error instanceof Error && error.message.includes('重试')) {
-            errorMessage = '网络繁忙，添加失败，请重试';
-        } else if (error instanceof Error) {
-            errorMessage = error.message;
-        }
-        
-        addToast({
-            type: 'error',
-            message: errorMessage,
-            duration: 3000,
-        });
+    const track = songToTrack(song);
+    if (playerState.playlist.some((item) => sameStream(item, track))) {
+      await removeFromPlaylist(track);
+      return;
+    }
+    if ((await addToPlaylist(track)) && !showPlaylist) {
+      setShowPlaylist(true);
     }
   };
 
@@ -517,13 +425,21 @@ const BotView: React.FC = () => {
                                   >
                                     <PlayCircle className="h-3 w-3 md:h-4 md:w-4 text-cyber-bg" />
                                   </button>
-                                  <button
-                                    onClick={() => handleAddToPlaylist(message.song!)}
-                                    className="p-1.5 md:p-2 rounded-full bg-cyber-primary/20 hover:bg-cyber-primary/40 transition-all duration-200"
-                                    title="添加到播放列表"
-                                  >
-                                    <Plus className="h-3 w-3 md:h-4 md:w-4 text-cyber-primary" />
-                                  </button>
+                                  {(() => {
+                                    // 已在播放列表里时，这个按钮是"移除"
+                                    const inPlaylist = playerState.playlist.some((item) => sameStream(item, songToTrack(message.song!)));
+                                    const Icon = inPlaylist ? Check : Plus;
+                                    return (
+                                      <button
+                                        onClick={() => handleAddToPlaylist(message.song!)}
+                                        className="p-1.5 md:p-2 rounded-full bg-cyber-primary/20 hover:bg-cyber-primary/40 transition-all duration-200"
+                                        title={inPlaylist ? '从播放列表移除' : '添加到播放列表'}
+                                        aria-pressed={inPlaylist}
+                                      >
+                                        <Icon className="h-3 w-3 md:h-4 md:w-4 text-cyber-primary" />
+                                      </button>
+                                    );
+                                  })()}
                                   <button
                                     onClick={() => navigate(`/lyric/${message.song!.id}`)}
                                     className="p-1.5 md:p-2 rounded-full bg-cyber-secondary/20 hover:bg-cyber-secondary/40 transition-all duration-200"

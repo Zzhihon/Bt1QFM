@@ -1513,3 +1513,71 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **未验证**：
 - 旧版 iOS 原生 HLS 的播放按钮（上面第 4 点）；
 - 真实后端首次生成网易云流时，探测请求的耗时是否会超过 15 秒。超过时会提示无法播放，再点一次即重新加载。
+
+## 批次 45：播放列表的加入与移除只有一套实现，按来源与 ID 认歌（2026-12-24）
+
+**问题**：
+- T-WEB-26：Bot 页的"加入播放列表"自己实现了一遍：
+  - 直接发 `POST /api/playlist`，遇到 5xx 每隔 50 毫秒重试，最多 5 次。这个 POST 不是幂等的，服务端写入后才失败时会把同一首歌加两次。
+  - 不带 `backendUrl` 前缀，不处理 401，请求体不带封面。
+  - 成功后只往本地状态追加一项，不重新取播放列表。
+  - 已在列表里的歌再点一次是"移除"，但只改本地状态、不请求服务端，刷新后歌又回来了。
+- 本批次发现："是不是同一首歌"在五处各写一遍，都只比较不带来源的 ID：
+  - 播放列表面板：高亮当前歌、删除；
+  - 曲库列表项 `TrackListItem`、歌曲卡片 `SongCard`：是否已在列表、是否当前歌；
+  - Bot 页。
+  - 本地曲目与网易云歌曲的 ID 可能相同。e2e 实测：列表里有本地曲目 2 和网易云歌曲 2，正在播放网易云歌曲 2 时两行都高亮；点网易云歌曲 2 的删除，发出的是 `DELETE ?trackId=2`，删掉的是本地曲目 2。
+- 后端 `RemoveTrackFromPlaylist` 也不区分来源：`trackId` 和 `neteaseId` 两个参数解析成同一个数，删第一条 `TrackID` 或 `NeteaseID` 等于它的项。即使前端传对了 `neteaseId=5`，排在前面的本地曲目 5 也会被删掉。
+- 播放器 Context 导出的 `currentSongId` 没有调用方（歌词页有自己同名的局部变量）。
+- `utils/retry.ts` 只有 Bot 页这一个调用方。
+
+**改动**：
+- `utils/stream` 新增 `sameStream(a, b)`：来源与 ID 都相同才算同一首歌（比较两者的 `trackStreamUrl`），任一方为空或没有 ID 时为否。上面五处与 `addToPlaylist` 的去重都改用它。
+- `removeFromPlaylist(track)`：接收歌曲而不是一个 ID，按 `trackStream` 的来源发 `trackId=` 或 `neteaseId=`。删除的是当前歌时切到下一首，判断同样用 `sameStream`。
+- `addToPlaylist` 返回是否加入了。Bot 页据此决定是否展开播放列表，与原先只在成功后展开一致。
+- Bot 页：加入与"再点一次即移除"都经过 PlayerContext，提示也由它给出；删掉自带的请求、重试与本地状态改写。播放与加入共用一个 `songToTrack`。
+- 后端：`RemoveTrackFromPlaylist(ctx, userID, model.StreamKey)`。播放列表项对应的流由 `playlistItemStream` 决定：有网易云 ID 的是网易云歌曲，否则是本地曲目，与加入、返回播放列表时的判断一致。处理函数按参数名构造 `LocalStream` 或 `NeteaseStream`。
+- 删除 `currentSongId` 与 `utils/retry.ts`。
+- 删除 `PlaylistHandler`、`AddAllTracksToPlaylistHandler` 各自设置的 CORS 头与 `OPTIONS` 分支。路由中间件对匹配到的请求已经设置了同样的头；这两条路由不接受 `OPTIONS`，预检请求由兜底的 `PathPrefix("/")` 路由经中间件应答，这两个分支走不到。
+
+**测试**：
+- 新增 `cache/playlist_cache_test.go`，用真实 Redis：
+  - 地址：优先 `TEST_REDIS_ADDR`（CI 的服务容器），否则在随机端口启动本机 `redis-server`，都没有则 Skip，按 ADR 0001。
+  - 列表为本地曲目 5、网易云歌曲 5、本地曲目 7。删网易云歌曲 5 后剩两首本地曲目；再删一次网易云歌曲 5 应报错；删本地曲目 5 后剩本地曲目 7。
+  - 换回旧的匹配逻辑后失败：删网易云歌曲 5 时删掉的是本地曲目 5。
+- e2e 新增"播放列表：本地曲目与网易云歌曲 ID 相同时，高亮与删除只针对那一首"：
+  - 列表为本地曲目 2 与网易云歌曲 2，正在播放后者；
+  - 只有网易云歌曲 2 那一行高亮；
+  - 点它的删除，只发出 `DELETE /api/playlist?neteaseId=2`。
+- e2e 新增"Bot 页：加入播放列表经过服务端；已在列表里的歌再点一次，从服务端的播放列表移除"：
+  - 列表为空时点加入：提示已加入，只请求一次 `POST`；
+  - 列表里已有这首歌时再点：发出 `DELETE /api/playlist?neteaseId=2`。
+- e2e 夹具的接口替身补上 `Access-Control-Allow-Methods`，与后端的 CORS 中间件一致。原先没有这个头，带令牌的 `DELETE` 过不了预检；`GET`、`POST` 是预检默认允许的方法，所以之前的用例没有暴露这个问题。
+
+**另记**：
+- T-REL-09：路由 `/api/playlist` 只接受 GET/POST/DELETE。播放器"随机播放"发的 `PUT ?shuffle=true` 落到兜底的静态文件服务，从未到达 `ShufflePlaylistHandler`。
+- T-WEB-28：拖拽排序只改本地状态；后端 `UpdatePlaylistOrder` 按不带来源的 ID 建映射，本地曲目与网易云歌曲会互相覆盖。
+
+**独立审查**（frontend-architect，只读）：没有发现破坏功能的正确性问题。逐项核对过的内容：
+- 各种来源的歌（服务端歌单、本地保存、房间、曲库、专辑、歌曲卡片）都分类正确，删除时带的参数与后端 `playlistItemStream` 一致；
+- 删掉的 CORS 分支确实走不到（读了 mux v1.8.1 的源码）；
+- 新测试换回旧代码都会失败，不是空跑。
+
+提出的问题与处理：
+1. 中：Bot 页的"+"现在真的会从服务端删歌，删的是当前歌时还会切到下一首。按钮却始终显示"添加到播放列表"和加号，看不出点了是删除。原先走不到这条路：服务端返回的歌没有 `id`，`track.id === song.id` 匹配不上。
+   - 已修复：已在列表里时显示对勾图标，标题为"从播放列表移除"，并带 `aria-pressed`。
+2. 低：Bot 页点"播放"时，提前返回的条件变宽了。当前歌是从播放列表、房间或刷新后恢复的，而且处于暂停或音源没挂上时，点播放只提示"播放中..."。
+   - 已修复：在放才提示，否则调用 `resumeTrack` 继续播放。
+3. 低：SongCard 每次渲染调用 N+1 次 `toTrack()`。已改为只算一次。
+4. 低：播放列表的删除按钮没有 `aria-label`，测试靠"行里第一个按钮"找它。已加上"从播放列表移除"，测试改为按这个 label 查找。
+5. 改动前就有的问题：`RemoveTrackFromPlaylist` 把解析出的项重新序列化后再 `ZRem`，也不看删掉几条。旧数据带着现在已删除的字段（如 `hlsPlaylistUrl`）时，重新序列化的字节与存的不同，删不到，接口却返回成功。
+   - 已修复：按 Redis 里原样的成员删除，删掉 0 条时报错。
+   - 新增测试 `TestRemoveTrackFromPlaylistRemovesLegacyMember`：直接写入一条带 `hlsPlaylistUrl` 的旧成员再删除。审查前的代码删完后 `legacy-9` 仍在列表里。
+6. 缺少覆盖：删除当前歌。播放列表用例已补上：删掉当前的网易云歌曲 2 后切到下一首本地曲目 2。顺序播放时删掉最后一首会停下（原有行为），所以用例把当前歌排在前面。
+
+**审查修复的变异**，均被抓住：
+- 当前歌暂停时点播放只提示：等不到继续播放；
+- 按钮标题固定为"添加"：等不到显示为移除。
+
+**验证**（本机 macOS，负载 4.4–5.3）：`make check` 退出码 0，e2e 34/34 通过，`cache` 包的两个测试用本机启动的 `redis-server` 实际运行。
+**未验证**：真实后端与 Redis 里的历史数据（只用构造的旧成员验证了按原样删除）。

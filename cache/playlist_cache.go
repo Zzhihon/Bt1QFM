@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"Bt1QFM/model"
+
 	"github.com/go-redis/redis/v8"
 )
 
@@ -84,37 +86,46 @@ func AddTrackToPlaylist(ctx context.Context, userID int64, item PlaylistItem) er
 	return nil
 }
 
-// RemoveTrackFromPlaylist 从用户的播放列表中删除指定的歌曲
-func RemoveTrackFromPlaylist(ctx context.Context, userID int64, trackID int64) error {
+// playlistItemStream 是个人播放列表里一项对应的流：有网易云 ID 的是网易云歌曲，否则是本地曲目
+// （与加入播放列表、返回播放列表时的判断一致）
+func playlistItemStream(item PlaylistItem) model.StreamKey {
+	if item.NeteaseID != 0 {
+		return model.NeteaseStream(item.NeteaseID)
+	}
+	return model.LocalStream(item.TrackID)
+}
+
+// RemoveTrackFromPlaylist 从用户的播放列表中删除 stream 指定的歌曲：来源与 ID 都要相同，
+// 本地曲目与网易云歌曲的 ID 可能相同
+func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
 	if RedisClient == nil {
 		return fmt.Errorf("Redis client not initialized")
 	}
 
 	playlistKey := GetPlaylistKey(userID)
 
-	// 获取当前播放列表
-	items, err := GetPlaylist(ctx, userID)
+	// 按 Redis 里原样的成员删除：把解析出的项重新序列化，字节可能与存的不同（旧数据带已删除的字段），删不到
+	members, err := RedisClient.ZRangeByScore(ctx, playlistKey, &redis.ZRangeBy{Min: "-inf", Max: "+inf"}).Result()
 	if err != nil {
 		return fmt.Errorf("failed to get playlist: %w", err)
 	}
 
-	// 找到要删除的项目
-	for i, item := range items {
-		if (item.TrackID != 0 && item.TrackID == trackID) || (item.NeteaseID != 0 && item.NeteaseID == trackID) {
-			// 将项目转换为JSON
-			itemJSON, err := json.Marshal(item)
-			if err != nil {
-				return fmt.Errorf("failed to marshal playlist item: %w", err)
-			}
-
-			// 从有序集合中删除项目
-			err = RedisClient.ZRem(ctx, playlistKey, itemJSON).Err()
+	for i, member := range members {
+		var item PlaylistItem
+		if err := json.Unmarshal([]byte(member), &item); err != nil {
+			return fmt.Errorf("failed to unmarshal playlist item: %w", err)
+		}
+		if playlistItemStream(item) == stream {
+			removed, err := RedisClient.ZRem(ctx, playlistKey, member).Result()
 			if err != nil {
 				return fmt.Errorf("failed to remove track from playlist: %w", err)
 			}
+			if removed == 0 {
+				return fmt.Errorf("track was removed concurrently")
+			}
 
 			// 如果存在后续项目，需要重新排序
-			if i < len(items)-1 {
+			if i < len(members)-1 {
 				err = reorderPlaylist(ctx, userID)
 				if err != nil {
 					return fmt.Errorf("failed to reorder playlist: %w", err)

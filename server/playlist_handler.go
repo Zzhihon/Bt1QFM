@@ -14,18 +14,8 @@ import (
 )
 
 // PlaylistHandler 处理播放列表相关的请求
+// CORS 头与预检由 server.go 的路由中间件统一处理。
 func (h *APIHandler) PlaylistHandler(w http.ResponseWriter, r *http.Request) {
-	// 设置CORS头，允许跨域请求
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-	// 处理预检请求
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
 	// 获取当前用户ID（从认证中间件中获取）
 	caller, ok := currentUser(w, r)
 	if !ok {
@@ -236,31 +226,32 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 
 // RemoveFromPlaylistHandler 从播放列表中删除歌曲
 func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
-	// 获取 trackId 或 neteaseId
+	// trackId 指本地曲目，neteaseId 指网易云歌曲
 	trackIDStr := r.URL.Query().Get("trackId")
 	neteaseIDStr := r.URL.Query().Get("neteaseId")
 
-	var trackID int64
-	var err error
-
-	if trackIDStr != "" {
-		trackID, err = strconv.ParseInt(trackIDStr, 10, 64)
+	var stream model.StreamKey
+	switch {
+	case trackIDStr != "":
+		trackID, err := strconv.ParseInt(trackIDStr, 10, 64)
 		if err != nil {
 			http.Error(w, "Invalid track ID format", http.StatusBadRequest)
 			return
 		}
-	} else if neteaseIDStr != "" {
-		trackID, err = strconv.ParseInt(neteaseIDStr, 10, 64)
+		stream = model.LocalStream(trackID)
+	case neteaseIDStr != "":
+		neteaseID, err := strconv.ParseInt(neteaseIDStr, 10, 64)
 		if err != nil {
 			http.Error(w, "Invalid netease ID format", http.StatusBadRequest)
 			return
 		}
-	} else {
+		stream = model.NeteaseStream(neteaseID)
+	default:
 		http.Error(w, "Either trackId or neteaseId is required", http.StatusBadRequest)
 		return
 	}
 
-	if err := cache.RemoveTrackFromPlaylist(ctx, userID, trackID); err != nil {
+	if err := cache.RemoveTrackFromPlaylist(ctx, userID, stream); err != nil {
 		logger.Error("从播放列表移除失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to remove track from playlist: %v", err), http.StatusInternalServerError)
 		return
@@ -330,17 +321,6 @@ func (h *APIHandler) ShufflePlaylistHandler(ctx context.Context, userID int64, w
 
 // AddAllTracksToPlaylistHandler 将用户的所有歌曲添加到播放列表
 func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *http.Request) {
-	// 设置CORS头，允许跨域请求
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-	// 处理预检请求
-	if r.Method == http.MethodOptions {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-
 	if r.Method != http.MethodPost {
 		http.Error(w, "Only POST method is allowed", http.StatusMethodNotAllowed)
 		return

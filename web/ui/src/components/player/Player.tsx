@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { PlayMode } from '../../types';
 import { usePlayer } from '../../contexts/PlayerContext';
+import { sameStream, trackStreamUrl } from '../../utils/stream';
 import { PlaybackTime, ProgressBar } from './PlaybackProgress';
 
 const Player: React.FC = () => {
@@ -37,18 +38,6 @@ const Player: React.FC = () => {
   const touchStartY = useRef<number>(0);
   const playlistContainerRef = useRef<HTMLDivElement>(null);
 
-  // 统一获取歌曲ID的辅助函数
-  const getTrackId = (track: any) => {
-    return track.neteaseId || track.trackId || track.id;
-  };
-
-  // 检查是否为当前播放的歌曲
-  const isCurrentTrack = (track: any) => {
-    if (!playerState.currentTrack) return false;
-    const currentId = getTrackId(playerState.currentTrack);
-    const trackId = getTrackId(track);
-    return currentId === trackId;
-  };
   
   // ============ 拖拽排序处理函数 ============
 
@@ -389,14 +378,13 @@ const Player: React.FC = () => {
                 className="max-h-[50vh] md:max-h-96 overflow-y-auto pr-2"
               >
                 {playerState.playlist.map((item, index) => {
-                  const trackId = getTrackId(item);
-                  const isCurrent = isCurrentTrack(item);
+                  const isCurrent = sameStream(item, playerState.currentTrack);
                   const isDraggedItem = draggedIndex === index || touchDragIndex === index;
                   const isDragOverItem = dragOverIndex === index;
 
                   return (
                     <div
-                      key={`${trackId}-${index}`}
+                      key={`${trackStreamUrl(item)}-${index}`}
                       data-playlist-item
                       draggable
                       onDragStart={(e) => handleDragStart(e, index)}
@@ -447,8 +435,9 @@ const Player: React.FC = () => {
                         </div>
                       </div>
                       <button
-                        onClick={() => removeFromPlaylist(trackId)}
+                        onClick={() => removeFromPlaylist(item)}
                         className="text-cyber-secondary hover:text-cyber-red transition-colors ml-2 p-2 md:p-1"
+                        aria-label="从播放列表移除"
                       >
                         <Trash2 className="h-4 w-4 md:h-3.5 md:w-3.5" />
                       </button>

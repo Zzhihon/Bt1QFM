@@ -259,6 +259,7 @@ class Page {
           responseHeaders: [
             { name: 'Content-Type', value: 'application/json' },
             { name: 'Access-Control-Allow-Origin', value: '*' },
+            { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, DELETE, OPTIONS, HEAD' },
             { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
           ],
           body: Buffer.from(JSON.stringify(typeof stub.body === 'function' ? stub.body(new URL(params.request.url)) : stub.body)).toString('base64'),

@@ -26,12 +26,14 @@ export const parseStreamUrl = (url: string): StreamRef | null => {
   return match ? { source: match[1] ? 'netease' : 'local', id: match[2] } : null;
 };
 
+type StreamFields = Pick<Track, 'id' | 'trackId' | 'neteaseId' | 'source'>;
+
 /**
  * 一首歌的流：网易云歌曲（有 neteaseId，或 source 为 "netease"）按网易云 ID，其余都是本地曲目。
  * ID 视来源在不同字段里：后端歌单接口的本地曲目只有 trackId、网易云歌曲只有 neteaseId；
  * 曲库与专辑接口的 source 是 "library" / "album"，都是本地曲目。没有任何 ID 时返回 null。
  */
-export const trackStream = (track: Pick<Track, 'id' | 'trackId' | 'neteaseId' | 'source'>): StreamRef | null => {
+export const trackStream = (track: StreamFields): StreamRef | null => {
   const id = track.id || track.trackId || track.neteaseId;
   if (track.neteaseId || (track.source === 'netease' && id)) {
     return { source: 'netease', id: String(track.neteaseId || id) };
@@ -40,9 +42,15 @@ export const trackStream = (track: Pick<Track, 'id' | 'trackId' | 'neteaseId' | 
 };
 
 /** 一首歌的播放地址 */
-export const trackStreamUrl = (track: Pick<Track, 'id' | 'trackId' | 'neteaseId' | 'source'>): string | null => {
+export const trackStreamUrl = (track: StreamFields): string | null => {
   const stream = trackStream(track);
   return stream && streamPlaylistUrl(stream.source, stream.id);
+};
+
+/** 是否同一首歌：来源与 ID 都相同（同一首歌的 ID 在不同接口里放在不同字段）。任一方为空或没有 ID 时不是 */
+export const sameStream = (a: StreamFields | null | undefined, b: StreamFields | null | undefined): boolean => {
+  const url = a && trackStreamUrl(a);
+  return !!url && !!b && url === trackStreamUrl(b);
 };
 
 /** 房间同步消息（master_report、song_change）里的 songId：不带来源前缀，来源由同一条消息的 hlsUrl 区分 */

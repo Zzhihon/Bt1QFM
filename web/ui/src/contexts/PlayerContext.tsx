@@ -3,7 +3,7 @@ import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
-import { fromSavedTrack, parseRoomSongId, roomItemToTrack, roomSongIdOf, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
+import { fromSavedTrack, parseRoomSongId, roomItemToTrack, roomSongIdOf, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
@@ -23,8 +23,9 @@ interface PlayerContextType {
   setVolume: (volume: number) => void;
   togglePlayMode: () => void;
   seekTo: (time: number) => void;
-  addToPlaylist: (track: Track) => Promise<void>;
-  removeFromPlaylist: (trackId: string | number) => Promise<void>;
+  /** 加入播放列表，返回是否加入了（已在列表里、失败时为 false；提示由这里给出） */
+  addToPlaylist: (track: Track) => Promise<boolean>;
+  removeFromPlaylist: (track: Track) => Promise<void>;
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
   fetchPlaylist: () => Promise<void>;
@@ -38,7 +39,6 @@ interface PlayerContextType {
   isPlaying: boolean;
   pauseTrack: () => void;
   resumeTrack: () => void;
-  currentSongId: string | number | null;
   // 播放器条的上一首/下一首是否可用：个人模式下列表至少两首；听歌模式下是房主或有切歌权限，且房间歌单非空
   canSkip: boolean;
   // 房间听歌模式：上一首/下一首与房主的自动下一首按房间歌单走。进入时保存个人播放状态，退出时恢复；重复调用无副作用
@@ -581,21 +581,16 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   
 
   // 添加到播放列表
-  const addToPlaylist = useCallback(async (track: Track) => {
-    if (!currentUser) return;
-    
-    // 同一首歌：来源与 ID 都相同（歌单里的歌与要添加的歌把 ID 放在不同字段里）
-    const streamUrl = trackStreamUrl(track);
-    const trackExists = playerState.playlist.some(item => trackStreamUrl(item) === streamUrl);
-    
-    if (trackExists) {
-      console.log('Track already exists in playlist:', track.title);
+  const addToPlaylist = useCallback(async (track: Track): Promise<boolean> => {
+    if (!currentUser) return false;
+
+    if (playerState.playlist.some(item => sameStream(item, track))) {
       addToast({
         message: `《${track.title}》已在播放列表中`,
         type: 'info',
         duration: 3000,
       });
-      return;
+      return false;
     }
     
     try {
@@ -629,7 +624,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       if (response.status === 401) {
         console.log('添加到播放列表收到401响应，触发登录重定向');
         authInterceptor.triggerUnauthorized();
-        return;
+        return false;
       }
 
       if (!response.ok) {
@@ -647,6 +642,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         type: 'success',
         duration: 3000,
       });
+      return true;
     } catch (error) {
       console.error('Error adding to playlist:', error);
       addToast({
@@ -654,80 +650,50 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         type: 'error',
         duration: 5000,
       });
+      return false;
     }
   }, [currentUser, playerState.playlist, authToken, fetchPlaylist, addToast]);
   
-  // 从播放列表移除
-  const removeFromPlaylist = async (trackId: string | number) => {
+  // 从播放列表移除：按来源与 ID 指定（本地曲目与网易云歌曲的 ID 可能相同）
+  const removeFromPlaylist = async (track: Track) => {
     if (!currentUser) return;
-    
+
+    const stream = trackStream(track);
+    if (!stream) {
+      addToast({ message: '无效的歌曲ID', type: 'error', duration: 3000 });
+      return;
+    }
+    const queryParam = stream.source === 'netease' ? 'neteaseId' : 'trackId';
+
     try {
-      // 获取要删除的歌曲信息
-      const trackToRemove = playerState.playlist.find(track => {
-        const itemId = (track as any).neteaseId || (track as any).trackId || track.id;
-        return itemId === trackId;
-      });
-      
-      if (!trackToRemove) {
-        console.error('Track not found in playlist:', trackId);
-        addToast({
-          message: '未找到要删除的歌曲',
-          type: 'error',
-          duration: 3000,
-        });
-        return;
-      }
-
-      // 根据歌曲类型选择正确的参数
-      const isNeteaseTrack = (trackToRemove as any).neteaseId !== undefined;
-      const queryParam = isNeteaseTrack ? 'neteaseId' : 'trackId';
-      const idToRemove = isNeteaseTrack ? 
-        (trackToRemove as any).neteaseId : 
-        ((trackToRemove as any).trackId || trackToRemove.id);
-
-      if (!idToRemove) {
-        console.error('Invalid track ID:', trackId);
-        addToast({
-          message: '无效的歌曲ID',
-          type: 'error',
-          duration: 3000,
-        });
-        return;
-      }
-      
-      const response = await fetch(`${backendUrl}/api/playlist?${queryParam}=${idToRemove}`, {
+      const response = await fetch(`${backendUrl}/api/playlist?${queryParam}=${encodeURIComponent(stream.id)}`, {
         method: 'DELETE',
         headers: {
           ...(authToken && { 'Authorization': `Bearer ${authToken}` })
         }
       });
-      
+
       // 检查401响应
       if (response.status === 401) {
         console.log('移除播放列表收到401响应，触发登录重定向');
         authInterceptor.triggerUnauthorized();
         return;
       }
-      
+
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
       }
-      
+
       await fetchPlaylist();
       addToast({
         message: '已从播放列表移除',
         type: 'success',
         duration: 3000,
       });
-      
+
       // 如果删除的是当前播放的歌曲，切换到下一首
-      if (playerState.currentTrack) {
-        const currentId = (playerState.currentTrack as any).neteaseId || 
-                         (playerState.currentTrack as any).trackId || 
-                         playerState.currentTrack.id;
-        if (currentId === trackId) {
-          handleNext();
-        }
+      if (sameStream(playerState.currentTrack, track)) {
+        handleNext();
       }
     } catch (error) {
       console.error('Failed to remove track from playlist:', error);
@@ -738,7 +704,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       });
     }
   };
-  
+
   // 清空播放列表
   const clearPlaylist = async () => {
     if (!currentUser) return;
@@ -1045,11 +1011,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return () => window.removeEventListener('room-playlist-update', listener);
   }, []);
 
-  // 获取当前歌曲ID
-  const currentSongId = playerState.currentTrack
-    ? (playerState.currentTrack.neteaseId || playerState.currentTrack.id)
-    : null;
-
   return (
     <PlayerProgressContext.Provider value={progress}>
     <PlayerContext.Provider
@@ -1079,7 +1040,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         isPlaying: playerState.isPlaying,
         pauseTrack,
         resumeTrack,
-        currentSongId,
         canSkip: roomSkip ?? playerState.playlist.length >= 2,
         enterRoomMode,
         exitRoomMode,

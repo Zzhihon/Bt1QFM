@@ -2,6 +2,7 @@ import React from 'react';
 import { Music2, PlayCircle, Plus, Clock } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { Track } from '../../types';
+import { sameStream } from '../../utils/stream';
 
 // SongCard 的数据类型（来自后端 WebSocket）
 export interface SongCardData {
@@ -33,17 +34,6 @@ const formatDuration = (ms: number): string => {
 const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAdd }) => {
   const { playerState, playTrack, addToPlaylist } = usePlayer();
 
-  // 判断是否在播放列表中
-  const inPlaylist = playerState.playlist.some(
-    t => t.id === song.id || t.trackId === song.id
-  );
-
-  // 判断是否当前播放
-  const isCurrentTrack = playerState.currentTrack && (
-    playerState.currentTrack.id === song.id ||
-    playerState.currentTrack.trackId === song.id
-  );
-
   // 转换为 Track 类型
   const toTrack = (): Track => ({
     id: song.id,
@@ -56,6 +46,10 @@ const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAd
     duration: Math.floor(song.duration / 1000),
     source: song.source as 'netease' | 'local',
   });
+
+  const track = toTrack();
+  const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
+  const isCurrentTrack = sameStream(playerState.currentTrack, track);
 
   const handlePlay = () => {
     playTrack(toTrack());

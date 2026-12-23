@@ -14,6 +14,7 @@
 // - 房间被解散或登出时，不论在哪个页面都断开房间连接并退出听歌模式（批次 43）
 // - 刷新后音源没挂上、进出听歌模式后，点播放按显示的歌与进度重新加载，加载期间再点不重复加载；
 //   听歌模式切歌按切歌者的进度与播放状态加载，加载期间房主改变播放状态以最新的为准，退出听歌模式后不出声（批次 44）
+// - 播放列表与 Bot 页按来源与 ID 判断同一首歌，加入与移除都经过服务端（批次 45）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -885,6 +886,85 @@ const tests = [
         fixtureDelays.delete(path);
         fixtureStatuses.delete(personalPath);
       }
+    },
+  },
+  {
+    name: '播放列表：本地曲目与网易云歌曲 ID 相同时，高亮与删除只针对那一首；删的是当前歌时切到下一首',
+    async run({ chrome, app }) {
+      // 当前歌排在前面：顺序播放时删掉最后一首会停下，这里要看的是切到下一首
+      const netease2 = { neteaseId: 2, title: 'netease-2', artist: 'e2e', position: 0 };
+      const local2 = { trackId: 2, title: 'local-2', artist: 'e2e', position: 1 };
+      const saved = { currentTrack: netease2, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [netease2, local2] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/playlist*', body: { playlist: [netease2, local2] } }],
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.querySelectorAll('[data-playlist-item]').length === 2`, '播放列表展开');
+      const rows = `[...document.querySelectorAll('[data-playlist-item]')]`;
+      const highlighted = await page.evaluate(`${rows}.filter((row) => row.classList.contains('border-cyber-primary')).map((row) => row.innerText.includes('netease-2') ? 'netease-2' : 'local-2')`);
+      assert(JSON.stringify(highlighted) === '["netease-2"]', `只应高亮正在播放的网易云歌曲 2，实际：${JSON.stringify(highlighted)}`);
+
+      await page.evaluate(`${rows}.find((row) => row.innerText.includes('netease-2')).querySelector('button[aria-label="从播放列表移除"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('已从播放列表移除')`, '提示已移除');
+      const deletes = page.requests.filter((r) => r.method === 'DELETE').map((r) => r.url);
+      assert(deletes.length === 1 && deletes[0].endsWith('/api/playlist?neteaseId=2'), `应只删除网易云歌曲 2，实际请求：${deletes.join(', ')}`);
+      await page.waitFor(`${storedPlayer}.currentTrack?.title === 'local-2'`, '删的是当前歌，切到下一首');
+      await page.close();
+    },
+  },
+  {
+    name: 'Bot 页：加入播放列表经过服务端；已在列表里的歌按钮变为移除，点它从服务端移除；当前歌暂停时点播放继续播放',
+    async run({ chrome, app }) {
+      const search = { urlPattern: '*/api/netease/search*', body: { success: true, data: [{ id: 2, name: 'bot-song', artists: ['e2e'], album: 'e2e', duration: 30000 }] } };
+      const openBotSearch = async (playlist, saved) => {
+        const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [search, { urlPattern: '*/api/playlist*', body: { playlist } }],
+          initScript: loggedIn(seed),
+        });
+        await page.goto(`${app}${BASE}/bot`);
+        const input = `document.querySelector('input[placeholder="输入 /netease [歌曲名称]..."]')`;
+        await page.waitFor(`!!${input}`, '输入框渲染');
+        await page.waitFor(`${storedPlayer}?.playlist?.length === ${playlist.length}`, '从服务端取回播放列表');
+        await page.evaluate(`${input}.focus()`);
+        await page.send('Input.insertText', { text: '/netease bot-song' });
+        await page.evaluate(`${input}.form.requestSubmit()`);
+        await page.waitFor(`!!document.querySelector('button[title="播放"]')`, '搜索结果出现');
+        return page;
+      };
+      const playlistRequests = (page, method) => page.requests.filter((r) => r.method === method && r.url.includes('/api/playlist')).map((r) => r.url);
+
+      const adding = await openBotSearch([]);
+      await adding.evaluate(`document.querySelector('button[title="添加到播放列表"]').click()`);
+      await adding.waitFor(`document.body.innerText.includes('《bot-song》已添加到播放列表')`, '提示已加入');
+      const posts = playlistRequests(adding, 'POST');
+      assert(posts.length === 1, `应只请求一次加入，实际：${posts.join(', ')}`);
+      assert(adding.exceptions.length === 0, `页面异常：${adding.exceptions.join('\n')}`);
+      await adding.close();
+
+      const listed = { neteaseId: 2, title: 'bot-song', artist: 'e2e', position: 0 };
+      const removing = await openBotSearch([listed]);
+      const removeButton = `document.querySelector('button[title="从播放列表移除"]')`;
+      await removing.waitFor(`${removeButton}?.getAttribute('aria-pressed') === 'true'`, '已在列表里的歌显示为移除');
+      await removing.evaluate(`${removeButton}.click()`);
+      await removing.waitFor(`document.body.innerText.includes('已从播放列表移除')`, '提示已移除');
+      const deletes = playlistRequests(removing, 'DELETE');
+      assert(deletes.length === 1 && deletes[0].endsWith('/api/playlist?neteaseId=2'), `应从服务端删除网易云歌曲 2，实际请求：${deletes.join(', ')}`);
+      assert(removing.exceptions.length === 0, `页面异常：${removing.exceptions.join('\n')}`);
+      await removing.close();
+
+      // 这首歌是播放器里暂停着的当前歌（刷新后恢复）：点播放继续播放，而不是只提示"播放中"
+      const saved = { currentTrack: listed, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [listed] };
+      const resuming = await openBotSearch([listed], saved);
+      await resuming.evaluate(`document.querySelector('button[title="播放"]').click()`);
+      await resuming.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'bot-song'`, '继续播放当前歌');
+      assert(resuming.exceptions.length === 0, `页面异常：${resuming.exceptions.join('\n')}`);
+      await resuming.close();
     },
   },
   {

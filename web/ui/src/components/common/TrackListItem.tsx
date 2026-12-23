@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Track } from '../../types';
 import { Music2, PlayCircle, PauseCircle, Plus, Trash2 } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
+import { sameStream } from '../../utils/stream';
 
 interface TrackListItemProps {
   track: Track;
@@ -14,11 +15,9 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onDelete
   const [showConfirm, setShowConfirm] = useState(false);
 
   // 判断是否在播放列表中
-  const inPlaylist = playerState.playlist.some(
-    t => t.id === track.id || t.trackId === track.id
-  );
+  const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
   // 判断是否当前选中（不管是否正在播放）
-  const isSelected = isActive || (playerState.currentTrack && (playerState.currentTrack.id === track.id || playerState.currentTrack.trackId === track.id));
+  const isSelected = isActive || sameStream(playerState.currentTrack, track);
   // 判断是否当前播放
   const isPlaying = isSelected && playerState.isPlaying;
 
