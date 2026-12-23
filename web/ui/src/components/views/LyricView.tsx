@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
   ArrowLeft, 
@@ -27,9 +27,6 @@ const LyricView: React.FC = () => {
   
   const [lyricData, setLyricData] = useState<LyricResponse | null>(null);
   const [parsedLyrics, setParsedLyrics] = useState<ParsedLyricLine[]>([]);
-  const [metadata, setMetadata] = useState<LyricMetadata>({});
-  const [currentLineIndex, setCurrentLineIndex] = useState(-1);
-  const [, setCurrentWordIndex] = useState(-1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lyricMode, setLyricMode] = useState<'yrc' | 'lrc' | 'translation'>('lrc');
@@ -43,76 +40,15 @@ const LyricView: React.FC = () => {
   const scrollCheckTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const lastAutoScrollTime = useRef<number>(0);
   
-  // 播放进度与正在播放的歌曲只取自 PlayerContext（同一个页面里的播放器）
-  const playingNeteaseId = playerState.currentTrack?.neteaseId;
-  const currentSongId = playingNeteaseId ? String(playingNeteaseId) : null;
+  // 播放进度与正在播放的歌曲只取自 PlayerContext（同一个页面里的播放器）。
+  // 歌词与时间轴只有网易云歌曲有；播放器的封面按 neteaseId || id 打开歌词页
+  const playingTrack = playerState.currentTrack;
+  const showsPlayingTrack = !!playingTrack && String(playingTrack.neteaseId || playingTrack.id) === id;
+  const currentSongId = playingTrack?.neteaseId ? String(playingTrack.neteaseId) : null;
   const isCurrentSong = currentSongId === id;
-  
-  // 新增：追踪已加载的歌词ID，避免重复加载
-  const [loadedSongId, setLoadedSongId] = useState<string | null>(null);
-  const [isLyricLoaded, setIsLyricLoaded] = useState(false);
-  
+
   const lyricContainerRef = useRef<HTMLDivElement>(null);
   const currentLineRef = useRef<HTMLDivElement>(null);
-
-  // 获取歌词数据 - 支持动态歌曲ID，但避免重复加载
-  const fetchLyricData = useCallback(async (songId?: string, forceReload = false) => {
-    const targetSongId = songId || id;
-    if (!targetSongId) return;
-    
-    // 如果歌词已经加载过且不是强制重新加载，则跳过
-    if (!forceReload && loadedSongId === targetSongId && isLyricLoaded) {
-      console.log('🎵 歌词已加载，跳过重复请求:', targetSongId);
-      return;
-    }
-    
-    setLoading(true);
-    setError(null);
-    
-    try {
-      console.log('🎵 正在获取歌词数据，歌曲ID:', targetSongId);
-      const response = await fetch(`${getBackendUrl()}/api/netease/lyric/new?id=${targetSongId}`);
-      
-      if (!response.ok) {
-        throw new Error(`获取歌词失败: ${response.status}`);
-      }
-      
-      const data: LyricResponse = await response.json();
-      console.log('🎵 歌词API响应成功:', targetSongId);
-      
-      if (data.code !== 200) {
-        throw new Error('歌词服务返回错误');
-      }
-      
-      setLyricData(data);
-      
-      // 解析歌词
-      const parsed = parseLyrics(data);
-      setParsedLyrics(parsed);
-      
-      // 提取元数据
-      const meta = extractMetadata(data);
-      setMetadata(meta);
-      
-      // 标记歌词已加载
-      setLoadedSongId(targetSongId);
-      setIsLyricLoaded(true);
-      
-      console.log('✅ 歌词加载完成:', targetSongId);
-      
-    } catch (error) {
-      console.error('❌ 获取歌词失败:', error);
-      setError(error instanceof Error ? error.message : '获取歌词失败');
-      setIsLyricLoaded(false);
-      addToast({
-        type: 'error',
-        message: '获取歌词失败',
-        duration: 3000,
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [id, addToast, loadedSongId, isLyricLoaded]);
 
   // 解析歌词函数
   const parseLyrics = (data: LyricResponse): ParsedLyricLine[] => {
@@ -220,138 +156,51 @@ const LyricView: React.FC = () => {
     return lines.sort((a, b) => a.time - b.time);
   };
 
-  // 检测当前播放歌曲变化并自动切换歌词
-  const handleCurrentSongChange = useCallback(async (newSongId: string) => {
-    console.log('🔄 检测到播放歌曲变化:', {
-      from: id,
-      to: newSongId,
-      shouldAutoSwitch: newSongId !== id,
-      isAlreadyLoaded: loadedSongId === newSongId
-    });
-
-    // 如果当前歌词页面显示的歌曲与正在播放的歌曲不同
-    if (newSongId !== id) {
-      // 显示切换提示
-      addToast({
-        type: 'info',
-        message: `正在切换到新歌曲的歌词...`,
-        duration: 2000,
-      });
-
-      // 重置歌词加载状态，因为要切换到新歌曲
-      setIsLyricLoaded(false);
-      setLoadedSongId(null);
-
-      // 更新URL
-      navigate(`/lyric/${newSongId}`, { replace: true });
-    }
-  }, [id, navigate, addToast, loadedSongId]);
-
-  // 提取元数据 - 增强版本，支持实时更新
-  const extractMetadata = useCallback((data: LyricResponse): LyricMetadata => {
-    const metadata: LyricMetadata = {
-      contributors: {
-        lyricUser: data.lyricUser,
-        transUser: data.transUser
-      }
-    };
-    
-    if (playerState.currentTrack) {
-      metadata.title = playerState.currentTrack.title;
-      metadata.artist = playerState.currentTrack.artist;
-      metadata.album = playerState.currentTrack.album;
-    } else {
-      // 没有正在播放的歌曲时用 URL 里的歌曲 ID
-      metadata.title = `歌曲 ${id}`;
-      metadata.artist = '未知艺术家';
-      metadata.album = '未知专辑';
-    }
-
-    return metadata;
-  }, [playerState.currentTrack, id]);
-
-  // 根据当前播放时间更新高亮
+  // 页面显示的正是刚才在播的歌时，播放器换歌（下一首、房间切歌）歌词页跟着换；
+  // 从别处（如 Bot 回复）打开的其他歌曲的歌词页不跟随。
+  // - 本地歌曲没有歌词：跳过它，不打断跟随（下一首网易云歌曲照样跟上）；
+  // - 跳转在 transition 里提交，id 会晚一步更新：跳转期间再换歌，以正在跳往的歌为准
+  const prevSongIdRef = useRef(currentSongId);
+  const navigatingToRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!parsedLyrics.length) return;
-    
-    // 不是正在播放的歌曲时不高亮
-    if (!isCurrentSong) {
-      setCurrentLineIndex(-1);
-      setCurrentWordIndex(-1);
-      return;
-    }
+    if (navigatingToRef.current === id) navigatingToRef.current = null;
+    if (!currentSongId) return;
+    const prevSongId = prevSongIdRef.current;
+    prevSongIdRef.current = currentSongId;
+    const shownSongId = navigatingToRef.current ?? id;
+    if (currentSongId === shownSongId || prevSongId !== shownSongId) return;
+    navigatingToRef.current = currentSongId;
+    addToast({ type: 'info', message: '正在切换到新歌曲的歌词...', duration: 2000 });
+    navigate(`/lyric/${currentSongId}`, { replace: true });
+  }, [currentSongId, id, navigate, addToast]);
 
-    const currentTime = playbackTime * 1000; // 转换为毫秒
-    
-    // 查找当前行 - 优化算法减少延迟
-    let lineIndex = -1;
-    let wordIndex = -1;
-    
-    // 提前量：提前500毫秒高亮下一行
-    const HIGHLIGHT_ADVANCE = 300;
-    const adjustedTime = currentTime + HIGHLIGHT_ADVANCE;
-    
+  // 标题、歌手、专辑与封面只在页面上的就是播放器里的歌时取自播放器，否则只有 URL 里的歌曲 ID
+  const coverUrl = showsPlayingTrack ? playingTrack?.coverArtPath : undefined;
+  const metadata = useMemo<LyricMetadata>(() => {
+    const track = showsPlayingTrack ? playingTrack : null;
+    return {
+      contributors: { lyricUser: lyricData?.lyricUser, transUser: lyricData?.transUser },
+      title: track ? track.title : `歌曲 ${id}`,
+      artist: track ? track.artist : '未知艺术家',
+      album: track ? track.album : '未知专辑',
+    };
+  }, [lyricData, showsPlayingTrack, playingTrack, id]);
+
+  // 当前行由进度推导：提前 300 ms 高亮下一行；不是正在播放的歌曲时不高亮
+  const currentLineIndex = useMemo(() => {
+    if (!isCurrentSong) return -1;
+    const adjustedTime = playbackTime * 1000 + 300;
     for (let i = 0; i < parsedLyrics.length; i++) {
       const line = parsedLyrics[i];
-      const nextLine = parsedLyrics[i + 1];
-      
-      // 计算当前行的结束时间
-      let lineEndTime;
-      if (nextLine) {
-        // 如果有下一行，当前行持续到下一行开始前
-        lineEndTime = nextLine.time;
-      } else {
-        // 如果是最后一行，使用默认持续时间
-        lineEndTime = line.time + line.duration;
-      }
-      
-      // 检查当前时间是否在这一行的范围内
-      if (adjustedTime >= line.time && adjustedTime < lineEndTime) {
-        lineIndex = i;
-        
-        // 如果有逐字信息且处于逐字模式，查找当前字
-        if (line.words && line.words.length > 0 && lyricMode === 'yrc') {
-          let foundCurrentWord = false;
-          
-          for (let j = 0; j < line.words.length; j++) {
-            const word = line.words[j];
-            const wordEndTime = word.time + word.duration;
-            
-            if (currentTime >= word.time && currentTime < wordEndTime) {
-              wordIndex = j;
-              foundCurrentWord = true;
-              break;
-            }
-          }
-          
-          // 如果没有找到当前字，但时间在这一行内，检查是否应该高亮前面的字
-          if (!foundCurrentWord) {
-            for (let j = line.words.length - 1; j >= 0; j--) {
-              if (currentTime >= line.words[j].time) {
-                wordIndex = j;
-                break;
-              }
-            }
-          }
-        }
-        break;
-      }
+      const lineEndTime = parsedLyrics[i + 1]?.time ?? line.time + line.duration;
+      if (adjustedTime >= line.time && adjustedTime < lineEndTime) return i;
     }
-    
-    // 如果没有找到匹配的行，尝试找最接近的行（向前查找）
-    if (lineIndex === -1) {
-      for (let i = parsedLyrics.length - 1; i >= 0; i--) {
-        const line = parsedLyrics[i];
-        if (adjustedTime >= line.time) {
-          lineIndex = i;
-          break;
-        }
-      }
+    // 不在任何一行的范围内（最后一行之后）：取已经开始的最后一行
+    for (let i = parsedLyrics.length - 1; i >= 0; i--) {
+      if (adjustedTime >= parsedLyrics[i].time) return i;
     }
-    
-    setCurrentLineIndex(lineIndex);
-    setCurrentWordIndex(wordIndex);
-  }, [parsedLyrics, lyricMode, isCurrentSong, playbackTime]);
+    return -1;
+  }, [parsedLyrics, isCurrentSong, playbackTime]);
 
   // 检测用户手动滚动 - 改进版本
   const handleUserScroll = useCallback(() => {
@@ -465,44 +314,38 @@ const LyricView: React.FC = () => {
     return <span className={isActive ? 'text-cyber-primary' : 'text-cyber-text'}>{line.text}</span>;
   };
 
-  // 获取歌词
+  // 按 URL 里的歌曲 ID 加载歌词；ID 变化或离开页面后，迟到的响应作废
   useEffect(() => {
-    fetchLyricData();
-  }, [fetchLyricData]);
-
-  // 初始获取歌词 - 只在组件首次加载或URL中的ID变化时执行
-  useEffect(() => {
-    if (id && (!isLyricLoaded || loadedSongId !== id)) {
-      console.log('🎵 初始化或ID变化，加载歌词:', id);
-      fetchLyricData(id, true); // 强制重新加载
-    }
-  }, [id]); // 只依赖 id，移除 fetchLyricData 避免循环
-
-  // 重新提取元数据当播放器状态变化时 - 但不重新加载歌词
-  useEffect(() => {
-    if (lyricData && isLyricLoaded) {
-      const meta = extractMetadata(lyricData);
-      setMetadata(meta);
-    }
-  }, [lyricData, extractMetadata, isLyricLoaded]);
-
-  // 监听当前播放歌曲变化 - 只有歌曲ID真正变化时才触发
-  useEffect(() => {
-    if (currentSongId && currentSongId !== id && isLyricLoaded) {
-      // 只有在歌词已经加载完成的情况下才处理歌曲切换
-      handleCurrentSongChange(currentSongId);
-    }
-  }, [currentSongId, id, handleCurrentSongChange, isLyricLoaded]);
-
-  // 当URL参数中的歌曲ID变化时重置状态
-  useEffect(() => {
-    if (id !== loadedSongId) {
-      console.log('🔄 URL中的歌曲ID变化，重置加载状态:', { old: loadedSongId, new: id });
-      setIsLyricLoaded(false);
-      setLoadedSongId(null);
-      setError(null);
-    }
-  }, [id, loadedSongId]);
+    if (!id) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    (async () => {
+      try {
+        const response = await fetch(`${getBackendUrl()}/api/netease/lyric/new?id=${id}`);
+        if (!response.ok) {
+          throw new Error(`获取歌词失败: ${response.status}`);
+        }
+        const data: LyricResponse = await response.json();
+        if (data.code !== 200) {
+          throw new Error('歌词服务返回错误');
+        }
+        if (cancelled) return;
+        setLyricData(data);
+        setParsedLyrics(parseLyrics(data));
+      } catch (err) {
+        if (cancelled) return;
+        console.error('获取歌词失败:', err);
+        setError(err instanceof Error ? err.message : '获取歌词失败');
+        addToast({ type: 'error', message: '获取歌词失败', duration: 3000 });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, addToast]);
 
   if (loading) {
     return (
@@ -548,9 +391,9 @@ const LyricView: React.FC = () => {
 
               <div className="flex items-center space-x-2 sm:space-x-3 min-w-0 flex-1">
                 {/* 恢复原有的封面显示 - 移动端隐藏 */}
-                {playerState.currentTrack?.coverArtPath && (
+                {coverUrl && (
                   <img
-                    src={playerState.currentTrack?.coverArtPath}
+                    src={coverUrl}
                     alt="封面"
                     className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg object-cover hidden sm:block flex-shrink-0"
                   />
@@ -739,8 +582,6 @@ const LyricView: React.FC = () => {
                 <div className="text-xs text-blue-500 space-y-1">
                   <div>当前页面歌曲ID: {id}</div>
                   <div>正在播放歌曲ID: {currentSongId || 'None'}</div>
-                  <div>已加载歌词ID: {loadedSongId || 'None'}</div>
-                  <div>歌词加载状态: {isLyricLoaded ? '已加载' : '未加载'}</div>
                   <div>是否当前歌曲: {isCurrentSong ? '是' : '否'}</div>
                 </div>
               </div>
@@ -755,7 +596,7 @@ const LyricView: React.FC = () => {
         <div className="lg:hidden mb-6">
           <div className="flex flex-col items-center">
             <VinylRecord
-              coverUrl={playerState.currentTrack?.coverArtPath}
+              coverUrl={coverUrl}
               title={metadata.title || '未知歌曲'}
               artist={metadata.artist || '未知艺术家'}
               isPlaying={isCurrentSong && playerState.isPlaying}
@@ -815,7 +656,7 @@ const LyricView: React.FC = () => {
           <div className="hidden lg:block flex-shrink-0 w-80">
             <div className="sticky top-32">
               <VinylRecord
-                coverUrl={playerState.currentTrack?.coverArtPath}
+                coverUrl={coverUrl}
                 title={metadata.title || '未知歌曲'}
                 artist={metadata.artist || '未知艺术家'}
                 isPlaying={isCurrentSong && playerState.isPlaying}

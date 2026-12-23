@@ -9,6 +9,7 @@
 // - 房主的歌曲结束后按房间歌单切到下一首，只切一次（批次 26）
 // - 歌词页只从播放器取进度，房主上报不随每次 timeupdate 发出（批次 35、36）
 // - 播放时只有进度条随进度渲染，进度至多每秒保存一次，移动端进度条与键盘能跳转（批次 37）
+// - 歌词页只请求一次歌词，只在正在播放的歌换了时跟着换（批次 38）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -345,6 +346,47 @@ const tests = [
     },
   },
   {
+    name: '歌词页：只请求一次歌词；从别处打开的其他歌不跳走，正在播放的歌换了才跟着换（跨过本地歌）',
+    async run({ chrome, app, fixtures }) {
+      const neteaseTrack = (id, title, position) => ({ id, neteaseId: id, title, artist: 'e2e', source: 'netease', coverArtPath: `http://cover.invalid/${id}.jpg`, hlsPlaylistUrl: `${fixtures}/streams/netease/${id}/playlist.m3u8`, position });
+      // 中间夹一首本地歌：它没有歌词，歌词页停在原处，下一首网易云歌曲照样跟上
+      const playlist = [neteaseTrack(2, 'netease-2', 0), { ...LOCAL_LONG, position: 1 }, neteaseTrack(4, 'netease-4', 2)];
+      const saved = { currentTrack: playlist[0], isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
+      const lyric = (text) => ({ code: 200, lrc: { version: 1, lyric: `[00:00.00]${text}` } });
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [2, 4, 5].map((id) => ({ urlPattern: `*/api/netease/lyric/new?id=${id}`, body: lyric(`歌词-${id}`) })),
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      // 只数 GET：带 Authorization 的跨源请求另有一次 OPTIONS 预检
+      const lyricRequests = (id) => page.requests.filter((r) => r.method === 'GET' && r.url.endsWith(`/api/netease/lyric/new?id=${id}`)).length;
+      const lyricLog = () => JSON.stringify(page.requests.filter((r) => r.url.includes('/lyric/new')).map((r) => `${r.method} ${r.type} ${r.url.slice(-8)}`));
+
+      // 像 Bot 回复里的“查看歌词”一样打开另一首歌（播放器里是歌曲 2）：停在歌曲 5，标题不取播放器里的歌
+      await page.goto(`${app}${BASE}/lyric/5`);
+      await page.waitFor(`document.body.innerText.includes('歌词-5')`, '歌曲 5 的歌词渲染');
+      await sleep(1000);
+      const shown = await page.evaluate(`({ path: location.pathname, title: document.body.innerText.includes('歌曲 5'), playerCover: [...document.querySelectorAll('img')].some((img) => img.src.endsWith('/2.jpg') && !img.closest('.fixed')) })`); // .fixed 是底部播放器条
+      assert(shown.path === `${BASE}/lyric/5`, `歌词页跳到了正在播放的歌：${shown.path}`);
+      assert(shown.title, '标题应为“歌曲 5”（不是播放器里的歌）');
+      assert(!shown.playerCover, '歌词页显示了播放器里那首歌的封面');
+      assert(lyricRequests(5) === 1, `歌曲 5 的歌词请求了 ${lyricRequests(5)} 次：${lyricLog()}`);
+
+      // 打开正在播放的歌的歌词页，点下一首：歌词页跟着换到歌曲 4
+      await page.goto(`${app}${BASE}/lyric/2`);
+      await page.waitFor(`document.body.innerText.includes('歌词-2') && !!document.querySelector('button[aria-label="下一首"]:not([disabled])')`, '歌曲 2 的歌词与下一首按钮');
+      await page.evaluate(`document.querySelector('button[aria-label="下一首"]').click()`);
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === '${LOCAL_LONG.title}'`, '切到本地歌');
+      await sleep(500);
+      assert(await page.evaluate(`location.pathname`) === `${BASE}/lyric/2`, '切到本地歌时歌词页不应跳走');
+      await page.evaluate(`document.querySelector('button[aria-label="下一首"]').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/lyric/4' && document.body.innerText.includes('歌词-4')`, '跟着换到歌曲 4 的歌词');
+      assert(lyricRequests(2) === 1 && lyricRequests(4) === 1, `歌词请求次数：歌曲 2 ${lyricRequests(2)} 次，歌曲 4 ${lyricRequests(4)} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '播放时只有进度条随进度渲染：曲库页 30 首歌',
     async run({ chrome, app, fixtures }) {
       const library = Array.from({ length: 30 }, (_, i) => ({ id: 100 + i, title: `library-${i}`, artist: 'e2e', hlsPlaylistUrl: `/streams/${100 + i}/playlist.m3u8` }));
@@ -564,6 +606,7 @@ async function main() {
       { name: 'streams/1', seconds: 3, frequency: 660 },
       { name: 'streams/3', seconds: 20, frequency: 550 },
       { name: 'streams/netease/2', seconds: 30, frequency: 990 },
+      { name: 'streams/netease/4', seconds: 5, frequency: 770 },
     ]);
     const fixtureServer = await serveStatic(join(tmp, 'fixtures'));
     cleanup.unshift(fixtureServer.close);
