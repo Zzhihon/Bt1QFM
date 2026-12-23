@@ -35,8 +35,8 @@
 |---|---|---|---|---|
 | T-PERF-01 | P1 | DONE | `/api/netease/search` 对每条结果串行请求一次动态封面：延迟 = N × RTT（limit 最大 50） | 有界并发获取，结果顺序不变（批次 8，上限 8 并发） |
 | T-PERF-05 | P2 | TODO | 搜索走上游 `/search`，结果缺专辑封面；`RoomPlaylist` 因此对 20 条结果各发一次 `/song/detail`（前端 N+1） | 后端改用返回 `al.picUrl` 的 `/cloudsearch` 或一次批量 detail；需对真实网易云代理验证字段后再改 |
-| T-PERF-02 | P1 | TODO | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02 |
-| T-PERF-03 | P2 | TODO | 每条 `master_report`（每房间每 5 s）与每次切歌都查一次 MySQL 取房间，只为拿到几乎不变的 `OwnerID` | 房间元数据按房间缓存在内存，转让房主/解散时失效 |
+| T-PERF-02 | P1 | DONE | `GetSongURL` 每次额外请求歌曲详情并写库（隐式副作用），播放/预热都会触发 | 拆出显式的"记录歌曲元数据"步骤，见 T-NET-02——批次 14：`GetSongURL` 只做一次上游查询；元数据入库拆为 `RecordSong`，由组装根在后台调用 |
+| T-PERF-03 | P3 | TODO | 每条 `master_report`（每房间每 5 s）与每次切歌都查一次 MySQL 取房间，只为拿到几乎不变的 `OwnerID` | 房间元数据按房间缓存在内存，转让房主/解散时失效（降级：前端每房间每 5 s 上报一次，按主键查询在当前规模下可忽略；房间数上量后再做） |
 | T-PERF-04 | P2 | TODO | 预热服务每 5 s `SCAN room:*:playback` 全量轮询 | 由 `master_report` 进度事件触发预热 |
 | T-PERF-D1 | P1 | DECIDE | 网易云播放链路：下载 `level=lossless`（FLAC，~30MB）→ ffmpeg 转 AAC 192k → 每个分片写 temp + Redis + MinIO 三份。见 `FIRST_PRINCIPLES.md` | 需要确认音质目标后再决定 |
 
@@ -51,7 +51,7 @@
 | T-AUD-05 | P2 | DOING | 流存储路径 `streams/netease/<id>` vs `streams/<id>` 的拼接散落在 8 处以上；Content-Type 判断 3 份 | 单一 `StreamKey` 类型；批次 3 已把 `core/audio` 内的 Content-Type 收敛为 `streamContentType`、URL 前缀收敛为 `streamBaseURL` |
 | T-AUD-06 | P2 | DONE | HTTP 下载函数 4 份（`utils.DownloadFile`、`netease.downloadFile`、`StreamHandler.downloadFile`、`PreheatService.downloadFile`），超时与状态码检查各不相同 | 批次 6、9：只剩 `StreamProcessor.downloadToTemp`（带 ctx、超时、状态码检查，失败不留临时文件） |
 | T-NET-01 | P2 | TODO | `core/netease` 混合了 API 客户端与 HTTP handler；`collections.go` 绕过客户端直接 `http.Get` | handler 归 server 层，客户端只做 API |
-| T-NET-02 | P2 | TODO | `GetSongURL` 隐式写 `netease_song` 表 | 显式化 |
+| T-NET-02 | P2 | DONE | `GetSongURL` 隐式写 `netease_song` 表 | 显式化——批次 14：`GetSongURL` 只做一次上游查询；元数据入库拆为 `RecordSong`，由组装根在后台调用 |
 | T-DEAD-01 | P2 | DONE | deadcode 报告 58 个不可达函数 | 批次 2–7 分批删除至 0；`make go-dead` 纳入闸门，新增不可达函数即失败 |
 | T-DEAD-02 | P2 | DONE | deadcode 的盲区：流经反射（日志字段、JSON）的类型，其导出方法全被视为可达；deadcode 也不检查类型。类型检查扫描发现 6 个零引用导出方法、11 个零引用导出类型 | 批次 10 全部删除；archtest `TestExportedMethodsAndTypesAreReferenced` 纳入 `make go-check`；批次 13：接口里的声明不再算引用，又删除 8 个"有声明有实现、无调用"的接口方法 |
 | T-NET-03 | P2 | DONE | `GetLyric` 用 `http.Get`（默认客户端无超时）：上游卡住时请求协程永久挂起 | 批次 10：改用共享的 30 s 超时客户端 |

@@ -2,21 +2,22 @@ package netease
 
 import (
 	"bytes"
-	// "context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
-	// "Bt1QFM/config"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
 
-// GetSongURL 获取歌曲URL
+// GetSongURL 获取歌曲的音频下载地址。只做这一次上游查询、没有副作用：它在播放的关键路径上，
+// 元数据入库见 RecordSong。
 func (c *Client) GetSongURL(songID string) (string, error) {
 	url := fmt.Sprintf("%s/song/url/v1?id=%s&level=lossless", c.BaseURL, songID)
 	logger.Info("[GetSongURL] 开始获取歌曲URL", logger.String("song_id", songID))
@@ -90,95 +91,68 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 
 	logger.Info("[GetSongURL] 成功获取歌曲URL", logger.String("song_id", songID))
 
-	// 新增：将歌曲信息存入netease_song表
+	return result.Data[0].URL, nil
+}
+
+// maxColumnChars 是 netease_song 文本列（utf8mb4 VARCHAR(255)）按字符计的宽度
+const maxColumnChars = 255
+
+// RecordSong 把网易云歌曲的元数据写入 netease_song 表（存在则更新），加入歌单时据此补全歌曲信息。
+// 需要额外请求一次歌曲详情，所以调用方应放在播放关键路径之外。
+func (c *Client) RecordSong(songID, fileURL string) error {
+	id, err := strconv.ParseInt(songID, 10, 64)
+	if err != nil {
+		return fmt.Errorf("歌曲ID无效: %w", err)
+	}
 	detail, err := c.GetSongDetail(songID)
-	if err == nil && detail != nil {
-		repo := repository.NewNeteaseSongRepository()
-		artistNames := ""
-		if len(detail.Artists) > 0 {
-			for i, a := range detail.Artists {
-				if i > 0 {
-					artistNames += ","
-				}
-				artistNames += a.Name
-			}
-		}
-
-		// 直接设置固定的HLS路径
-		hlsPath := fmt.Sprintf("/streams/netease/%s/playlist.m3u8", songID)
-
-		// 将字符串ID转换为int64
-		id, err := strconv.ParseInt(songID, 10, 64)
-		if err != nil {
-			logger.Error("[GetSongURL] 转换歌曲ID失败", logger.String("song_id", songID), logger.ErrorField(err))
-		} else {
-			// 处理所有可能超长的字段
-			filePath := result.Data[0].URL
-			title := detail.Name
-			artist := artistNames
-			album := detail.Album.Name
-			coverArtPath := detail.Album.PicURL
-
-			// 打印原始长度
-			logger.Debug("[GetSongURL] 字段长度",
-				logger.Int("file_path_len", len(filePath)),
-				logger.Int("title_len", len(title)),
-				logger.Int("artist_len", len(artist)),
-				logger.Int("album_len", len(album)),
-				logger.Int("cover_art_path_len", len(coverArtPath)))
-
-			// 处理过长的字段
-			if len(filePath) > 255 {
-				logger.Warn("[GetSongURL] file_path过长，使用标记替代", logger.String("song_id", songID))
-				filePath = fmt.Sprintf("netease://%s", songID)
-			}
-			if len(title) > 255 {
-				logger.Warn("[GetSongURL] title过长，进行截断", logger.String("song_id", songID))
-				title = title[:252] + "..."
-			}
-			if len(artist) > 255 {
-				logger.Warn("[GetSongURL] artist过长，进行截断", logger.String("song_id", songID))
-				artist = artist[:252] + "..."
-			}
-			if len(album) > 255 {
-				logger.Warn("[GetSongURL] album过长，进行截断", logger.String("song_id", songID))
-				album = album[:252] + "..."
-			}
-			if len(coverArtPath) > 255 {
-				logger.Warn("[GetSongURL] cover_art_path过长，使用标记替代", logger.String("song_id", songID))
-				coverArtPath = fmt.Sprintf("netease://cover/%s", songID)
-			}
-
-			dbSong := &model.NeteaseSongDB{
-				ID:              id,
-				Title:           title,
-				Artist:          artist,
-				Album:           album,
-				FilePath:        filePath,
-				CoverArtPath:    coverArtPath,
-				HLSPlaylistPath: hlsPath,
-				Duration:        float64(detail.Duration) / 1000.0,
-			}
-
-			// 先尝试更新，如果不存在则插入
-			updated, err := repo.UpdateNeteaseSong(dbSong)
-			if err != nil {
-				logger.Error("[GetSongURL] 更新歌曲信息失败", logger.String("song_id", songID), logger.ErrorField(err))
-			} else if !updated {
-				// 如果更新失败（记录不存在），则插入新记录
-				_, err = repo.InsertNeteaseSong(dbSong)
-				if err != nil {
-					logger.Error("[GetSongURL] 插入歌曲信息失败", logger.String("song_id", songID), logger.ErrorField(err))
-				} else {
-					logger.Info("[GetSongURL] 成功插入歌曲信息", logger.String("song_id", songID))
-				}
-			} else {
-				logger.Info("[GetSongURL] 成功更新歌曲信息", logger.String("song_id", songID))
-			}
-		}
+	if err != nil {
+		return fmt.Errorf("获取歌曲详情失败: %w", err)
 	}
 
-	return result.Data[0].URL, nil
+	artists := make([]string, len(detail.Artists))
+	for i, a := range detail.Artists {
+		artists[i] = a.Name
+	}
+	// 地址与封面截断后就没用了，超长时换成可识别的占位
+	filePath := fileURL
+	if utf8.RuneCountInString(filePath) > maxColumnChars {
+		filePath = "netease://" + songID
+	}
+	coverArtPath := detail.Album.PicURL
+	if utf8.RuneCountInString(coverArtPath) > maxColumnChars {
+		coverArtPath = "netease://cover/" + songID
+	}
+
+	song := &model.NeteaseSongDB{
+		ID:              id,
+		Title:           truncateChars(detail.Name),
+		Artist:          truncateChars(strings.Join(artists, ",")),
+		Album:           truncateChars(detail.Album.Name),
+		FilePath:        filePath,
+		CoverArtPath:    coverArtPath,
+		HLSPlaylistPath: fmt.Sprintf("/streams/netease/%s/playlist.m3u8", songID),
+		Duration:        float64(detail.Duration) / 1000.0,
+	}
+
+	repo := repository.NewNeteaseSongRepository()
+	updated, err := repo.UpdateNeteaseSong(song)
+	if err != nil {
+		return fmt.Errorf("更新歌曲信息失败: %w", err)
+	}
+	if !updated {
+		if _, err := repo.InsertNeteaseSong(song); err != nil {
+			return fmt.Errorf("插入歌曲信息失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// truncateChars 按字符截断到列宽。按字节切会把中文从中间切开，写入 utf8mb4 列时 MySQL 报 "Incorrect string value"。
+func truncateChars(s string) string {
+	if utf8.RuneCountInString(s) <= maxColumnChars {
+		return s
+	}
+	return string([]rune(s)[:maxColumnChars-3]) + "..."
 }
 
 // GetSongDetail 获取歌曲详情

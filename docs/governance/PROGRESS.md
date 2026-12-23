@@ -402,3 +402,23 @@ effect 依赖补上 `authToken`；保留的 `console.error`/`warn` 不再附带�
 **防回归**：变异验证——植入"接口 + 实现、无调用"的探针，测试失败。
 
 **验证**：`make go-check` 退出码 0（本机）。
+
+## 批次 14：`GetSongURL` 回归纯查询（2026-12-23）
+
+**问题**（T-NET-02 / T-PERF-02）：`GetSongURL` 在拿到地址后顺带请求一次歌曲详情、再 UPDATE/INSERT `netease_song`——
+它在首播关键路径上（下载开始前），每首新歌的首个分片因此多等一个上游往返加两次数据库往返。还有两个连带缺陷：
+
+- **CLI 崩溃**：`cmd/netease.go` 不初始化数据库，上游可用时写库那一步对 nil `*sql.DB` 解引用直接 panic（新测试在旧代码上复现）。
+- **中文截断写坏数据**：超长字段用 `title[:252]` 按字节截断，会把中文从中间切开；列是 utf8mb4 `VARCHAR(255)`（按字符计），
+  写入时 MySQL 报 "Incorrect string value"，整条记录写入失败。
+
+**改动**：`GetSongURL` 只做一次上游查询；元数据入库拆为显式的 `Client.RecordSong(songID, fileURL)`，按字符截断（`truncateChars`）。
+组装根（`server.go`）在为流处理器解析地址成功后于后台调用它；CLI 不再写库。`netease_song` 的唯一读者是加入歌单接口，
+它在记录缺失时本就会用请求数据补建，最终一致不影响结果。
+
+**测试**：`TestGetSongURLIsASingleSideEffectFreeLookup`（本地 HTTP 服务按网易云代理协议应答，断言只请求一次 `/song/url/v1`、无数据库时不 panic）；
+`TestTruncateCharsKeepsValidUTF8`。变异验证 2 项全部被捕获（恢复按字节截断、恢复顺带请求详情）。
+
+**验证限制**：`RecordSong` 的写库路径需要 MySQL，本机未运行，未做测试。
+
+**验证**：`make go-check` 退出码 0（本机）。

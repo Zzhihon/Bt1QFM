@@ -89,10 +89,20 @@ func Start() {
 	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
 	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
 
-	// 网易云客户端：流处理器用它解析歌曲下载地址
+	// 网易云客户端：流处理器用它解析歌曲下载地址；解析成功的歌曲在后台记录元数据（加入歌单时读取），不拖慢首个分片
 	neteaseClient := netease.NewClient()
 	neteaseClient.SetBaseURL(cfg.NeteaseAPIURL)
-	streamProcessor := audio.NewStreamProcessor(cfg, neteaseClient.GetSongURL)
+	streamProcessor := audio.NewStreamProcessor(cfg, func(songID string) (string, error) {
+		songURL, err := neteaseClient.GetSongURL(songID)
+		if err == nil {
+			go func() {
+				if err := neteaseClient.RecordSong(songID, songURL); err != nil {
+					logger.Warn("记录网易云歌曲元数据失败", logger.String("songId", songID), logger.ErrorField(err))
+				}
+			}()
+		}
+		return songURL, err
+	})
 	trackRepo := repository.NewMySQLTrackRepository()
 	userRepo := repository.NewMySQLUserRepository(db.DB)
 	albumRepo := repository.NewMySQLAlbumRepository(db.DB)
