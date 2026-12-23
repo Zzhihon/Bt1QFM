@@ -23,9 +23,6 @@ type RoomRepository interface {
 	// 成员管理
 	AddMember(ctx context.Context, member *model.RoomMember) error
 	GetMember(ctx context.Context, roomID string, userID int64) (*model.RoomMember, error)
-	UpdateMember(ctx context.Context, member *model.RoomMember) error
-	RemoveMember(ctx context.Context, roomID string, userID int64) error
-	GetActiveMembers(ctx context.Context, roomID string) ([]*model.RoomMember, error)
 	CountActiveMembers(ctx context.Context, roomID string) (int64, error)
 
 	// 权限管理
@@ -119,29 +116,6 @@ func (r *gormRoomRepository) GetMember(ctx context.Context, roomID string, userI
 		return nil, err
 	}
 	return &member, nil
-}
-
-// UpdateMember 更新成员信息
-func (r *gormRoomRepository) UpdateMember(ctx context.Context, member *model.RoomMember) error {
-	return r.db.WithContext(ctx).Save(member).Error
-}
-
-// RemoveMember 移除成员（软删除，设置离开时间）
-func (r *gormRoomRepository) RemoveMember(ctx context.Context, roomID string, userID int64) error {
-	now := time.Now()
-	return r.db.WithContext(ctx).Model(&model.RoomMember{}).
-		Where("room_id = ? AND user_id = ? AND left_at IS NULL", roomID, userID).
-		Update("left_at", now).Error
-}
-
-// GetActiveMembers 获取活跃成员列表
-func (r *gormRoomRepository) GetActiveMembers(ctx context.Context, roomID string) ([]*model.RoomMember, error) {
-	var members []*model.RoomMember
-	err := r.db.WithContext(ctx).
-		Where("room_id = ? AND left_at IS NULL", roomID).
-		Order("joined_at ASC").
-		Find(&members).Error
-	return members, err
 }
 
 // CountActiveMembers 统计活跃成员数量

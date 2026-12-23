@@ -28,11 +28,6 @@ func NewNeteasePlugin() *NeteasePlugin {
 	}
 }
 
-// GetSource 返回插件来源标识
-func (p *NeteasePlugin) GetSource() string {
-	return "netease"
-}
-
 // Search 搜索歌曲
 func (p *NeteasePlugin) Search(query string, limit int) ([]PluginSong, error) {
 	if limit <= 0 {
@@ -110,19 +105,4 @@ func (p *NeteasePlugin) GetDetail(songID string) (*PluginSong, error) {
 		HLSURL:   hlsURL,
 		Source:   "netease",
 	}, nil
-}
-
-// GetPlayURL 获取播放地址
-func (p *NeteasePlugin) GetPlayURL(songID string) (string, error) {
-	logger.Info("[NeteasePlugin] 获取播放地址", logger.String("songID", songID))
-
-	// 先尝试触发 HLS 流生成
-	_, err := p.client.GetSongURL(songID)
-	if err != nil {
-		logger.Warn("[NeteasePlugin] 获取原始URL失败", logger.ErrorField(err))
-		// 即使失败也返回 HLS 地址，让前端自己重试
-	}
-
-	// 返回 HLS 地址
-	return fmt.Sprintf("/streams/netease/%s/playlist.m3u8", songID), nil
 }

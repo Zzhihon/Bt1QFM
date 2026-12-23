@@ -23,11 +23,4 @@ type MusicPlugin interface {
 
 	// GetDetail 获取歌曲详情
 	GetDetail(songID string) (*PluginSong, error)
-
-	// GetPlayURL 获取播放地址
-	// 返回 HLS 流地址
-	GetPlayURL(songID string) (string, error)
-
-	// GetSource 获取插件来源标识
-	GetSource() string
 }

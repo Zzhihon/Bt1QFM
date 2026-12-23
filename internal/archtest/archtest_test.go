@@ -274,8 +274,9 @@ var externalInterfaceMethods = map[string]bool{
 //
 // make go-dead（deadcode）只检查函数可达性：不管类型；而类型只要流经反射（日志字段、JSON 编码），
 // 它的全部导出方法都被视为"经反射可达"而不报告。这里按名字做保守检查：
-// 生产代码里出现任何同名标识符（声明处除外）就算被引用，所以只会漏报、不会误报
-// ——唯一的例外是经接口调用的方法：模块内接口的方法名天然出现在接口声明里，模块外接口登记在 externalInterfaceMethods。
+// 生产代码里出现任何同名标识符（声明处除外）就算被引用，所以只会漏报、不会误报。
+// 接口里的方法声明也不算引用：模块内接口的方法同样要有调用点（经接口的调用 x.Method() 本身就是引用）；
+// 由模块外代码经接口调用的方法（http.Handler 等）登记在 externalInterfaceMethods。
 func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 	type decl struct{ pos, kind, name string }
 	var decls []decl
@@ -304,8 +305,18 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 			}
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && !declIdents[id] {
-				used[id.Name] = true
+			switch n := n.(type) {
+			case *ast.InterfaceType:
+				// 接口里声明方法不算使用：接口方法也要有调用点，否则实现与声明一起删掉
+				for _, m := range n.Methods.List {
+					for _, name := range m.Names {
+						declIdents[name] = true
+					}
+				}
+			case *ast.Ident:
+				if !declIdents[n] {
+					used[n.Name] = true
+				}
 			}
 			return true
 		})

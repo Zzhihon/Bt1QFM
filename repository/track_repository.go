@@ -17,12 +17,10 @@ type TrackRepository interface {
 	GetAllTracksByUserID(userID int64) ([]*model.Track, error)
 	UpdateTrackHLSPath(trackID int64, hlsPath string, duration float32) error
 	UpdateTrackCoverArtPath(trackID int64, coverPath string) error
-	GetTrackByUserIDAndFilePath(userID int64, filePath string) (*model.Track, error)
 	BeginTx() (*sql.Tx, error)
 	RollbackTx(tx *sql.Tx)
 	CommitTx(tx *sql.Tx) error
 	CreateTrackWithTx(tx *sql.Tx, track *model.Track) (int64, error)
-	DeleteTrackWithTx(tx *sql.Tx, trackID int64) error
 	UpdateTrackStatus(trackID int64, status string) error
 	UpdateTrackState(trackID int64, state int8) error
 }
@@ -143,13 +141,6 @@ func (r *mysqlTrackRepository) UpdateTrackCoverArtPath(trackID int64, coverPath 
 	return nil
 }
 
-// GetTrackByFilePath retrieves a track by its file path to check for existence.
-func (r *mysqlTrackRepository) GetTrackByUserIDAndFilePath(userID int64, filePath string) (*model.Track, error) {
-	// 由于file_path字段已被移除，这个方法需要重新实现
-	// 暂时返回nil表示未找到
-	return nil, nil
-}
-
 // BeginTx 开始一个新的事务
 func (r *mysqlTrackRepository) BeginTx() (*sql.Tx, error) {
 	return r.DB.Begin()
@@ -193,22 +184,6 @@ func (r *mysqlTrackRepository) CreateTrackWithTx(tx *sql.Tx, track *model.Track)
 	}
 	logger.Info("Track created with transaction", logger.Int64("trackId", id), logger.String("title", track.Title), logger.String("source", track.Source))
 	return id, nil
-}
-
-// DeleteTrackWithTx 在事务中删除曲目
-func (r *mysqlTrackRepository) DeleteTrackWithTx(tx *sql.Tx, trackID int64) error {
-	query := `DELETE FROM tracks WHERE id = ?`
-	stmt, err := tx.Prepare(query)
-	if err != nil {
-		return fmt.Errorf("failed to prepare statement for DeleteTrackWithTx: %w", err)
-	}
-	defer stmt.Close()
-
-	_, err = stmt.Exec(trackID)
-	if err != nil {
-		return fmt.Errorf("failed to execute DeleteTrackWithTx: %w", err)
-	}
-	return nil
 }
 
 // UpdateTrackStatus updates the processing status for a given track ID.

@@ -13,7 +13,6 @@ type ChatRepository interface {
 	// Session operations
 	GetOrCreateSession(userID int64) (*model.ChatSession, error)
 	GetSessionByUserID(userID int64) (*model.ChatSession, error)
-	DeleteSession(sessionID int64) error
 
 	// Message operations
 	CreateMessage(message *model.ChatMessage) (int64, error)
@@ -94,23 +93,6 @@ func (r *mysqlChatRepository) getSessionByID(sessionID int64) (*model.ChatSessio
 		return nil, fmt.Errorf("failed to scan session row for ID %d: %w", sessionID, err)
 	}
 	return session, nil
-}
-
-// DeleteSession deletes a session and all its messages.
-func (r *mysqlChatRepository) DeleteSession(sessionID int64) error {
-	// Messages will be automatically deleted due to CASCADE
-	query := "DELETE FROM chat_sessions WHERE id = ?"
-	stmt, err := r.db.Prepare(query)
-	if err != nil {
-		return fmt.Errorf("failed to prepare delete session statement: %w", err)
-	}
-	defer stmt.Close()
-
-	_, err = stmt.Exec(sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to execute delete session statement: %w", err)
-	}
-	return nil
 }
 
 // CreateMessage adds a new message to a session.

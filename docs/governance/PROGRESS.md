@@ -387,3 +387,18 @@ effect 依赖补上 `authToken`；保留的 `console.error`/`warn` 不再附带�
 新增 `TestTempCleanupSkipsStreamBeingReprocessed`。变异验证 3 项全部被捕获（清理不看处理中、保留状态、不清空目录）。
 
 **验证**：`make go-check` 退出码 0（本机，含 `go test -race`）。
+
+## 批次 13：接口方法也必须有调用点（2026-12-23）
+
+**问题**：批次 10 的 archtest 把模块内接口里的方法名当作"已使用"。于是"接口里声明了、有实现、但从没人调用"的方法全部漏网——
+`MusicPlugin.GetPlayURL` 就是一例：它"先尝试触发 HLS 流生成"的注释与实际不符（只调用 `GetSongURL`，白发两次上游请求并写一次库），且没有调用方。
+
+**改动**：archtest 不再把接口里的方法声明计为引用（经接口的调用 `x.Method()` 本身就是引用）。新报出的 8 个全部核实无调用方，连同接口声明一起删除：
+`MusicPlugin.GetPlayURL`/`GetSource`、`ChatRepository.DeleteSession`、`RoomRepository.UpdateMember`/`RemoveMember`/`GetActiveMembers`、
+`TrackRepository.GetTrackByUserIDAndFilePath`/`DeleteTrackWithTx`。
+
+`RemoveMember` 是唯一写 `left_at` 的地方，删除它不改变行为：`LeaveRoom` 明确"保留成员记录，方便重新加入"，从未调用它。
+
+**防回归**：变异验证——植入"接口 + 实现、无调用"的探针，测试失败。
+
+**验证**：`make go-check` 退出码 0（本机）。
