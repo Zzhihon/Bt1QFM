@@ -892,3 +892,43 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机）：`make go-check` 退出码 0。
 **未验证**：`handleMasterReport` → `preheatNext` 读 Redis 房间歌单这一段胶水代码（本机没有 Redis，房间 WebSocket 也没有端到端测试），靠代码阅读确认。
+
+## 批次 30：能否播放只由 playTrack 判断（2026-12-24）
+
+**问题**（T-WEB-17）：
+1. **四个组件在 `playTrack` 之外又各探测一遍流地址。**
+
+| 位置 | 探测 | 结果用途 |
+|---|---|---|
+| `Collections.handlePlaySong` | HEAD，最多 21 次、间隔 50 ms，状态必须是 200 | 通过后才调 `playTrack`，`playTrack` 再 HEAD 一次 |
+| `BotView.handlePlay` | GET（带 `cache: 'no-cache'`），最多 31 次、间隔 50 ms，检查 `#EXTM3U` | 通过后才调 `playTrack` |
+| `SongCard.handlePlay` | `playTrack` 之后再 GET 一次 | 只打日志 |
+| `TrackListItem.handlePlay` | `playTrack` 之后再 GET 一次 | 只打日志 |
+
+   后端对网易云播放列表的请求会按需下载、转码并等待（`handleNeteaseReprocess` 最多 30 s），返回 404 就是真的失败。50 ms 间隔的重试不会等到任何东西，每次重试还会让后端再触发一次上游处理。一首有版权限制的歌，在 `Collections` 点一次播放就会请求上游 22 次。
+2. **`playTrack` 的失败无人接住。** 它在失败时重新抛错，接口类型却写成 `(track: Track) => void`，所有调用方都不 await（逐个检查了 HEAD 中的调用方）。失败变成未处理的 Promise 拒绝，用户看不到任何提示，只有 `Collections`/`BotView` 靠自己的探测给出提示。
+3. `Collections` 里 NeteaseSong → Track 的转换写了三份；`utils/retry.ts` 的 `retryWithExponentialBackoff` 没有调用方。
+
+**改动**：
+- `playTrack(track): Promise<boolean>`：播放起来返回 true；被之后的切歌取代或无法播放时返回 false，不抛错。无法播放时打日志、置 `isPlaying=false`，并提示"无法播放《标题》"。被取代的调用不提示（批次 23 的序号机制）。
+- 四处探测删除：
+  - `Collections`/`BotView` 改为 `await playTrack(...)`，只负责按钮的加载状态与聊天消息；
+  - `BotView` 的流地址语义不变（仍用带 `backendUrl` 的 `url`）。
+- `Collections` 统一用 `convertSongToTrack`（移到 `handlePlaySong` 之前定义，避免依赖数组在初始化前引用）。
+- 删除 `retryWithExponentialBackoff`。`retryWithDelay` 仍被 `BotView` 添加到播放列表的请求使用。
+
+**防回归**（e2e，共 13 个用例）：
+- 拆出 `openPlaylistAndClickFirst`（打开曲库页、展开播放列表、点第一首），`openPlayingLocalTrack` 在它之上等待开始播放。
+- 新用例"流不存在的歌：提示无法播放，不留下未处理的异常"：本地歌曲 404 的流不存在，点它之后：
+  - 出现"无法播放《missing-track》"；
+  - `isPlaying` 为 false；
+  - 流地址只被探测一次；
+  - 页面没有异常。
+
+| 变异 | 结果 |
+|---|---|
+| 换回改动前的 `playTrack`（失败时抛错、不提示） | 失败：`弹出无法播放的提示` 等待超时 |
+| 保留提示但仍抛错 | 失败：`页面异常：Error: 播放失败` |
+
+**验证**（本机）：`make web-check` 退出码 0，`make web-e2e` 13/13 通过。
+**未验证**：`Collections`/`BotView` 的点播需要网易云 API（e2e 屏蔽了 `/api/*`），这两处靠类型检查与代码阅读确认。

@@ -7,7 +7,6 @@ import { usePlayer } from '../contexts/PlayerContext';
 import { useRoom } from '../contexts/RoomContext';
 import { useToast } from '../contexts/ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
-import { retryWithDelay } from '../utils/retry';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { streamPlaylistUrl } from '../utils/stream';
@@ -284,116 +283,6 @@ const Collections: React.FC = () => {
     return new Date(timestamp).toLocaleDateString('zh-CN');
   };
 
-  // 检查音频流是否可用
-  const checkStreamAvailability = useCallback(async (url: string): Promise<boolean> => {
-    try {
-      console.log('🔍 检查音频流可用性:', url);
-      const response = await fetch(url, { method: 'HEAD' });
-      const isAvailable = response.status === 200;
-      
-      if (!isAvailable) {
-        console.log('⚠️ 音频流不可用，状态码:', response.status);
-        if (response.status === 408) {
-          console.log('🔄 检测到处理超时，歌曲可能正在处理中');
-        }
-      } else {
-        console.log('✅ 音频流验证成功');
-      }
-      
-      return isAvailable;
-    } catch (error) {
-      console.error('❌ 检查音频流失败:', error);
-      return false;
-    }
-  }, []);
-
-  // 播放单首歌曲 - 带重试机制
-  const handlePlaySong = useCallback(async (song: NeteaseSong) => {
-    // 处理歌曲名称，优先使用主标题
-    const songTitle = song.mainTitle || song.name;
-    const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-    
-    const track = {
-      id: song.id,
-      neteaseId: song.id,
-      position: 0,
-      title: fullTitle,
-      artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
-      album: song.al?.name || 'Unknown Album',
-      coverArtPath: song.al?.picUrl || '',
-      duration: Math.floor((song.dt || 0) / 1000),
-      source: 'netease' as const,
-      hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
-    };
-    
-    console.log('🎵 开始播放歌曲，启用重试机制:', {
-      songId: song.id,
-      title: track.title,
-      url: track.hlsPlaylistUrl
-    });
-    setRetryingTrack(song.id);
-    
-    try {
-      // 使用重试机制检查音频流是否可用
-      await retryWithDelay(async () => {
-        console.log(`🔄 重试检查音频流: ${track.hlsPlaylistUrl}`);
-        const isAvailable = await checkStreamAvailability(track.hlsPlaylistUrl);
-        if (!isAvailable) {
-          console.log('🔄 音频流暂不可用，可能正在处理中，继续重试...');
-          throw new Error(`音频流不可用: ${track.hlsPlaylistUrl}`);
-        }
-        return true;
-      }, 20, 50); // 最多重试20次，每次间隔50ms
-      
-      // 音频流可用后触发播放
-      console.log('✅ 音频流验证成功，开始播放:', track.title);
-      playTrack(track);
-      
-    } catch (error) {
-      console.error('❌ 歌曲播放失败，音频流不可用:', error);
-      setError(`播放失败，音频流不可用: ${track.title}`);
-    } finally {
-      setRetryingTrack(null);
-    }
-  }, [playTrack, checkStreamAvailability]);
-
-  // 添加整个歌单到播放列表
-  const handleAddPlaylistToQueue = useCallback(async () => {
-    if (!selectedPlaylist) return;
-
-    const tracks = selectedPlaylist.playlist.tracks.map((song, index) => {
-      // 处理歌曲名称，优先使用主标题
-      const songTitle = song.mainTitle || song.name;
-      const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-
-      return {
-        id: song.id,
-        neteaseId: song.id,
-        position: index,
-        title: fullTitle,
-        artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
-        album: song.al?.name || 'Unknown Album',
-        coverArtPath: song.al?.picUrl || '',
-        duration: Math.floor((song.dt || 0) / 1000),
-        source: 'netease' as const,
-        hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
-      };
-    });
-
-    console.log('添加整个歌单到播放列表，歌曲数量:', tracks.length);
-    
-    try {
-      // 逐个添加歌曲，避免批量请求导致的问题
-      for (const track of tracks) {
-        await addToPlaylist(track);
-      }
-      console.log('✅ 成功添加整个歌单到播放列表');
-    } catch (error) {
-      console.error('❌ 添加歌单到播放列表失败:', error);
-      setError(`添加歌单失败: ${selectedPlaylist.playlist.name}`);
-    }
-  }, [selectedPlaylist, addToPlaylist]);
-
   // 将 NeteaseSong 转换为 Track 类型
   const convertSongToTrack = useCallback((song: NeteaseSong): Track => {
     const songTitle = song.mainTitle || song.name;
@@ -412,6 +301,36 @@ const Collections: React.FC = () => {
       hlsPlaylistUrl: streamPlaylistUrl('netease', song.id)
     };
   }, []);
+
+  // 播放单首歌曲：能否播放由 playTrack 判断（失败时它会提示），这里只负责按钮的加载状态
+  const handlePlaySong = useCallback(async (song: NeteaseSong) => {
+    setRetryingTrack(song.id);
+    try {
+      await playTrack(convertSongToTrack(song));
+    } finally {
+      setRetryingTrack(null);
+    }
+  }, [playTrack, convertSongToTrack]);
+
+  // 添加整个歌单到播放列表
+  const handleAddPlaylistToQueue = useCallback(async () => {
+    if (!selectedPlaylist) return;
+
+    const tracks = selectedPlaylist.playlist.tracks.map((song, position) => ({ ...convertSongToTrack(song), position }));
+
+    console.log('添加整个歌单到播放列表，歌曲数量:', tracks.length);
+    
+    try {
+      // 逐个添加歌曲，避免批量请求导致的问题
+      for (const track of tracks) {
+        await addToPlaylist(track);
+      }
+      console.log('✅ 成功添加整个歌单到播放列表');
+    } catch (error) {
+      console.error('❌ 添加歌单到播放列表失败:', error);
+      setError(`添加歌单失败: ${selectedPlaylist.playlist.name}`);
+    }
+  }, [selectedPlaylist, addToPlaylist, convertSongToTrack]);
 
   // 切换选择模式
   const toggleSelectMode = useCallback(() => {

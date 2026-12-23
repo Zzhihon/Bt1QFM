@@ -11,7 +11,8 @@ import { seekWhenLoaded, waitUntilPlayable } from '../utils/media';
 interface PlayerContextType {
   playerState: PlayerState;
   setPlayerState: React.Dispatch<React.SetStateAction<PlayerState>>;
-  playTrack: (track: Track) => void;
+  // 开始播放 track：播放起来返回 true；被之后的切歌取代、或无法播放（会弹出提示）返回 false。不会抛错
+  playTrack: (track: Track) => Promise<boolean>;
   togglePlayPause: () => void;
   handleNext: () => void;
   handlePrevious: () => void;
@@ -261,7 +262,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
   
   // 播放特定音乐
-  const playTrack = useCallback(async (track: Track) => {
+  const playTrack = useCallback(async (track: Track): Promise<boolean> => {
     const seq = ++playSeqRef.current;
     const superseded = () => seq !== playSeqRef.current;
     const audio = audioRef.current;
@@ -314,33 +315,34 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         if (!probe.ok) {
           throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
         }
-        if (superseded()) return;
-        if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return;
+        if (superseded()) return false;
+        if (!(await hlsAttachment.attach(audio, playUrl)) || superseded()) return false;
       } else {
         audio.src = playUrl;
       }
 
       await waitUntilPlayable(audio, 10000);
-      if (superseded()) return;
+      if (superseded()) return false;
       await audio.play();
-      if (superseded()) return;
+      if (superseded()) return false;
 
       setPlayerState(prevState => ({
         ...prevState,
         isPlaying: true
       }));
-
-    } catch (error: any) {
+      return true;
+    } catch (error) {
       // 被取代的调用失败（如等待超时）与当前播放无关
-      if (superseded()) return;
+      if (superseded()) return false;
+      console.error('播放失败:', track.title, error);
       setPlayerState(prevState => ({
         ...prevState,
         isPlaying: false
       }));
-
-      throw new Error(`播放失败: ${error.message}`);
+      addToast({ type: 'error', message: `无法播放《${track.title}》`, duration: 3000 });
+      return false;
     }
-  }, [hlsAttachment]);
+  }, [hlsAttachment, addToast]);
   
   // 随机选择一首歌
   const getRandomTrack = () => {

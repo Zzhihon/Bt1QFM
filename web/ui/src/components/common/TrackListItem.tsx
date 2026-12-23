@@ -23,24 +23,10 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onDelete
   // 判断是否当前播放
   const isPlaying = isSelected && playerState.isPlaying;
 
-  // 优化：点击时立即高亮，再异步 fetch m3u8
-  const handlePlay = async () => {
+  const handlePlay = () => {
     // 统一获取 track ID，支持不同的 ID 字段
     const trackId = track.id || track.trackId || (track as any).neteaseId;
-    const hlsUrl = track.hlsPlaylistUrl || streamPlaylistUrl('local', trackId);
-    // 1. 立即高亮
-    playTrack({ ...track, hlsPlaylistUrl: hlsUrl });
-    // 2. 后台请求
-    try {
-      const res = await fetch(hlsUrl, { method: 'GET' });
-      if (!res.ok) throw new Error('音频流初始化失败');
-      // 成功无需处理
-    } catch (err) {
-      // 可选：失败时回退或提示
-      // playTrack(null);
-      // addToast('无法播放该歌曲', 'error');
-      console.error('播放失败', err);
-    }
+    playTrack({ ...track, hlsPlaylistUrl: track.hlsPlaylistUrl || streamPlaylistUrl('local', trackId) });
   };
 
   const handleDeleteClick = (e: React.MouseEvent) => {

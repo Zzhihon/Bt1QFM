@@ -48,8 +48,8 @@ const ROOM_PLAYLIST = [
 const LOCAL_SHORT = { id: '1', title: 'room-local', artist: 'e2e', source: 'local' };
 const LOCAL_LONG = { id: '3', title: 'personal-long', artist: 'e2e', source: 'local' };
 
-// 以 tracks 为个人播放列表（顺序播放），从播放列表点第一首开始播放；记录派发的 player-song-change
-async function openPlayingLocalTrack(chrome, app, tracks) {
+// 以 tracks 为个人播放列表（顺序播放）打开曲库页，展开播放列表并点第一首；记录派发的 player-song-change
+async function openPlaylistAndClickFirst(chrome, app, tracks) {
   const playlist = tracks.map((track, position) => ({ ...track, position }));
   const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
   const page = await chrome.newPage({
@@ -62,7 +62,12 @@ async function openPlayingLocalTrack(chrome, app, tracks) {
   await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
   await page.waitFor(`document.querySelectorAll('[data-playlist-item] .cursor-pointer').length === ${playlist.length}`, '播放列表展开');
   await page.evaluate(`document.querySelector('[data-playlist-item] .cursor-pointer').click()`);
-  await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${playlist[0].title}'`, '开始播放第一首');
+  return page;
+}
+
+async function openPlayingLocalTrack(chrome, app, tracks) {
+  const page = await openPlaylistAndClickFirst(chrome, app, tracks);
+  await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${tracks[0].title}'`, '开始播放第一首');
   return page;
 }
 
@@ -247,6 +252,22 @@ const tests = [
       assert(changes.length === 0, `不应派发房间切歌事件，实际：${JSON.stringify(changes)}`);
       const roomHeads = backendLog.slice(since).filter((r) => r.path === '/streams/netease/2/playlist.m3u8');
       assert(roomHeads.length === 0, `不应请求房间歌单里的歌，实际 ${roomHeads.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '流不存在的歌：提示无法播放，不留下未处理的异常',
+    async run({ chrome, app, backendLog }) {
+      const since = backendLog.length;
+      const missing = { id: '404', title: 'missing-track', artist: 'e2e', source: 'local' };
+      const page = await openPlaylistAndClickFirst(chrome, app, [missing]);
+      await page.waitFor(`document.body.innerText.includes('无法播放《missing-track》')`, '弹出无法播放的提示');
+      await sleep(500);
+      const s = await page.evaluate(storedPlayer);
+      assert(!s.isPlaying, '无法播放时 isPlaying 应为 false');
+      const probes = backendLog.slice(since).filter((r) => r.path === '/streams/404/playlist.m3u8');
+      assert(probes.length === 1, `应只探测一次流地址，实际 ${probes.length} 次`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

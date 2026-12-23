@@ -58,18 +58,9 @@ const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAd
     source: song.source as 'netease' | 'local',
   });
 
-  const handlePlay = async () => {
-    const track = toTrack();
-    playTrack(track);
+  const handlePlay = () => {
+    playTrack(toTrack());
     onPlay?.();
-
-    // 后台请求初始化流
-    try {
-      const res = await fetch(song.hlsUrl, { method: 'GET' });
-      if (!res.ok) throw new Error('音频流初始化失败');
-    } catch (err) {
-      console.error('播放失败', err);
-    }
   };
 
   const handleAdd = () => {

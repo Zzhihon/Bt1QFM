@@ -225,78 +225,10 @@ const BotView: React.FC = () => {
       return;
     }
 
+    // 能否播放由 playTrack 判断（失败时它会弹出提示），这里只负责处理中状态与聊天消息
+    setProcessingSongs(prev => new Set([...prev, song.id]));
     try {
-      // 添加到处理中集合
-      setProcessingSongs(prev => new Set([...prev, song.id]));
-      console.log('📝 已添加到处理队列:', song.id);
-
-      // 确保艺术家是数组格式，正确处理
       const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-      console.log('👨‍🎤 艺术家信息处理:', { original: song.artists, processed: artistStr });
-
-      // 构建HLS流地址 - 使用动态后端URL
-      const hlsUrl = `${backendUrl}${streamPlaylistUrl('netease', song.id)}`;
-      const hlsPlaylistUrl = streamPlaylistUrl('netease', song.id);
-      
-      console.log('🔗 构建HLS URL:', {
-        backendUrl: backendUrl,
-        fullUrl: hlsUrl,
-        playlistUrl: hlsPlaylistUrl,
-        songId: song.id
-      });
-
-      // 显示处理开始提示
-      addToast({
-        type: 'info',
-        message: `正在准备播放: ${song.name}`,
-        duration: 3000,
-      });
-
-      // 使用 retryWithDelay 重试机制检查HLS流是否可用
-      console.log('🔍 使用重试机制检查HLS流可用性...');
-      
-      await retryWithDelay(async () => {
-        console.log(`🔄 检查HLS流: ${hlsUrl}`);
-        
-        const streamCheck = await fetch(hlsUrl, {
-          cache: 'no-cache'
-        });
-        
-        console.log('📊 HLS流检查结果:', {
-          requestUrl: hlsUrl,
-          status: streamCheck.status,
-          statusText: streamCheck.statusText,
-          headers: Object.fromEntries(streamCheck.headers.entries())
-        });
-        
-        if (!streamCheck.ok) {
-          // 根据不同的状态码提供不同的错误信息
-          if (streamCheck.status === 408) {
-            throw new Error('音频流处理超时，正在重试...');
-          } else if (streamCheck.status === 404) {
-            throw new Error('音频流还在准备中，正在重试...');
-          } else {
-            throw new Error(`音频流不可用 (${streamCheck.status})，正在重试...`);
-          }
-        }
-        
-        const content = await streamCheck.text();
-        console.log('📄 playlist.m3u8 内容长度:', content.length);
-        
-        if (content.length === 0) {
-          throw new Error('播放列表文件为空，音频流还在处理中...');
-        }
-        
-        if (!content.includes('#EXTM3U')) {
-          throw new Error('播放列表格式无效，正在重试...');
-        }
-        
-        console.log('✅ HLS流验证成功');
-        console.log('📄 playlist.m3u8 前100字符:', content.substring(0, 100));
-        return content;
-      }, 30, 50); // 最多重试30次，每次间隔50ms
-
-      // HLS流验证成功，构建播放轨道数据
       const trackData: Track = {
         id: song.id,
         neteaseId: song.id,
@@ -304,72 +236,23 @@ const BotView: React.FC = () => {
         artist: artistStr,
         album: song.album || '未知专辑',
         coverArtPath: song.coverUrl || song.picUrl || '',
-        url: hlsUrl,
-        hlsPlaylistUrl: hlsPlaylistUrl,
+        url: `${backendUrl}${streamPlaylistUrl('netease', song.id)}`,
+        hlsPlaylistUrl: streamPlaylistUrl('netease', song.id),
         position: 0,
         source: 'netease'
       };
-      
-      console.log('🎵 播放轨道数据:', trackData);
 
-      // 开始播放
-      console.log('▶️ 调用 playTrack...');
-      playTrack(trackData);
-      console.log('✅ playTrack 调用完成');
-
-      // 添加播放成功消息
-      const botMessage: Message = {
-        id: Date.now().toString(),
-        type: 'bot',
-        content: `正在播放: ${song.name}`,
-        timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, botMessage]);
-      console.log('💬 已添加播放消息到聊天');
-
-      // 显示播放成功提示
-      addToast({
-        type: 'success',
-        message: `开始播放: ${song.name}`,
-        duration: 2000,
-      });
-
-    } catch (error: any) {
-      console.error('❌ 播放失败:', {
-        error: error.message,
-        stack: error.stack,
-        songId: song.id,
-        songName: song.name,
-        backendUrl: backendUrl,
-        hlsUrl: `${backendUrl}${streamPlaylistUrl('netease', song.id)}`
-      });
-      
-      // 根据错误类型提供不同的提示
-      let errorMessage = '播放失败';
-      if (error.message.includes('重试')) {
-        errorMessage = '歌曲处理时间过长，请稍后再试';
-      } else if (error.message.includes('超时')) {
-        errorMessage = '歌曲处理超时，请重新尝试';
-      } else if (error.message.includes('处理中')) {
-        errorMessage = '歌曲正在处理中，请稍等片刻';
-      } else {
-        errorMessage = error.message || '播放失败';
+      addToast({ type: 'info', message: `正在准备播放: ${song.name}`, duration: 3000 });
+      const played = await playTrack(trackData);
+      if (played) {
+        addToast({ type: 'success', message: `开始播放: ${song.name}`, duration: 2000 });
       }
-      
-      addToast({
-        type: 'error',
-        message: errorMessage,
-        duration: 4000,
-      });
-      
-      // 添加错误消息到聊天
-      const errorMessage_chat: Message = {
+      setMessages(prev => [...prev, {
         id: Date.now().toString(),
         type: 'bot',
-        content: `播放失败: ${errorMessage}`,
+        content: played ? `正在播放: ${song.name}` : `播放失败: ${song.name}`,
         timestamp: new Date(),
-      };
-      setMessages(prev => [...prev, errorMessage_chat]);
+      }]);
     } finally {
       // 从处理中集合中移除
       setProcessingSongs(prev => {
