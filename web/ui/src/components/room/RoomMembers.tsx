@@ -16,11 +16,8 @@ import { RoomMemberOnline } from '../../types';
 const RoomMembers: React.FC = () => {
   const { currentUser } = useAuth();
   const { addToast } = useToast();
-  const { members, myMember, grantControl } = useRoom();
+  const { members, isOwner, grantControl } = useRoom();
   const [menuOpen, setMenuOpen] = useState<number | null>(null);
-
-  // 检查是否是房主
-  const isOwner = myMember?.role === 'owner';
 
   // 获取角色图标
   const getRoleIcon = (role: string) => {

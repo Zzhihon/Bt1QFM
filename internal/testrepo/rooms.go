@@ -110,6 +110,22 @@ func (r *Rooms) GrantControl(_ context.Context, roomID string, userID int64, can
 	return nil
 }
 
+// TransferOwner 与 MySQL 实现一样：改房间的 owner_id，原房主变成员并失去控制权限，新房主获得
+func (r *Rooms) TransferOwner(_ context.Context, roomID string, fromUserID, toUserID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rooms[roomID].OwnerID = toUserID
+	for _, m := range r.members[roomID] {
+		switch m.UserID {
+		case fromUserID:
+			m.Role, m.CanControl = model.RoomRoleMember, false
+		case toUserID:
+			m.Role, m.CanControl = model.RoomRoleOwner, true
+		}
+	}
+	return nil
+}
+
 func (r *Rooms) UpdateMemberMode(_ context.Context, roomID string, userID int64, mode string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

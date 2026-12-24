@@ -3587,3 +3587,37 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **审查的另两条**（都是低危，记为 T-WEB-54、T-WEB-55）：
 - `role_update` 之后 `isOwner` 与 `myMember.role` 不一致；
 - 心跳 e2e 失败时留下停住的连接。
+
+## 批次 92：房主身份只有一个来源，转让房主后一起听与切歌权限立即跟上（2026-12-24）
+
+**问题**（T-WEB-54，P3，批次 78–87 的独立审查发现，本批核实）：
+- 前端判断“我是房主”有两个来源：
+  - `RoomContext.isOwner` 按 `currentRoom.ownerId`，一起听（`useListenSync`）与 PlayerContext 用它；
+  - 歌单与成员面板按 `myMember.role === 'owner'`。
+- 转让房主时服务端（`TransferOwner`）在一个事务里改 `owner_id` 和两人的成员记录，然后只广播两条 `role_update {userId, role}`。前端按它改了 `myMember.role`（批次 84），但 `currentRoom.ownerId` 没有任何消息更新。后果：
+  - 新房主在歌单看到房主操作，一起听却仍当他是听众，不发 `master_report`；
+  - 原房主继续发，服务端按 `room.OwnerID` 丢弃，一起听的同步断开。
+- 事务同时把原房主的 `can_control` 改为 false、新房主的改为 true，`role_update` 却不带这一项：原房主转让前若有切歌权限，页面上仍显示可以切歌，操作被服务端拒绝。
+- 界面上的“转让房主”按钮已注释掉，直接发 WebSocket `transfer_owner` 或调 `POST /api/rooms/transfer` 时触发。
+
+**改动**：
+- 服务端：`broadcastRoleUpdate` 增加 `canControl`。`TransferOwner` 发出的两条分别是 `owner/true`、`member/false`，与仓库事务改的一致。只是新增字段，旧页面忽略它。
+- 前端：
+  - `isOwner = myMember?.role === 'owner'`。服务端判断切歌权限按的也是成员记录（`canControl` 看 `Role == owner || CanControl`），房主的成员记录自建房起就是 `owner`，离开房间不删成员记录，与 `owner_id` 由同一事务改。
+  - `memberChange` 处理 `role_update` 时一并改 `canControl`。
+  - `RoomMembers`、`RoomPlaylist` 改读 `isOwner`，不再各自比较 `role`。
+- `testrepo.Rooms` 增加 `TransferOwner`，与 MySQL 实现一样改房主与两人的成员记录。
+
+**测试**：
+- `core/room/presence_test.go` `TestTransferOwnerAnnouncesRoleAndControl`：两人都收到 `2: owner/true`、`1: member/false`，转让后 `canControl` 按新的成员记录判断。
+- e2e “房间里我的权限变了”改为按服务端顺序发两条带 `canControl` 的 `role_update`：
+  - 先听房主的歌并被授权；
+  - 成为房主后应上报 `master_report`、显示移除按钮；
+  - 转出房主后不再显示移除按钮。
+
+**验证**（本机 macOS）：
+- 旧代码回放：
+  - Go 用例放到旧的 `manager.go` 上失败（`role_update 应带 canControl，实际 {"role":"owner","userId":2}`）；
+  - e2e 放到旧的 `RoomContext.tsx`、`RoomMembers.tsx`、`RoomPlaylist.tsx` 上失败（“成为房主后上报播放进度”超时）；
+  - 只去掉前端的 `canControl` 补丁也失败（“转出房主后失去切歌权限”超时）。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。

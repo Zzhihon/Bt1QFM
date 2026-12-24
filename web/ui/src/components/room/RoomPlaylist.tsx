@@ -20,7 +20,7 @@ import { formatDuration } from '../../utils/duration';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
-  const { playlist, myMember, addSong, removeSong, reorderPlaylist } = useRoom();
+  const { playlist, myMember, isOwner, addSong, removeSong, reorderPlaylist } = useRoom();
   const { playRoomItem, playerState } = usePlayer();
   const [showAddModal, setShowAddModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -59,7 +59,7 @@ const RoomPlaylist: React.FC = () => {
   };
 
   // 检查是否可以控制
-  const canControl = myMember?.role === 'owner' || myMember?.canControl;
+  const canControl = isOwner || myMember?.canControl;
 
   // 搜索歌曲（调用网易云 API - 使用与 BotView 相同的方式）
   const handleSearch = async () => {

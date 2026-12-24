@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -253,5 +254,46 @@ func TestControlPermissionComesFromMemberRecord(t *testing.T) {
 	check(2, true)
 	if _, err := r.m.canControl(r.ctx, r.roomID, 9); err == nil {
 		t.Fatal("非成员应报“用户不在房间中”")
+	}
+}
+
+// 转让房主后，房间里每个人都收到两人新的角色与控制权限，服务端按新的成员记录判断谁能切歌：
+// 原来 role_update 只带角色，原房主的页面仍以为自己能切歌
+func TestTransferOwnerAnnouncesRoleAndControl(t *testing.T) {
+	r := newPresenceRoom(t, 10)
+	if err := r.join(2); err != nil {
+		t.Fatal(err)
+	}
+	clients := []*Client{r.connect(1, "owner"), r.connect(2, "member")}
+	if err := r.m.TransferOwner(r.ctx, r.roomID, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int64]string{2: "owner/true", 1: "member/false"}
+	for _, c := range clients {
+		got := map[int64]string{}
+		for len(got) < len(want) {
+			msg := nextMessage(t, c)
+			if msg.Type != MsgTypeRoleUpdate {
+				continue // 接入时的上线通知
+			}
+			var data struct {
+				UserID     int64  `json:"userId"`
+				Role       string `json:"role"`
+				CanControl *bool  `json:"canControl"`
+			}
+			if err := json.Unmarshal(msg.Data, &data); err != nil || data.CanControl == nil {
+				t.Fatalf("role_update 应带 canControl，实际 %s", msg.Data)
+			}
+			got[data.UserID] = fmt.Sprintf("%s/%v", data.Role, *data.CanControl)
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("用户 %d 收到的角色变化 %v，应为 %v", c.UserID, got, want)
+		}
+	}
+	for userID, can := range map[int64]bool{1: false, 2: true} {
+		if got, err := r.m.canControl(r.ctx, r.roomID, userID); err != nil || got != can {
+			t.Fatalf("转让后用户 %d 的控制权限 = %v（err %v），应为 %v", userID, got, err, can)
+		}
 	}
 }

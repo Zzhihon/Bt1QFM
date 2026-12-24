@@ -79,8 +79,9 @@ function memberChange(message: RoomWSMessage): MemberChange | null {
   if (!message.data) return null;
   switch (message.type) {
     case 'role_update': {
-      const { userId, role } = message.data as Pick<RoomMemberOnline, 'userId' | 'role'>;
-      return { userId, patch: { role } };
+      // 服务端转让房主时一并改了控制权限（新房主有、原房主没有），消息里带着
+      const { userId, role, canControl } = message.data as Pick<RoomMemberOnline, 'userId' | 'role' | 'canControl'>;
+      return { userId, patch: { role, canControl } };
     }
     case 'grant_control': {
       const { userId, canControl } = message.data as Pick<RoomMemberOnline, 'userId' | 'canControl'>;
@@ -273,8 +274,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     sendWSMessage('master_report', data);
   }, [sendWSMessage]);
 
-  // 计算是否是房主（不在房间里时不是：未登录时 currentRoom?.ownerId 与 currentUser?.id 都是 undefined）
-  const isOwner = !!currentRoom && currentRoom.ownerId === currentUser?.id;
+  // 是否是房主：按我的成员记录（服务端判断权限也按它），转让房主的 role_update 随即改它。
+  // 原来按 currentRoom.ownerId，没有任何消息更新它：转让后新房主的歌单显示房主操作，一起听却仍当他是听众、不上报播放进度
+  const isOwner = myMember?.role === 'owner';
 
   // 一起听的同步挂在这里而不是房间页：听歌模式跨页面保留，同步也要跨页面进行
   const { isSyncing, switchMode, handleMessage: handleListenMessage } = useListenSync({ currentRoom, myMember, isConnected, isOwner, postMode, reportMasterPlayback });

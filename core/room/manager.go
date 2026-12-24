@@ -326,9 +326,10 @@ func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUser
 		return fmt.Errorf("转让失败: %w", err)
 	}
 
-	// 广播角色变更
-	m.broadcastRoleUpdate(roomID, toUserID, model.RoomRoleOwner)
-	m.broadcastRoleUpdate(roomID, fromUserID, model.RoomRoleMember)
+	// 广播角色变更，带上 TransferOwner 一并改掉的控制权限（新房主有、原房主没有）：
+	// 原来只带角色，原房主的页面仍以为自己能切歌，操作被服务端拒绝
+	m.broadcastRoleUpdate(roomID, toUserID, model.RoomRoleOwner, true)
+	m.broadcastRoleUpdate(roomID, fromUserID, model.RoomRoleMember, false)
 
 	logger.Info("房主转让成功",
 		logger.String("roomId", roomID),
@@ -656,10 +657,11 @@ func (m *RoomManager) IsMember(ctx context.Context, roomID string, userID int64)
 
 // ========== 广播辅助方法 ==========
 
-func (m *RoomManager) broadcastRoleUpdate(roomID string, userID int64, role string) {
+func (m *RoomManager) broadcastRoleUpdate(roomID string, userID int64, role string, canControl bool) {
 	data, _ := json.Marshal(map[string]interface{}{
-		"userId": userID,
-		"role":   role,
+		"userId":     userID,
+		"role":       role,
+		"canControl": canControl,
 	})
 	msg := &WSMessage{
 		Type:   MsgTypeRoleUpdate,

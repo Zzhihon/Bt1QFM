@@ -960,10 +960,25 @@ const tests = [
       await page.waitFor(`${removable} > 0`, '被授权后立即显示移除按钮');
       control(user.id, { canControl: false });
       await page.waitFor(`${removable} === 0`, '被收回权限后不再显示移除按钮');
-      control(user.id, { role: 'owner' });
-      await page.waitFor(`${removable} > 0`, '成为房主后显示移除按钮');
-      control(user.id, { role: 'member' });
-      await page.waitFor(`${removable} === 0`, '不再是房主后不显示移除按钮');
+
+      // 转让房主：服务端按 TransferOwner 的顺序发两条 role_update，各带改后的控制权限（新房主有、原房主没有）
+      const transfer = (from, to) => {
+        control(to, { role: 'owner', canControl: true });
+        control(from, { role: 'member', canControl: false });
+      };
+      wsSend({ type: 'master_sync', data: { songId: '1', songName: 'room-local', artist: 'e2e', cover: '', duration: 3000, hlsUrl: '/streams/1/playlist.m3u8',
+        position: 0, isPlaying: false, serverTime: Date.now(), masterId: 2, masterName: 'owner' } });
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'room-local'`, '听众放房主的歌');
+      control(user.id, { canControl: true });
+      await page.waitFor(`${removable} > 0`, '再次被授权');
+      const beforeOwner = wsMessages.length;
+      transfer(2, user.id);
+      // 一起听按我是不是房主决定要不要上报播放进度：原来按 currentRoom.ownerId，转让后没有更新，新房主从不上报
+      await until(() => sentOfType(wsMessages.slice(beforeOwner), 'master_report').length > 0, '成为房主后上报播放进度');
+      assert(await page.evaluate(`${removable} > 0`), '成为房主后显示移除按钮');
+      transfer(user.id, 2);
+      // 原来 role_update 只带角色，转让前授予的切歌权限留在页面上
+      await page.waitFor(`${removable} === 0`, '转出房主后失去切歌权限，不显示移除按钮');
 
       // 断线期间被授权：错过了 grant_control，重连后的成员快照里我已有权限
       granted = true;
