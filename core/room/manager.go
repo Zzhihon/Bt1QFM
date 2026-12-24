@@ -524,11 +524,7 @@ func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int6
 	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
 		return m.cache.RemoveFromRoomPlaylist(ctx, roomID, position, songID)
 	})
-	if err != nil {
-		return fmt.Errorf("移除歌曲失败: %w", err)
-	}
-
-	return nil
+	return playlistChangeError(err, "移除歌曲失败")
 }
 
 // ReorderPlaylist 把第 fromIndex 首移到第 toIndex 首；songID 是发起者拖动的这首歌，见 cache.ReorderRoomPlaylist
@@ -542,11 +538,19 @@ func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID
 	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
 		return m.cache.ReorderRoomPlaylist(ctx, roomID, fromIndex, toIndex, songID)
 	})
-	if err != nil {
-		return fmt.Errorf("重排序歌单失败: %w", err)
-	}
+	return playlistChangeError(err, "重排序歌单失败")
+}
 
-	return nil
+// playlistChangeError 把删歌、排序的错误分成给用户看的“歌单已经变了”与内部错误（Redis）
+func playlistChangeError(err error, failure string) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, cache.ErrRoomPlaylistChanged):
+		return errPlaylistChanged
+	default:
+		return fmt.Errorf("%s: %w", failure, err)
+	}
 }
 
 // changePlaylist 在 playlistMu 下执行一次歌单改动，成功后把写入的歌单广播给全房间

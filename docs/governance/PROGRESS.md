@@ -4912,3 +4912,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 原有 e2e“本地曲目与网易云歌曲 ID 相同时……删的是当前歌时切到下一首”的替身在 DELETE 之后仍返回删除前的列表，与服务端不符（服务端已 `PurgeFromPlaylist`）。原来本地自己算删除后的列表，不受影响；现在以取回的列表为准，替身改成删除后不再返回这首，断言不变。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 94/94。`core/netease/client.go` 只改注释。
+
+## 批次 149：房间删歌、排序、授权改走 HTTP，按结果提示（T-ROOM-14）（2026-12-25）
+
+**问题**（批次 136 之后的前后端扫描，都指出）：房间歌单的删歌、拖动排序和房主授权经 WebSocket 发出，前端随即提示“已移除”“已调整歌曲顺序”“已授权”。服务端 `HandleMessage` 丢掉 `RemoveSong`、`ReorderPlaylist`、`GrantControl` 的错误，失败时什么都不回、不广播；拖动的本地顺序也不回滚，这一页就一直显示一个与服务端不同的歌单。批次 136 已把加歌改成 HTTP，这三个是同类问题。
+
+**改动**：
+- 服务端：
+  - 新增 `DELETE /api/rooms/{room_id}/playlist?position=&songId=`（`RemoveSongHandler`）与 `PUT /api/rooms/{room_id}/playlist`（`ReorderPlaylistHandler`，请求体 `fromIndex`、`toIndex`、`songId`），都经 `openMember`（成员、房间未解散）。`songId` 必填：新前端总会带上。
+  - `cache` 新增 `ErrRoomPlaylistChanged`：删歌时那个位置上没有歌或不是这首、排序时下标越界或不是这首，都包着它返回。`RoomManager` 的 `playlistChangeError` 把它变成给用户看的 `Conflict`（409“歌单已经变了，请按最新的歌单再试”），其余仍是内部错误（500）。没有切歌权限照旧是 403。
+  - WebSocket 的 `song_del`、`playlist_reorder`、`grant_control` 分支留给还没刷新的旧页面，记入 T-ROOM-12。
+- 前端：
+  - `RoomContext.removeSong`、`reorderPlaylist`、`grantControl` 改为 HTTP，返回 `Promise<boolean>`，共用 `sendRoomChange`。删歌、排序失败时重取房间歌单（排序先在本地调整，失败即恢复成服务端的顺序）。授权用已有的 `POST /api/rooms/control`（T-DEAD-04 原把它记为没有调用方）。
+  - `RoomPlaylist`、`RoomMembers` 按结果提示成功或失败。成员管理按钮加上 `aria-label="管理 <用户名>"`。
+
+**测试**：
+- `server`：新增 `TestRoomPlaylistRemoveAndReorderOverHTTP`，经真实路由与 Redis 走一遍：拖动成功、按过时的歌单拖动 409、越界 409、缺 `songId` 400、按过时的歌单删歌 409、没有权限的成员删歌与拖动 403；房主删歌、授权后成员删歌 200。每一步之后核对歌单。新路由自动进入 `TestRoomRoutesOnlyServeMembers` 的非成员检查。换回旧的四个后端文件复跑失败：拖动回 405。
+- e2e：原测试“删除时发送这首歌的位置与 songId”改为检查 `DELETE` 请求的地址、不再发 `song_del`。新增“房间歌单删歌与拖动排序经 HTTP 按结果提示……”（409 时提示失败、重取歌单、恢复顺序；200 时提示已调整；请求体与地址；不经 WebSocket）与“房主给成员授权经 HTTP 按结果提示……”（500 时提示失败、不提示已授权；200 时提示已授权；请求体）。
+  - 换回旧的 `RoomContext.tsx`、`RoomPlaylist.tsx`、`RoomMembers.tsx`（只给旧版补上新的 `aria-label`，免得因为找不到按钮而失败）复跑，三个都失败：没有 `DELETE` 请求；等不到失败提示（两个）。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 96/96。

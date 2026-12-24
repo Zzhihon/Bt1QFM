@@ -119,10 +119,13 @@ const RoomPlaylist: React.FC = () => {
     setSearchResults([]);
   };
 
-  // 删除歌曲
-  const handleRemoveSong = (item: RoomPlaylistItem) => {
-    removeSong(item);
-    addToast({ type: 'info', message: `已移除 "${item.name}"`, duration: 2000 });
+  // 删除歌曲：按服务端的结果提示（失败时 removeSong 已按服务端重取歌单）
+  const handleRemoveSong = async (item: RoomPlaylistItem) => {
+    if (await removeSong(item)) {
+      addToast({ type: 'info', message: `已移除 "${item.name}"`, duration: 2000 });
+    } else {
+      addToast({ type: 'error', message: `移除 "${item.name}" 失败，已按最新的歌单显示`, duration: 3000 });
+    }
   };
 
   // 点击播放歌曲（房主或有控制权限的用户可操作）
@@ -185,8 +188,10 @@ const RoomPlaylist: React.FC = () => {
     e.preventDefault();
     const fromIndex = draggedIndex;
     if (fromIndex !== null && fromIndex !== toIndex) {
-      reorderPlaylist(fromIndex, toIndex);
-      addToast({ type: 'info', message: '已调整歌曲顺序', duration: 1500 });
+      // 按服务端的结果提示（失败时 reorderPlaylist 已恢复成服务端的顺序）
+      reorderPlaylist(fromIndex, toIndex).then((ok) => addToast(ok
+        ? { type: 'info', message: '已调整歌曲顺序', duration: 1500 }
+        : { type: 'error', message: '调整顺序失败，已恢复成最新的歌单', duration: 3000 }));
     }
     setDraggedIndex(null);
     setDragOverIndex(null);

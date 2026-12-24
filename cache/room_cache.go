@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -134,6 +135,9 @@ func (c *RoomCache) GetRoomPlaylist(ctx context.Context, roomID string) ([]Playl
 	return c.roomPlaylist(roomID).read(ctx)
 }
 
+// ErrRoomPlaylistChanged：发起者看到的歌单已被别人改过（那个位置上没有歌、不是这首、下标越界），这次改动没有执行
+var ErrRoomPlaylistChanged = errors.New("room playlist changed")
+
 // RemoveFromRoomPlaylist 删掉房间歌单里位置为 position 的歌，返回删除后的歌单。
 // 按存下的位置找（改动前写入的歌单删歌后位置不连续，不能当下标用）。每次删歌都会重新编号：
 // 发起者看到的歌单若已被别人改过，同一个位置上可能已是另一首，所以 songID 对不上时不删。
@@ -142,10 +146,10 @@ func (c *RoomCache) RemoveFromRoomPlaylist(ctx context.Context, roomID string, p
 	return c.roomPlaylist(roomID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return item.Position == position })
 		if i < 0 {
-			return nil, fmt.Errorf("item not found at position %d", position)
+			return nil, fmt.Errorf("%w: item not found at position %d", ErrRoomPlaylistChanged, position)
 		}
 		if songID != "" && items[i].SongID != songID {
-			return nil, fmt.Errorf("playlist changed: position %d is %s, not %s", position, items[i].SongID, songID)
+			return nil, fmt.Errorf("%w: position %d is %s, not %s", ErrRoomPlaylistChanged, position, items[i].SongID, songID)
 		}
 		return slices.Delete(items, i, i+1), nil
 	})
@@ -156,10 +160,10 @@ func (c *RoomCache) RemoveFromRoomPlaylist(ctx context.Context, roomID string, p
 func (c *RoomCache) ReorderRoomPlaylist(ctx context.Context, roomID string, fromIndex, toIndex int, songID string) ([]PlaylistItem, error) {
 	return c.roomPlaylist(roomID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		if fromIndex < 0 || fromIndex >= len(items) || toIndex < 0 || toIndex >= len(items) {
-			return nil, fmt.Errorf("invalid index: fromIndex=%d, toIndex=%d, len=%d", fromIndex, toIndex, len(items))
+			return nil, fmt.Errorf("%w: fromIndex=%d, toIndex=%d, len=%d", ErrRoomPlaylistChanged, fromIndex, toIndex, len(items))
 		}
 		if songID != "" && items[fromIndex].SongID != songID {
-			return nil, fmt.Errorf("playlist changed: index %d is %s, not %s", fromIndex, items[fromIndex].SongID, songID)
+			return nil, fmt.Errorf("%w: index %d is %s, not %s", ErrRoomPlaylistChanged, fromIndex, items[fromIndex].SongID, songID)
 		}
 		item := items[fromIndex]
 		return slices.Insert(slices.Delete(items, fromIndex, fromIndex+1), toIndex, item), nil

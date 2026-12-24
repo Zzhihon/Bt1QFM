@@ -91,11 +91,11 @@ async function openPlayingLocalTrack(chrome, app, tracks, options) {
   return page;
 }
 
-// 在播放列表面板里把第 from 首拖到第 to 首。每个事件之间让出一帧：与真实拖动一样，
-// React 先提交 dragstart 记下的被拖动项，drop 才读得到它
-function dragPlaylistRow(page, from, to) {
+// 在播放列表面板（rows 为 [data-playlist-item]）或房间歌单（[draggable]）里把第 from 首拖到第 to 首。
+// 每个事件之间让出一帧：与真实拖动一样，React 先提交 dragstart 记下的被拖动项，drop 才读得到它
+function dragPlaylistRow(page, from, to, rowSelector = '[data-playlist-item]') {
   return page.evaluate(`(async () => {
-    const rows = [...document.querySelectorAll('[data-playlist-item]')];
+    const rows = [...document.querySelectorAll('${rowSelector}')];
     const dataTransfer = new DataTransfer();
     const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
     for (const [row, type] of [[rows[${from}], 'dragstart'], [rows[${to}], 'dragover'], [rows[${to}], 'drop'], [rows[${from}], 'dragend']]) {
@@ -1519,12 +1519,15 @@ const tests = [
     },
   },
   {
-    name: '房间歌单：按服务端发来的完整歌单显示，删除时发送这首歌的位置与 songId；旧版后端的增量消息让前端重新取歌单',
+    name: '房间歌单：按服务端发来的完整歌单显示，删除时经 HTTP 带上这首歌的位置与 songId；旧版后端的增量消息让前端重新取歌单',
     async run({ chrome, app, wsMessages, wsSend }) {
       const added = { songId: 'netease_4', name: 'room-added', artist: 'e2e', cover: '', duration: 5, position: 2 };
       let served = ROOM_PLAYLIST;
       let fetches = 0;
-      const page = await openListeningRoom(chrome, app, wsMessages, { roomPlaylist: () => { fetches++; return served; } });
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        roomPlaylist: () => { fetches++; return served; },
+        responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}/playlist?*`, body: {} }],
+      });
       const since = wsMessages.length;
       const rows = `[...document.querySelectorAll('button[aria-label="从房间歌单移除"]')].map((b) => b.closest('[draggable]').innerText)`;
       await page.waitFor(`${rows}.length === 2`, '显示进房时取到的 2 首歌');
@@ -1533,9 +1536,10 @@ const tests = [
       wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, added] });
       await page.waitFor(`${rows}.length === 3 && ${rows}[2].includes('room-added')`, '显示服务端歌单里新加的第 3 首');
       await page.evaluate(`[...document.querySelectorAll('button[aria-label="从房间歌单移除"]')].find((b) => b.closest('[draggable]').innerText.includes('room-added')).click()`);
-      await until(() => sentOfType(wsMessages.slice(since), 'song_del').length > 0, '发出删歌消息');
-      const sent = sentOfType(wsMessages.slice(since), 'song_del').map((m) => m.data);
-      assert(JSON.stringify(sent) === JSON.stringify([{ position: 2, songId: 'netease_4' }]), `应按位置 2 与 songId netease_4 删除，实际：${JSON.stringify(sent)}`);
+      await page.waitFor(`document.body.innerText.includes('已移除 "room-added"')`, '服务端删除成功后提示已移除');
+      const deletes = page.requests.filter((r) => r.method === 'DELETE').map((r) => new URL(r.url).pathname + new URL(r.url).search);
+      assert(JSON.stringify(deletes) === JSON.stringify([`/api/rooms/${ROOM_ID}/playlist?position=2&songId=netease_4`]), `应按位置 2 与 songId netease_4 删除，实际：${JSON.stringify(deletes)}`);
+      assert(sentOfType(wsMessages.slice(since), 'song_del').length === 0, '删歌不应再经 WebSocket 发出');
       wsSend({ type: 'playlist', roomId: ROOM_ID, data: ROOM_PLAYLIST });
       await page.waitFor(`${rows}.length === 2 && !${rows}.some((r) => r.includes('room-added'))`, '删除后显示服务端的 2 首歌');
 
@@ -1548,6 +1552,91 @@ const tests = [
       wsSend({ type: 'song_del', roomId: ROOM_ID, data: { position: 2 } });
       await page.waitFor(`${rows}.length === 2`, '收到旧版 song_del 后按重新取到的歌单显示 2 首');
       assert(fetches - fetchesBefore === 2, `两条增量消息应各重新取一次歌单，实际 ${fetches - fetchesBefore} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间歌单删歌与拖动排序经 HTTP 按结果提示：服务端拒绝（歌单已被别人改过）时提示失败，按服务端重取的歌单显示',
+    async run({ chrome, app, wsMessages }) {
+      let status = 409;
+      let fetches = 0;
+      const changes = []; // 删歌与排序请求：方法、路径与请求体
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        roomPlaylist: () => { fetches++; return ROOM_PLAYLIST; },
+        responses: [{
+          urlPattern: `*/api/rooms/${ROOM_ID}/playlist*`,
+          status: (url, method) => (method === 'GET' ? 200 : status),
+          body: (url, method) => {
+            if (method === 'GET') { fetches++; return ROOM_PLAYLIST; }
+            changes.push({ method, path: url.pathname + url.search });
+            return status === 200 ? {} : '歌单已经变了，请按最新的歌单再试';
+          },
+        }],
+      });
+      const since = wsMessages.length;
+      const rows = `[...document.querySelectorAll('[draggable]')].map((el) => el.innerText.includes('room-local') ? 'local' : 'netease')`;
+      await page.waitFor(`${rows}.join() === 'local,netease'`, '显示房间歌单');
+
+      let before = fetches;
+      await page.evaluate(`document.querySelector('button[aria-label="从房间歌单移除"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('移除 "room-local" 失败')`, '服务端拒绝删歌时提示失败');
+      await until(() => fetches > before, '删歌失败后重取房间歌单');
+      assert(!(await page.evaluate(`document.body.innerText.includes('已移除')`)), '删歌失败时不应提示已移除');
+
+      before = fetches;
+      await dragPlaylistRow(page, 0, 1, '[draggable]');
+      await page.waitFor(`document.body.innerText.includes('调整顺序失败')`, '服务端拒绝排序时提示失败');
+      await until(() => fetches > before, '排序失败后重取房间歌单');
+      await page.waitFor(`${rows}.join() === 'local,netease'`, '恢复成服务端的顺序');
+
+      status = 200;
+      await dragPlaylistRow(page, 0, 1, '[draggable]');
+      await page.waitFor(`document.body.innerText.includes('已调整歌曲顺序')`, '服务端执行后提示已调整');
+      const sent = changes.map((c) => `${c.method} ${c.path}`);
+      assert(JSON.stringify(sent) === JSON.stringify([
+        `DELETE /api/rooms/${ROOM_ID}/playlist?position=0&songId=local_1`,
+        `PUT /api/rooms/${ROOM_ID}/playlist`,
+        `PUT /api/rooms/${ROOM_ID}/playlist`,
+      ]), `删歌与排序请求：${JSON.stringify(sent)}`);
+      const puts = page.requests.filter((r) => r.method === 'PUT' && r.url.endsWith(`/api/rooms/${ROOM_ID}/playlist`)).map((r) => JSON.parse(r.postData));
+      assert(puts.every((b) => b.fromIndex === 0 && b.toIndex === 1 && b.songId === 'local_1'), `排序请求体：${JSON.stringify(puts)}`);
+      const viaSocket = ['song_del', 'playlist_reorder'].flatMap((type) => sentOfType(wsMessages.slice(since), type));
+      assert(viaSocket.length === 0, `删歌与排序不应再经 WebSocket 发出，实际 ${JSON.stringify(viaSocket)}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房主给成员授权经 HTTP 按结果提示：服务端失败时提示失败，不提示已授权',
+    async run({ chrome, app, wsMessages }) {
+      let status = 500;
+      const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
+      const guest = { userId: 5, username: 'guest', role: 'member', mode: 'chat', canControl: false, joinedAt: 0 };
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        responses: [
+          { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId: user.id, maxMembers: 10, status: 'active', members: [me, guest] } },
+          { urlPattern: '*/api/rooms/control', status: () => status, body: () => (status === 200 ? { message: '授权成功' } : '修改控制权限失败') },
+        ],
+      });
+      const since = wsMessages.length;
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('成员')).click()`);
+      const grant = async () => {
+        await page.waitFor(`!!document.querySelector('button[aria-label="管理 guest"]')`, '成员列表里有 guest 的管理按钮');
+        await page.evaluate(`document.querySelector('button[aria-label="管理 guest"]').click()`);
+        await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('授权控制播放'))`, '打开管理菜单');
+        await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('授权控制播放')).click()`);
+      };
+      await grant();
+      await page.waitFor(`document.body.innerText.includes('修改 guest 的控制权限失败')`, '服务端失败时提示失败');
+      assert(!(await page.evaluate(`document.body.innerText.includes('已授权 guest')`)), '失败时不应提示已授权');
+
+      status = 200;
+      await grant();
+      await page.waitFor(`document.body.innerText.includes('已授权 guest 控制播放')`, '服务端执行后提示已授权');
+      const posts = page.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/api/rooms/control')).map((r) => JSON.parse(r.postData));
+      assert(posts.length === 2 && posts.every((b) => b.roomId === ROOM_ID && b.targetUserId === 5 && b.canControl === true), `授权请求：${JSON.stringify(posts)}`);
+      assert(sentOfType(wsMessages.slice(since), 'grant_control').length === 0, '授权不应再经 WebSocket 发出');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

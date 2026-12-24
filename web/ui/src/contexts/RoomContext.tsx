@@ -54,14 +54,16 @@ interface RoomContextType {
   // 把一首歌加进房间歌单（转换见 trackToRoomSong），返回服务端是否加入成功；服务端随后把新歌单广播给全房间。
   // 只走 HTTP：原来当前房间经 WebSocket 的 song_add 发出就算成功，加不进去也提示“已添加”（批次 136）
   addSongToRoom: (roomId: string, track: Track) => Promise<boolean>;
-  removeSong: (item: RoomPlaylistItem) => void;
-  reorderPlaylist: (fromIndex: number, toIndex: number) => void; // 拖拽排序歌单
+  // 删歌与拖拽排序：返回服务端是否执行，失败时已按服务端重取歌单（歌单已被别人改过时服务端回 409，什么都不动）。
+  // 与加歌一样只走 HTTP：原来经 WebSocket 发出就提示成功，服务端出错时什么都不回（T-ROOM-14）
+  removeSong: (item: RoomPlaylistItem) => Promise<boolean>;
+  reorderPlaylist: (fromIndex: number, toIndex: number) => Promise<boolean>;
 
   // 聊天
   sendMessage: (content: string) => void;
 
-  // 权限管理
-  grantControl: (targetUserId: number, canControl: boolean) => void;
+  // 权限管理：返回服务端是否执行；成功后服务端把权限变化广播给全房间
+  grantControl: (targetUserId: number, canControl: boolean) => Promise<boolean>;
 }
 
 const RoomContext = createContext<RoomContextType | undefined>(undefined);
@@ -760,28 +762,51 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     resetRoom();
   }, [authToken, currentRoom, resetRoom]);
 
+  // 改动房间的 HTTP 请求：返回服务端是否执行。失败的原因（歌单已被别人改过、没有权限、网络）只记日志，调用方按结果提示
+  const sendRoomChange = useCallback(async (url: string, init: RequestInit): Promise<boolean> => {
+    try {
+      const response = await fetch(url, init);
+      if (!response.ok) console.error('[RoomContext] 房间改动失败:', init.method, url, response.status, await response.text());
+      return response.ok;
+    } catch (err) {
+      console.error('[RoomContext] 房间改动失败:', init.method, url, err);
+      return false;
+    }
+  }, []);
+
   // 歌单操作
-  // 删歌与拖拽排序都带上这首歌的 songId：发出时看到的歌单若已被别人改过、这个位置上已是另一首，服务端不动
-  const removeSong = useCallback((item: RoomPlaylistItem) => {
-    sendWSMessage('song_del', { position: item.position, songId: item.songId });
-  }, [sendWSMessage]);
+  // 删歌与拖拽排序都带上这首歌的 songId：发出时看到的歌单若已被别人改过、这个位置上已是另一首，服务端不动。
+  // 成功后服务端把写入的歌单广播给全房间；失败时重取，本地按服务端的歌单显示
+  const removeSong = useCallback(async (item: RoomPlaylistItem): Promise<boolean> => {
+    const roomId = currentRoom?.id;
+    if (!roomId) return false;
+    const query = new URLSearchParams({ position: String(item.position), songId: item.songId });
+    const ok = await sendRoomChange(`/api/rooms/${roomId}/playlist?${query}`, { method: 'DELETE' });
+    if (!ok) refreshRoomPlaylist(roomId);
+    return ok;
+  }, [currentRoom, sendRoomChange, refreshRoomPlaylist]);
 
-  // 歌单拖拽排序：先在本地调整，服务端随后发来写入后的歌单
-  const reorderPlaylist = useCallback((fromIndex: number, toIndex: number) => {
+  // 歌单拖拽排序：先在本地调整，失败时重取、恢复成服务端的顺序
+  const reorderPlaylist = useCallback(async (fromIndex: number, toIndex: number): Promise<boolean> => {
+    const roomId = currentRoom?.id;
     const moved = playlist[fromIndex];
-    if (fromIndex === toIndex || !moved) return;
+    if (!roomId || fromIndex === toIndex || !moved) return false;
 
-    // 先在本地更新 UI
     setPlaylist(prev => {
       const newList = [...prev];
       const [removed] = newList.splice(fromIndex, 1);
       newList.splice(toIndex, 0, removed);
-      // 更新 position 字段
       return newList.map((item, index) => ({ ...item, position: index }));
     });
 
-    sendWSMessage('playlist_reorder', { fromIndex, toIndex, songId: moved.songId });
-  }, [playlist, sendWSMessage]);
+    const ok = await sendRoomChange(`/api/rooms/${roomId}/playlist`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromIndex, toIndex, songId: moved.songId }),
+    });
+    if (!ok) refreshRoomPlaylist(roomId);
+    return ok;
+  }, [currentRoom, playlist, sendRoomChange, refreshRoomPlaylist]);
 
   // HTTP API 添加歌曲到指定房间（不需要 WebSocket 连接）
   const addSongToRoom = useCallback(async (roomId: string, track: Track): Promise<boolean> => {
@@ -824,9 +849,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [sendWSMessage]);
 
   // 权限管理
-  const grantControl = useCallback((targetUserId: number, canControl: boolean) => {
-    sendWSMessage('grant_control', { targetUserId, canControl });
-  }, [sendWSMessage]);
+  const grantControl = useCallback(async (targetUserId: number, canControl: boolean): Promise<boolean> => {
+    if (!currentRoom) return false;
+    return sendRoomChange('/api/rooms/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId: currentRoom.id, targetUserId, canControl }),
+    });
+  }, [currentRoom, sendRoomChange]);
 
   // 切歌同步（有权限用户切歌后发送）
   const sendSongChange = useCallback((data: Omit<SongChangeData, 'changedBy' | 'changedByName' | 'timestamp'>) => {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -380,6 +381,69 @@ func TestRoomErrorsMapToStatusCodes(t *testing.T) {
 		status, body := rr.do(t, tc.token, tc.method, tc.path, tc.body)
 		if status != tc.status || strings.TrimSpace(body) != tc.text {
 			t.Errorf("%s：应回 %d %q，实际 %d %q", tc.name, tc.status, tc.text, status, strings.TrimSpace(body))
+		}
+	}
+}
+
+// 回归 T-ROOM-14：删歌、拖动排序原来只经 WebSocket 发出，服务端出错时什么都不回，前端照样提示成功。
+// 现在经 HTTP 按结果回应：歌单已被别人改过回 409、什么都不动；没有切歌权限回 403；房主授权后可以删
+func TestRoomPlaylistRemoveAndReorderOverHTTP(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient)
+	ctx := context.Background()
+	roomID := fmt.Sprintf("room14-%d", time.Now().UnixNano()) // CI 的 Redis 是共用的
+	t.Cleanup(func() { cache.NewRoomCache().ClearRoom(ctx, roomID) })
+
+	const ownerID, memberID = 1, 2
+	repo := testrepo.NewRooms()
+	repo.AddRoom(roomID, ownerID, 10)
+	repo.AddMember(ctx, &model.RoomMember{RoomID: roomID, UserID: memberID, Role: model.RoomRoleMember, Mode: model.RoomModeChat})
+	rr := newRoomRoutes(t, repo)
+	owner, member := rr.token(t, ownerID, "owner"), rr.token(t, memberID, "member")
+	playlist := "/api/rooms/" + roomID + "/playlist"
+	songs := func() string {
+		t.Helper()
+		status, body := rr.do(t, owner, http.MethodGet, playlist, "")
+		if status != http.StatusOK {
+			t.Fatalf("取歌单：%d %s", status, body)
+		}
+		var items []cache.PlaylistItem
+		if err := json.Unmarshal([]byte(body), &items); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = fmt.Sprintf("%s@%d", item.SongID, item.Position)
+		}
+		return strings.Join(ids, ",")
+	}
+	for _, id := range []string{"netease_a", "netease_b", "netease_c"} {
+		if status, body := rr.do(t, owner, http.MethodPost, playlist, `{"songId":"`+id+`","name":"`+id+`"}`); status != http.StatusOK {
+			t.Fatalf("加歌 %s：%d %s", id, status, body)
+		}
+	}
+
+	for _, step := range []struct {
+		name, token, method, path, body string
+		status                          int
+		after                           string
+	}{
+		{"拖动第 0 首到第 2 首", owner, http.MethodPut, playlist, `{"fromIndex":0,"toIndex":2,"songId":"netease_a"}`, http.StatusOK, "netease_b@0,netease_c@1,netease_a@2"},
+		{"按过时的歌单拖动", owner, http.MethodPut, playlist, `{"fromIndex":0,"toIndex":1,"songId":"netease_a"}`, http.StatusConflict, "netease_b@0,netease_c@1,netease_a@2"},
+		{"拖动越界", owner, http.MethodPut, playlist, `{"fromIndex":0,"toIndex":9,"songId":"netease_b"}`, http.StatusConflict, "netease_b@0,netease_c@1,netease_a@2"},
+		{"拖动不带 songId", owner, http.MethodPut, playlist, `{"fromIndex":0,"toIndex":1}`, http.StatusBadRequest, "netease_b@0,netease_c@1,netease_a@2"},
+		{"按过时的歌单删歌", owner, http.MethodDelete, playlist + "?position=0&songId=netease_a", "", http.StatusConflict, "netease_b@0,netease_c@1,netease_a@2"},
+		{"删歌不带 songId", owner, http.MethodDelete, playlist + "?position=0", "", http.StatusBadRequest, "netease_b@0,netease_c@1,netease_a@2"},
+		{"没有切歌权限的成员删歌", member, http.MethodDelete, playlist + "?position=0&songId=netease_b", "", http.StatusForbidden, "netease_b@0,netease_c@1,netease_a@2"},
+		{"没有切歌权限的成员拖动", member, http.MethodPut, playlist, `{"fromIndex":0,"toIndex":1,"songId":"netease_b"}`, http.StatusForbidden, "netease_b@0,netease_c@1,netease_a@2"},
+		{"房主删第 2 首", owner, http.MethodDelete, playlist + "?position=2&songId=netease_a", "", http.StatusOK, "netease_b@0,netease_c@1"},
+		{"房主授权成员", owner, http.MethodPost, "/api/rooms/control", `{"roomId":"` + roomID + `","targetUserId":2,"canControl":true}`, http.StatusOK, "netease_b@0,netease_c@1"},
+		{"被授权的成员删第 0 首", member, http.MethodDelete, playlist + "?position=0&songId=netease_b", "", http.StatusOK, "netease_c@0"},
+	} {
+		if status, body := rr.do(t, step.token, step.method, step.path, step.body); status != step.status {
+			t.Errorf("%s：%d %s，want %d", step.name, status, strings.TrimSpace(body), step.status)
+		}
+		if got := songs(); got != step.after {
+			t.Fatalf("%s 之后歌单是 %s，want %s", step.name, got, step.after)
 		}
 	}
 }

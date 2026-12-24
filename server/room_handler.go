@@ -282,6 +282,53 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// RemoveSongHandler 处理 DELETE /api/rooms/{room_id}/playlist?position=&songId=：删掉歌单里位置为 position 的这首歌。
+// songId 是发起者看到的这首歌，歌单已被别人改过、那个位置上不是它时回 409，什么都不删
+func (h *RoomHandler) RemoveSongHandler(w http.ResponseWriter, r *http.Request) {
+	caller, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	position, err := strconv.Atoi(query.Get("position"))
+	songID := query.Get("songId")
+	if err != nil || songID == "" {
+		http.Error(w, "需要歌曲的位置 position 与 songId", http.StatusBadRequest)
+		return
+	}
+	if err := h.manager.RemoveSong(r.Context(), mux.Vars(r)["room_id"], caller.UserID, position, songID); err != nil {
+		writeRoomError(w, err, "移除歌曲失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "已移除"})
+}
+
+// ReorderPlaylistRequest 是 PUT /api/rooms/{room_id}/playlist 的请求体：把第 fromIndex 首移到第 toIndex 首，
+// songId 是发起者拖动的这首歌
+type ReorderPlaylistRequest struct {
+	FromIndex int    `json:"fromIndex"`
+	ToIndex   int    `json:"toIndex"`
+	SongID    string `json:"songId"`
+}
+
+// ReorderPlaylistHandler 处理 PUT /api/rooms/{room_id}/playlist：拖动排序。歌单已被别人改过时回 409，什么都不动
+func (h *RoomHandler) ReorderPlaylistHandler(w http.ResponseWriter, r *http.Request) {
+	caller, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	var req ReorderPlaylistRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.SongID == "" {
+		http.Error(w, "需要 fromIndex、toIndex 与 songId", http.StatusBadRequest)
+		return
+	}
+	if err := h.manager.ReorderPlaylist(r.Context(), mux.Vars(r)["room_id"], caller.UserID, req.FromIndex, req.ToIndex, req.SongID); err != nil {
+		writeRoomError(w, err, "调整歌曲顺序失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "已调整顺序"})
+}
+
 // SwitchModeRequest 切换模式请求
 type SwitchModeRequest struct {
 	RoomID string `json:"roomId"`
@@ -584,6 +631,8 @@ func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware
 	router.HandleFunc("/api/rooms/{room_id}", openMember(handler.GetRoomHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.GetPlaylistHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.AddSongHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.RemoveSongHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.ReorderPlaylistHandler)).Methods(http.MethodPut)
 	router.HandleFunc("/api/rooms/{room_id}/playback", openMember(handler.GetPlaybackHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/{room_id}/messages", openMember(handler.GetMessagesHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/mode", authMiddleware(handler.SwitchModeHandler)).Methods(http.MethodPost)
@@ -594,7 +643,7 @@ func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware
 	router.HandleFunc("/ws/room/{room_id}", member(handler.WebSocketHandler))
 
 	logger.Info("房间系统API端点注册完成",
-		logger.String("endpoints", "POST /api/rooms, GET /api/rooms/my, POST /api/rooms/join, POST /api/rooms/leave, POST /api/rooms/disband, GET /api/rooms/{id}, POST /api/rooms/{id}/playlist, WS /ws/room/{id}"))
+		logger.String("endpoints", "POST /api/rooms, GET /api/rooms/my, POST /api/rooms/join, POST /api/rooms/leave, POST /api/rooms/disband, GET /api/rooms/{id}, GET|POST|PUT|DELETE /api/rooms/{id}/playlist, WS /ws/room/{id}"))
 }
 
 // roomErrorStatus 是 core/room 给用户看的错误类别对应的状态码

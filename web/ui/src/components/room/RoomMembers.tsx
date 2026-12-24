@@ -38,15 +38,17 @@ const RoomMembers: React.FC = () => {
     );
   };
 
-  // 处理授权/取消授权控制
-  const handleToggleControl = (member: RoomMemberOnline) => {
-    grantControl(member.userId, !member.canControl);
+  // 处理授权/取消授权控制：按服务端的结果提示；成员列表里的权限随服务端广播的变化更新
+  const handleToggleControl = async (member: RoomMemberOnline) => {
     setMenuOpen(null);
+    const granting = !member.canControl;
+    if (!(await grantControl(member.userId, granting))) {
+      addToast({ type: 'error', message: `修改 ${member.username} 的控制权限失败，请重试`, duration: 3000 });
+      return;
+    }
     addToast({
       type: 'success',
-      message: member.canControl
-        ? `已取消 ${member.username} 的控制权限`
-        : `已授权 ${member.username} 控制播放`,
+      message: granting ? `已授权 ${member.username} 控制播放` : `已取消 ${member.username} 的控制权限`,
       duration: 3000,
     });
   };
@@ -138,6 +140,7 @@ const RoomMembers: React.FC = () => {
                 {canManage && (
                   <div className="relative">
                     <button
+                      aria-label={`管理 ${member.username}`}
                       onClick={() => setMenuOpen(menuOpen === member.userId ? null : member.userId)}
                       className="p-2 rounded-lg hover:bg-cyber-secondary/10 text-cyber-secondary hover:text-cyber-text transition-colors"
                     >
