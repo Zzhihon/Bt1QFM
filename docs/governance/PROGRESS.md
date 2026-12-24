@@ -3995,3 +3995,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 在 mac-air 的 MySQL 8.0.46 上用一条临时测试确认（只放在远端副本，跑完即删，未提交）：按仓库新建的库，`GetAnnouncements` 报 `Error 1146 (42S02): Table '….announcements' doesn't exist`，`GetOrCreateSession` 报 `….chat_sessions' doesn't exist`。
 - 表结构只能以生产库为准，记为 T-DB-04，写明了要在生产库执行的 `SHOW CREATE TABLE` 语句。
 
+## 批次 108：“全部加入播放列表”一次写完，取曲目失败不再清空播放列表（2026-12-24）
+
+**问题**（T-PERF-09）：`POST /api/playlist/all` 先清空播放列表，再逐首调用 `AddTrackToPlaylist`。
+- 每次加歌都读出整个列表来算位置：N 首要 N 次往返、约 N²/2 次 JSON 解析。期间读播放列表会看到加了一半的列表。
+- 先清空再取曲目：取曲目失败时，用户原来的播放列表已经没了，只剩空列表。
+
+这一项原来记为“等 T-DB-03 定下过期时间”。实际上原来逐首加入后，列表的过期时间是 24 小时（每次加歌都重设），整体替换时照样设 24 小时，行为不变，不必等。
+
+**改动**：
+- `cache.ReplacePlaylist(ctx, userID, items)`：经 `playlistStore.update` 一个事务替换整个列表，过期时间在同一事务里设置。`personalPlaylistTTL`（24 小时）由它与 `AddTrackToPlaylist` 共用，原来是写死的 `24*time.Hour`。
+- `AddAllTracksToPlaylistHandler`：先取曲目，再一次替换。替换失败回 500，不再“跳过失败的曲目”、返回部分成功的数量。响应形状不变（`message`、`count`）。
+
+**测试**：`server/playlist_all_test.go` 的 `TestAddAllTracksReplacesPlaylistAtOnce`（真实 Redis）：
+- 取曲目失败时回 500，原来的播放列表不动；
+- 成功时列表按曲库顺序换成全部曲目，TTL 在 23 到 24 小时之间。
+
+**验证**（本机）：
+- `GOTOOLCHAIN=local go test -count=1 -race -run TestAddAllTracksReplacesPlaylistAtOnce -v ./server` 通过。
+- 换回旧的 handler 复跑：取曲目失败后播放列表为 `[]`，测试失败。
+
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

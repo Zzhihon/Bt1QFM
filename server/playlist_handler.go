@@ -336,42 +336,27 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 	}
 	userID := caller.UserID
 
-	ctx := r.Context()
-
-	// 首先清空现有播放列表
-	if err := cache.ClearPlaylist(ctx, userID); err != nil {
-		logger.Error("加入全部歌曲前清空播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to clear existing playlist: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	// 获取用户的所有歌曲
+	// 先取曲目再替换：取不到时播放列表保持原样（原来先清空，取曲目失败就只剩一个空列表）
 	tracks, err := h.trackRepo.GetAllTracksByUserID(userID)
 	if err != nil {
 		logger.Error("获取用户歌曲失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, fmt.Sprintf("Failed to get user tracks: %v", err), http.StatusInternalServerError)
 		return
 	}
-
-	addedCount := 0
+	items := make([]cache.PlaylistItem, len(tracks))
 	for i, track := range tracks {
-		item := cache.PlaylistItem{
-			TrackID:  track.ID,
-			Title:    track.Title,
-			Artist:   track.Artist,
-			Album:    track.Album,
-			Position: i,
-		}
+		items[i] = cache.PlaylistItem{TrackID: track.ID, Title: track.Title, Artist: track.Artist, Album: track.Album}
+	}
 
-		if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
-			logger.Warn("加入播放列表失败，跳过该曲", logger.Int64("userId", userID), logger.Int64("trackId", track.ID), logger.ErrorField(err))
-			continue
-		}
-		addedCount++
+	// 一次写完：原来逐首加，N 首要 N 次往返、每次都读出整个列表算位置，期间读播放列表会看到加了一半的
+	if err := cache.ReplacePlaylist(r.Context(), userID, items); err != nil {
+		logger.Error("用全部歌曲替换播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
+		http.Error(w, fmt.Sprintf("Failed to replace playlist: %v", err), http.StatusInternalServerError)
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": fmt.Sprintf("Added %d tracks to playlist", addedCount),
-		"count":   addedCount,
+		"message": fmt.Sprintf("Added %d tracks to playlist", len(items)),
+		"count":   len(items),
 	})
 }

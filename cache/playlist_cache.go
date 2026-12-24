@@ -36,9 +36,21 @@ func GetPlaylistKey(userID int64) string {
 	return fmt.Sprintf("playlist:%d", userID)
 }
 
-// personalPlaylist 是用户的个人播放列表；整体重写时不设过期时间（与改动前一致，见 T-DB-03）
+// personalPlaylistTTL 是加歌与整体替换（ReplacePlaylist）时设的过期时间
+const personalPlaylistTTL = 24 * time.Hour
+
+// personalPlaylist 是用户的个人播放列表；删歌、移动、打乱时整体重写，不设过期时间（与改动前一致，见 T-DB-03）
 func personalPlaylist(userID int64) playlistStore {
 	return playlistStore{client: RedisClient, key: GetPlaylistKey(userID)}
+}
+
+// ReplacePlaylist 用 items 整体替换用户的播放列表，位置按 items 的顺序从 0 编号。
+// 一个事务写完，读播放列表的请求看不到写了一半的列表；过期时间与加歌时一样
+func ReplacePlaylist(ctx context.Context, userID int64, items []PlaylistItem) error {
+	store := personalPlaylist(userID)
+	store.ttl = personalPlaylistTTL
+	_, err := store.update(ctx, func([]PlaylistItem) ([]PlaylistItem, error) { return items, nil })
+	return err
 }
 
 // AddTrackToPlaylist 将歌曲添加到用户的播放列表中
@@ -76,8 +88,7 @@ func AddTrackToPlaylist(ctx context.Context, userID int64, item PlaylistItem) er
 		return fmt.Errorf("failed to add track to playlist: %w", err)
 	}
 
-	// 设置播放列表的过期时间，例如24小时
-	err = RedisClient.Expire(ctx, playlistKey, 24*time.Hour).Err()
+	err = RedisClient.Expire(ctx, playlistKey, personalPlaylistTTL).Err()
 	if err != nil {
 		return fmt.Errorf("failed to set playlist expiration: %w", err)
 	}
