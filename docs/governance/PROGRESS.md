@@ -3956,3 +3956,20 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 本机去掉删除时移出播放列表的那一步：播放列表里仍有这首。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（MySQL 测试在本机按规则跳过），e2e 76/76。
+
+## 批次 106：房间详情只读在线成员的记录（2026-12-24）
+
+**问题**（T-PERF-10）：`onlineMembers` 以 hub 里的连接为准列出在线成员，却先用 `ListMembers` 读出房间里所有没离开的成员记录，再在内存里挑出在线的几个。成员记录从不删除（T-SEC-D2），来过一次的人都会被读出来。进房与每次重连都要请求一次 `GET /api/rooms/{id}`。
+
+**改动**：
+- `RoomRepository.ListMembers(ctx, roomID, userIDs)`：加上 `user_id IN ?`，只取在线用户的记录。`onlineMembers` 传入此刻连接着的用户；没有连接时仍不查库。`internal/testrepo.Rooms` 同步按名单筛选。
+- 房间表的模型列表收进 `db.MigrateRoomTables()`，服务启动与 `internal/testmysql` 共用。`AutoMigrateModels` 只有这一个调用方，删掉。
+- `ConnectGormDB` 拆出 `OpenGormDB(dialector)`。服务按配置拼 DSN；`testmysql.Use` 在测试库已有的连接上打开 GORM（`mysql.New(mysql.Config{Conn: conn})`，按 GORM 文档的写法），连接配置只有一份。`Use` 现在同时建房间表，测试期间 `db.GormDB` 也指向测试库。
+
+**测试**：`repository/room_members_test.go` 的 `TestListMembersReturnsOnlyRequestedUsers`（真实 MySQL）。房间里有 1、2、3 号成员，以及已离开的 4 号；按 `[1, 3, 4]` 查询，只返回 1 和 3。
+
+**验证**：
+- mac-air 的 MySQL 8.0.46 上，`TEST_MYSQL_DSN="root:test@tcp(127.0.0.1:3306)/" go test -count=1 -v ./repository/`：三条真实 MySQL 测试都通过，退出码 0。
+- 在远端副本里把查询换回旧的（不按用户筛选）：返回 `[1 2 3]`，测试失败。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

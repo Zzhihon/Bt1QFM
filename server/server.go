@@ -71,8 +71,7 @@ func Start() {
 	defer db.CloseGormDB()
 	logger.Info("成功连接到 GORM 数据库")
 
-	// Auto migrate room models
-	if err := db.AutoMigrateModels(&model.Room{}, &model.RoomMember{}, &model.RoomMessage{}); err != nil {
+	if err := db.MigrateRoomTables(); err != nil {
 		logger.Fatal("房间模型迁移失败", logger.ErrorField(err))
 	}
 

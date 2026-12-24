@@ -15,10 +15,11 @@ import (
 	"Bt1QFM/internal/testenv"
 
 	"github.com/go-sql-driver/mysql"
+	gormmysql "gorm.io/driver/mysql"
 )
 
-// Use 为这个测试新建一个空库，用 db.InitDB 建表（与服务启动时同一份建表语句），
-// 测试期间让 db.DB 指向它并返回它；结束后删库、恢复 db.DB 原值。
+// Use 为这个测试新建一个空库，像服务启动时一样建表（db.InitDB 与 db.MigrateRoomTables），
+// 测试期间让 db.DB 与 db.GormDB 都连着它，返回 db.DB；结束后删库、恢复两者原值。
 // TEST_MYSQL_DSN 是不带库名的 DSN，如 root:test@tcp(127.0.0.1:3306)/；账号要能建库、删库。
 func Use(t *testing.T) *sql.DB {
 	t.Helper()
@@ -52,14 +53,20 @@ func Use(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatalf("连接测试库失败: %v", err)
 	}
-	prev := db.DB
+	prev, prevGorm := db.DB, db.GormDB
 	db.DB = conn
 	t.Cleanup(func() {
 		conn.Close()
-		db.DB = prev
+		db.DB, db.GormDB = prev, prevGorm
 	})
+	if err := db.OpenGormDB(gormmysql.New(gormmysql.Config{Conn: conn})); err != nil {
+		t.Fatalf("GORM 连接测试库失败: %v", err)
+	}
 	if err := db.InitDB(); err != nil {
 		t.Fatalf("建表失败: %v", err)
+	}
+	if err := db.MigrateRoomTables(); err != nil {
+		t.Fatalf("建房间表失败: %v", err)
 	}
 	return conn
 }

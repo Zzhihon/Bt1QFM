@@ -88,11 +88,14 @@ func (r *Rooms) GetMember(_ context.Context, roomID string, userID int64) (*mode
 	return &copied, nil
 }
 
-func (r *Rooms) ListMembers(_ context.Context, roomID string) ([]*model.RoomMember, error) {
+func (r *Rooms) ListMembers(_ context.Context, roomID string, userIDs []int64) ([]*model.RoomMember, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]*model.RoomMember, 0, len(r.members[roomID]))
+	out := make([]*model.RoomMember, 0, len(userIDs))
 	for _, m := range r.members[roomID] {
+		if !slices.Contains(userIDs, m.UserID) {
+			continue
+		}
 		copied := *m
 		out = append(out, &copied)
 	}

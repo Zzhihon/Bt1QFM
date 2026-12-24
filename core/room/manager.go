@@ -265,7 +265,11 @@ func (m *RoomManager) onlineMembers(ctx context.Context, roomID string) ([]model
 	if len(clients) == 0 {
 		return []model.RoomMemberOnline{}, nil
 	}
-	records, err := m.repo.ListMembers(ctx, roomID)
+	userIDs := make([]int64, len(clients))
+	for i, c := range clients {
+		userIDs[i] = c.UserID
+	}
+	records, err := m.repo.ListMembers(ctx, roomID, userIDs)
 	if err != nil {
 		return nil, err
 	}
