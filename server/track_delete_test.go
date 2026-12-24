@@ -49,7 +49,7 @@ func TestDeletedTrackLeavesOwnersPlaylist(t *testing.T) {
 
 	del := func(id string) int {
 		r := httptest.NewRequest(http.MethodDelete, "/api/tracks/"+id, nil)
-		r = mux.SetURLVars(r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: userID, Username: "e2e"})), map[string]string{"id": id})
+		r = mux.SetURLVars(r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: userID})), map[string]string{"id": id})
 		w := httptest.NewRecorder()
 		h.DeleteTrackHandler(w, r)
 		return w.Code

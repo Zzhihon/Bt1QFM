@@ -146,7 +146,7 @@ func postTrack(t *testing.T, h *APIHandler, contentType string, audioBytes []byt
 
 	req := httptest.NewRequest(http.MethodPost, "/api/upload", &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9}))
 	rec := httptest.NewRecorder()
 	h.UploadTrackHandler(rec, req)
 	return rec
@@ -293,7 +293,7 @@ func postAlbumTracks(t *testing.T, h *APIHandler, files ...uploadFile) *httptest
 	form.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/albums/upload-tracks", &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9}))
 	rec := httptest.NewRecorder()
 	h.UploadTracksToAlbumHandler(rec, req)
 	return rec

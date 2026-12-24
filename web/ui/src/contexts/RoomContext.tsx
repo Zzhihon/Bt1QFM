@@ -551,7 +551,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     console.log('正在连接 WebSocket...', reconnectAttemptsRef.current > 0 ? `(重连 #${reconnectAttemptsRef.current})` : '');
 
-    const ws = new WebSocket(wsUrl(`/ws/room/${roomId}?userId=${currentUser.id}&username=${encodeURIComponent(currentUser.username)}&token=${authToken}`));
+    const ws = new WebSocket(wsUrl(`/ws/room/${roomId}?userId=${currentUser.id}&token=${authToken}`));
     wsRef.current = ws;
 
     // 这条连接断开后的处理：onclose 与心跳超时共用

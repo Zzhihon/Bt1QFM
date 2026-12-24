@@ -47,7 +47,7 @@ func NewRoomManager(repo repository.RoomRepository, roomCache *cache.RoomCache, 
 // ========== 房间管理 ==========
 
 // CreateRoom 创建房间
-func (m *RoomManager) CreateRoom(ctx context.Context, ownerID int64, ownerName string, roomName string) (*model.Room, error) {
+func (m *RoomManager) CreateRoom(ctx context.Context, ownerID int64, roomName string) (*model.Room, error) {
 	// 生成唯一房间ID
 	roomID, err := m.generateUniqueRoomID(ctx)
 	if err != nil {
@@ -111,7 +111,7 @@ func (m *RoomManager) generateUniqueRoomID(ctx context.Context) (string, error) 
 }
 
 // JoinRoom 加入房间
-func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64, username string) (*model.Room, *model.RoomMember, error) {
+func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64) (*model.Room, *model.RoomMember, error) {
 	// 获取房间
 	room, err := m.repo.GetByID(ctx, roomID)
 	if err != nil {
@@ -149,8 +149,7 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 	// 上线由随后接入的 WebSocket 宣布（见 RoomHub.registerClient）
 	logger.Info("用户加入房间",
 		logger.String("roomId", roomID),
-		logger.Int64("userId", userID),
-		logger.String("username", username))
+		logger.Int64("userId", userID))
 
 	return room, member, nil
 }

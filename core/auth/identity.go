@@ -2,10 +2,10 @@ package auth
 
 import "context"
 
-// Identity 是一次请求经过认证后的用户身份。
+// Identity 是一次请求经过认证后的用户身份：只有用户 ID。
+// 用户名会被改掉，要显示时按 ID 从库里读（T-REL-31）：令牌 7 天有效，里面的用户名在改名后就过时了。
 type Identity struct {
-	UserID   int64
-	Username string
+	UserID int64
 }
 
 // adminUserID 是唯一的管理员判定规则：用户 ID 为 1 的账号（最早创建的账号）是管理员。

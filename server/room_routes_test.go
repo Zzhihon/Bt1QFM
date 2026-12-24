@@ -32,6 +32,7 @@ type roomRoutes struct {
 	srv    *httptest.Server
 	hub    *room.RoomHub
 	tokens *auth.Tokens
+	users  *testrepo.Users
 }
 
 func newRoomRoutes(t *testing.T, repo repository.RoomRepository) *roomRoutes {
@@ -43,15 +44,18 @@ func newRoomRoutes(t *testing.T, repo repository.RoomRepository) *roomRoutes {
 	tokens := auth.NewTokens("test-secret")
 	router := mux.NewRouter()
 	manager := room.NewRoomManager(repo, cache.NewRoomCache(), hub, nil, nil)
-	RegisterRoomRoutes(router, NewRoomHandler(manager), authenticator{tokens: tokens}.Require)
+	users := testrepo.NewUsers()
+	RegisterRoomRoutes(router, NewRoomHandler(manager, users), authenticator{tokens: tokens}.Require)
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
-	return &roomRoutes{router: router, srv: srv, hub: hub, tokens: tokens}
+	return &roomRoutes{router: router, srv: srv, hub: hub, tokens: tokens, users: users}
 }
 
+// token 为用户签发令牌，同时把这个用户写进用户表（用户名与令牌里的相同）
 func (rr *roomRoutes) token(t *testing.T, userID int64, username string) string {
 	t.Helper()
-	token, err := rr.tokens.Issue(auth.Identity{UserID: userID, Username: username})
+	rr.users.Put(model.User{ID: userID, Username: username})
+	token, err := rr.tokens.Issue(userID, username)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +184,59 @@ func TestRoomRoutesOnlyServeMembers(t *testing.T) {
 	}
 	if rr.hub.GetClient(roomID, ownerID) == nil {
 		t.Fatal("成员的连接没有注册进房间")
+	}
+}
+
+// 回归 T-REL-31：令牌 7 天有效，里面的用户名在改名后就过时了。接入房间时按 ID 从库里读用户名：
+// 别人收到的上线广播、房间信息里的在线成员都是改过的名字，不是令牌里的旧名字
+func TestRoomShowsRenamedUserByCurrentName(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient)
+	ctx := context.Background()
+	roomID := fmt.Sprintf("rel31-%d", time.Now().UnixNano()) // CI 的 Redis 是共用的
+	t.Cleanup(func() { cache.NewRoomCache().ClearRoom(ctx, roomID) })
+
+	const ownerID, renamedID = 1, 2
+	repo := testrepo.NewRooms()
+	repo.AddRoom(roomID, ownerID, 10)
+	repo.AddMember(ctx, &model.RoomMember{RoomID: roomID, UserID: renamedID, Role: model.RoomRoleMember, Mode: model.RoomModeChat, JoinedAt: time.Now()})
+	rr := newRoomRoutes(t, repo)
+	owner := rr.token(t, ownerID, "owner")
+	renamed := rr.token(t, renamedID, "old-name")
+	rr.users.Put(model.User{ID: renamedID, Username: "new-name"}) // 登录之后改了名
+
+	watcher, status, err := rr.dial(owner, roomID, "")
+	if err != nil {
+		t.Fatalf("房主接入失败：status=%d err=%v", status, err)
+	}
+	defer watcher.Close()
+	readUntil := func(conn *websocket.Conn, msgType room.MessageType) room.WSMessage {
+		t.Helper()
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			var msg room.WSMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				t.Fatalf("等 %s 消息：%v", msgType, err)
+			}
+			if msg.Type == msgType {
+				return msg
+			}
+		}
+	}
+	readUntil(watcher, room.MsgTypeConnectionState)
+
+	conn, status, err := rr.dial(renamed, roomID, "")
+	if err != nil {
+		t.Fatalf("改名的成员接入失败：status=%d err=%v", status, err)
+	}
+	defer conn.Close()
+	readUntil(conn, room.MsgTypeConnectionState)
+
+	if join := readUntil(watcher, room.MsgTypeJoin); join.UserID != renamedID || join.Username != "new-name" {
+		t.Errorf("上线广播：userId=%d username=%q，应为 %d new-name", join.UserID, join.Username, renamedID)
+	}
+	_, body := rr.do(t, owner, http.MethodGet, "/api/rooms/"+roomID, "")
+	if !strings.Contains(body, `"username":"new-name"`) || strings.Contains(body, "old-name") {
+		t.Errorf("房间信息里的在线成员应是改过的名字：%s", body)
 	}
 }
 

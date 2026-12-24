@@ -22,7 +22,7 @@ func TestPlaylistPutIsRouted(t *testing.T) {
 	ctx := context.Background()
 	tokens := auth.NewTokens("test-secret")
 	userID := time.Now().UnixNano()
-	token, err := tokens.Issue(auth.Identity{UserID: userID, Username: "dave"})
+	token, err := tokens.Issue(userID, "dave")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestPlaylistPutIsRouted(t *testing.T) {
 func TestPlaylistFailureDoesNotLeakTheRedisAddress(t *testing.T) {
 	testredis.Unreachable(t, &cache.RedisClient)
 	tokens := auth.NewTokens("test-secret")
-	token, err := tokens.Issue(auth.Identity{UserID: 7, Username: "dave"})
+	token, err := tokens.Issue(7, "dave")
 	if err != nil {
 		t.Fatal(err)
 	}

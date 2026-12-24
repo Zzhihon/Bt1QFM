@@ -13,9 +13,9 @@ import (
 
 func TestIssueParseRoundTrip(t *testing.T) {
 	tokens := NewTokens("test-secret")
-	want := Identity{UserID: 42, Username: "alice"}
+	want := Identity{UserID: 42}
 
-	token, err := tokens.Issue(want)
+	token, err := tokens.Issue(42, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestLegacyTokenStillAcceptedWithoutConfiguredSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy token rejected: %v", err)
 	}
-	if got != (Identity{UserID: 7, Username: "bob"}) {
+	if got != (Identity{UserID: 7}) {
 		t.Fatalf("got %+v", got)
 	}
 
@@ -56,7 +56,7 @@ func TestLegacyTokenStillAcceptedWithoutConfiguredSecret(t *testing.T) {
 }
 
 func TestClaimFieldNamesAreStable(t *testing.T) {
-	token, err := NewTokens("s").Issue(Identity{UserID: 1, Username: "root"})
+	token, err := NewTokens("s").Issue(1, "root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestParseRejectsBadTokens(t *testing.T) {
 		"user_id": 1, "username": "x", "exp": time.Now().Add(-time.Minute).Unix(),
 	})
 	expiredToken, _ := expired.SignedString([]byte("s"))
-	good, _ := tokens.Issue(Identity{UserID: 1, Username: "x"})
+	good, _ := tokens.Issue(1, "x")
 
 	cases := map[string]string{
 		"empty":    "",

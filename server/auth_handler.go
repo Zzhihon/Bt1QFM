@@ -72,7 +72,7 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.tokens.Issue(auth.Identity{UserID: user.ID, Username: user.Username})
+	token, err := h.tokens.Issue(user.ID, user.Username)
 	if err != nil {
 		logger.Error("[Login] 生成Token失败", logger.ErrorField(err))
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -133,7 +133,7 @@ func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.tokens.Issue(auth.Identity{UserID: created.ID, Username: created.Username})
+	token, err := h.tokens.Issue(created.ID, created.Username)
 	if err != nil {
 		http.Error(w, "Failed to generate token", http.StatusInternalServerError)
 		return

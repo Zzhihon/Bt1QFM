@@ -52,7 +52,7 @@ func TestRegisterLoginAndProfileReturnTheSameUser(t *testing.T) {
 	loggedIn := post(authH.LoginHandler, `{"username":"alice","password":"pw"}`)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/user/profile", nil)
-	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: id, Username: "alice"}))
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: id}))
 	w := httptest.NewRecorder()
 	userH.GetUserProfileHandler(w, r)
 	var profile struct {
@@ -97,7 +97,7 @@ func TestProfileUpdate(t *testing.T) {
 	}
 	put := func(body string) int {
 		r := httptest.NewRequest(http.MethodPut, "/api/user/profile", strings.NewReader(body))
-		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: bob.ID, Username: "bob"}))
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: bob.ID}))
 		w := httptest.NewRecorder()
 		h.UpdateUserProfileHandler(w, r)
 		return w.Code

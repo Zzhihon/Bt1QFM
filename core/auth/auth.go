@@ -37,6 +37,7 @@ func VerifyPassword(password, hash string) bool {
 }
 
 // claims 的 JSON 字段名是已签发 token 的线上契约，不能改。
+// username 只写不读：回滚到旧版本时，旧版本仍从令牌里取用户名显示；本版本的身份只认 user_id。
 type claims struct {
 	UserID   int64  `json:"user_id"`
 	Username string `json:"username"`
@@ -59,11 +60,11 @@ func NewTokens(secret string) *Tokens {
 }
 
 // Issue 为用户签发 token。
-func (t *Tokens) Issue(id Identity) (string, error) {
+func (t *Tokens) Issue(userID int64, username string) (string, error) {
 	now := time.Now()
 	c := claims{
-		UserID:   id.UserID,
-		Username: id.Username,
+		UserID:   userID,
+		Username: username,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(tokenTTL)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -91,5 +92,5 @@ func (t *Tokens) Parse(token string) (Identity, error) {
 	if err != nil || !parsed.Valid {
 		return Identity{}, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-	return Identity{UserID: c.UserID, Username: c.Username}, nil
+	return Identity{UserID: c.UserID}, nil
 }

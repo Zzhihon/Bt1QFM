@@ -133,7 +133,7 @@ func (r *presenceRoom) connect(userID int64, name string) *Client {
 }
 
 func (r *presenceRoom) join(userID int64) error {
-	_, _, err := r.m.JoinRoom(r.ctx, r.roomID, userID, fmt.Sprint(userID))
+	_, _, err := r.m.JoinRoom(r.ctx, r.roomID, userID)
 	return err
 }
 

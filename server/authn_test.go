@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,7 +19,7 @@ import (
 func newTestAuth(t *testing.T) (authenticator, string) {
 	t.Helper()
 	tokens := auth.NewTokens("test-secret")
-	token, err := tokens.Issue(auth.Identity{UserID: 9, Username: "carol"})
+	token, err := tokens.Issue(9, "carol")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func echoIdentity(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	w.Header().Set("X-User", caller.Username)
+	w.Header().Set("X-User", strconv.FormatInt(caller.UserID, 10))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -44,7 +45,7 @@ func TestRequire(t *testing.T) {
 		want     int
 		wantUser string
 	}{
-		{"bearer header", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }, http.StatusNoContent, "carol"},
+		{"bearer header", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }, http.StatusNoContent, "9"},
 		{"missing", func(*http.Request) {}, http.StatusUnauthorized, ""},
 		{"wrong scheme", func(r *http.Request) { r.Header.Set("Authorization", "Token "+token) }, http.StatusUnauthorized, ""},
 		{"bad token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer nope") }, http.StatusUnauthorized, ""},
@@ -54,7 +55,7 @@ func TestRequire(t *testing.T) {
 			r.URL.RawQuery = "token=" + token
 			r.Header.Set("Connection", "Upgrade")
 			r.Header.Set("Upgrade", "websocket")
-		}, http.StatusNoContent, "carol"},
+		}, http.StatusNoContent, "9"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,7 +77,7 @@ func TestRoomWebSocketRejectsImpersonation(t *testing.T) {
 	router := mux.NewRouter()
 	repo := testrepo.NewRooms()
 	repo.AddMember(context.Background(), &model.RoomMember{RoomID: "abc", UserID: 9, Mode: model.RoomModeChat})
-	RegisterRoomRoutes(router, NewRoomHandler(room.NewRoomManager(repo, nil, nil, nil, nil)), a.Require)
+	RegisterRoomRoutes(router, NewRoomHandler(room.NewRoomManager(repo, nil, nil, nil, nil), nil), a.Require)
 
 	for _, tc := range []struct {
 		name, query string
@@ -105,7 +106,7 @@ func TestAnnouncementWritesRequireAdmin(t *testing.T) {
 	router := mux.NewRouter()
 	RegisterAnnouncementRoutes(router, NewAnnouncementHandler(nil), a.Require)
 
-	member, _ := tokens.Issue(auth.Identity{UserID: 2, Username: "member"})
+	member, _ := tokens.Issue(2, "member")
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/api/announcements"},
 		{http.MethodPut, "/api/announcements/some-id"},

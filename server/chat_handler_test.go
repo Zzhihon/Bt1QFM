@@ -133,7 +133,7 @@ type chatReceived struct {
 func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingSearch, tune func(*ChatHandler), until string) chatReceived {
 	t.Helper()
 	tokens := auth.NewTokens("test-secret")
-	token, err := tokens.Issue(auth.Identity{UserID: 7, Username: "erin"})
+	token, err := tokens.Issue(7, "erin")
 	if err != nil {
 		t.Fatal(err)
 	}

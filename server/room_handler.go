@@ -11,6 +11,7 @@ import (
 	"Bt1QFM/core/room"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
+	"Bt1QFM/repository"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -19,17 +20,35 @@ import (
 // RoomHandler 房间 HTTP 处理器
 type RoomHandler struct {
 	manager  *room.RoomManager
+	users    repository.UserRepository
 	upgrader websocket.Upgrader
 }
 
 // NewRoomHandler 创建房间处理器
-func NewRoomHandler(manager *room.RoomManager) *RoomHandler {
+func NewRoomHandler(manager *room.RoomManager, users repository.UserRepository) *RoomHandler {
 	return &RoomHandler{
 		manager: manager,
+		users:   users,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
 	}
+}
+
+// displayName 按 ID 从库里读用户名：令牌 7 天有效，里面的用户名在改名后就过时了（T-REL-31）。
+// 读不到时已写好响应，返回 false
+func (h *RoomHandler) displayName(w http.ResponseWriter, userID int64) (string, bool) {
+	user, err := h.users.GetUserByID(userID)
+	if err != nil {
+		logger.Error("读取用户失败", logger.Int64("userId", userID), logger.ErrorField(err))
+		http.Error(w, "读取用户信息失败", http.StatusInternalServerError)
+		return "", false
+	}
+	if user == nil {
+		http.Error(w, "用户不存在", http.StatusUnauthorized)
+		return "", false
+	}
+	return user.Username, true
 }
 
 // ========== HTTP 处理器 ==========
@@ -54,7 +73,6 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	userID := caller.UserID
-	username := caller.Username
 
 	var req CreateRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -63,10 +81,14 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.Name == "" {
+		username, ok := h.displayName(w, userID)
+		if !ok {
+			return
+		}
 		req.Name = username + "的房间"
 	}
 
-	room, err := h.manager.CreateRoom(ctx, userID, username, req.Name)
+	room, err := h.manager.CreateRoom(ctx, userID, req.Name)
 	if err != nil {
 		writeRoomError(w, err, "创建房间失败")
 		return
@@ -95,7 +117,6 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := caller.UserID
-	username := caller.Username
 
 	var req JoinRoomRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -108,7 +129,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username)
+	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID)
 	if err != nil {
 		writeRoomError(w, err, "加入房间失败")
 		return
@@ -217,7 +238,6 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := caller.UserID
-	username := caller.Username
 
 	var req AddSongRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -248,7 +268,6 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	logger.Info("HTTP API 添加歌曲成功",
 		logger.String("roomId", roomID),
 		logger.Int64("userId", userID),
-		logger.String("username", username),
 		logger.String("songId", req.SongID),
 		logger.String("songName", req.Name))
 
@@ -455,7 +474,11 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "用户身份与登录态不一致", http.StatusForbidden)
 		return
 	}
-	userID, username := caller.UserID, caller.Username
+	userID := caller.UserID
+	username, ok := h.displayName(w, userID)
+	if !ok {
+		return
+	}
 
 	// 房间是否还在由升级后的 Connect 判断：升级前回 404，浏览器只看得到 1006，分不出是房间没了还是网络断了，
 	// 断线期间房间被解散的成员会一直重连。升级后以 room.CloseRoomClosed 关闭，前端据此不再重连

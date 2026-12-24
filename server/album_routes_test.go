@@ -98,7 +98,7 @@ func TestAlbumRoutesOnlyServeTheOwner(t *testing.T) {
 	}
 	tokens := auth.NewTokens("test-secret")
 	tokenOf := func(userID int64) string {
-		token, err := tokens.Issue(auth.Identity{UserID: userID, Username: "u"})
+		token, err := tokens.Issue(userID, "u")
 		if err != nil {
 			t.Fatal(err)
 		}

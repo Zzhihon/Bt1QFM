@@ -4611,3 +4611,39 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 规则 7：在临时目录里的模板字符串与变量参数被报出，`wsUrl(...)` 不报。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 85/85。本批不改 Go。
+
+## 批次 134：身份只认用户 ID，房间里的用户名按 ID 从库里读（2026-12-25）
+
+**问题**（T-REL-31 后半，已复核）：
+- 令牌 7 天有效，`auth.Identity` 里的用户名取自令牌，改名后就过时了。
+- 房间 WebSocket 的 `Client.Username` 用的是这个旧名，下面几处因此都显示旧名：
+  - 上线广播；
+  - `GET /api/rooms/{id}` 的在线成员；
+  - 房间聊天的实时广播；
+  - 房主同步与切歌消息里的名字。
+- 聊天历史是 `GetMessagesWithUser` 连 `users` 表查出来的，显示新名。同一个人在房间里一会儿新名、一会儿旧名，持续到重新登录。
+- 用到 `caller.Username` 的共 4 处，都在 `server/room_handler.go`：
+  - 建房：不填房间名时默认“<用户名>的房间”，名字有实际作用；
+  - 加入房间、加歌：只写进日志，`CreateRoom`、`JoinRoom` 的用户名参数也只进日志；
+  - WebSocket 接入：名字有实际作用。
+- 前端房间 WebSocket 的地址里带 `username=`，服务端从 `9735c33`（T-SEC-01）起不再读。
+
+**改动**：
+- `auth.Identity` 只留 `UserID`，`Tokens.Issue(userID, username)`。
+  - `claims.username` 照写、不再读，注释写明：只为回滚到旧版本时，旧版本仍能从令牌里取用户名；
+  - `TestClaimFieldNamesAreStable` 照样守着字段名。
+- `RoomHandler` 增加 `users repository.UserRepository`，`server.go` 传入 `userRepo`。
+  - 新方法 `displayName(w, userID)` 按 ID 读用户名：读库出错回 500“读取用户信息失败”，用户不存在回 401；
+  - WebSocket 接入在升级前用它，不带房间名的建房也用它。
+- `RoomManager.CreateRoom`、`JoinRoom` 删掉只写进日志的用户名参数，加歌接口的日志去掉用户名。
+- 前端房间 WebSocket 地址去掉没人读的 `username=`。
+- 新增 `internal/testrepo/users.go`：`UserRepository` 的内存替身，只实现 `GetUserByID`，与 `testrepo.Rooms` 同一写法。`newRoomRoutes` 发令牌时把用户写进替身。
+- 测试里的 `auth.Identity{…, Username: …}` 与 `Issue(auth.Identity{…})` 随签名改掉。`TestRequire` 改为回显用户 ID。
+
+**测试**：
+- 新增 `TestRoomShowsRenamedUserByCurrentName`（`server/room_routes_test.go`）。成员 2 用 `old-name` 的令牌登录，库里已改名 `new-name`，然后检查两点：
+  - 房主收到的上线广播是 `new-name`；
+  - `GET /api/rooms/{id}` 的在线成员里有 `new-name`，没有 `old-name`。
+- 换回旧的 `core/`、`server/` 复跑，只把测试辅助函数接到旧签名上，测试体不变。结果失败：“上线广播：userId=2 username="old-name"，应为 2 new-name”，在线成员也是旧名。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（含 `go test -race ./...`、deadcode，e2e 85/85）。改动不涉及 MySQL 仓库。

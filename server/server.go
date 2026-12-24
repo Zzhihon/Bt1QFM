@@ -145,7 +145,7 @@ func Start() {
 	roomHub := room.NewRoomHub()
 	go roomHub.Run() // 启动 Hub 主循环
 	roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub, streamProcessor, neteaseClient)
-	roomHandler := NewRoomHandler(roomManager)
+	roomHandler := NewRoomHandler(roomManager, userRepo)
 	logger.Info("房间系统初始化完成")
 
 	// 使用 gorilla/mux 创建路由器

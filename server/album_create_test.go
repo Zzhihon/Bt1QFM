@@ -34,7 +34,7 @@ func TestCreateAlbumStoresDescriptionAndRespondsWithString(t *testing.T) {
 	h := NewAPIHandler(nil, nil, repo, nil, nil)
 	create := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/api/albums", strings.NewReader(body))
-		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9}))
 		w := httptest.NewRecorder()
 		h.CreateAlbumHandler(w, r)
 		return w
@@ -87,7 +87,7 @@ func TestCreateAlbumWithoutReleaseTime(t *testing.T) {
 	albums := repository.NewMySQLAlbumRepository(conn)
 	h := NewAPIHandler(nil, nil, albums, nil, nil)
 	r := httptest.NewRequest(http.MethodPost, "/api/albums", strings.NewReader(`{"artist":"a","name":"n"}`))
-	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9}))
 	w := httptest.NewRecorder()
 	h.CreateAlbumHandler(w, r)
 	if w.Code != http.StatusCreated {
@@ -108,7 +108,7 @@ func TestEmptyAlbumListIsJSONArray(t *testing.T) {
 	conn := testmysql.Use(t)
 	h := NewAPIHandler(nil, nil, repository.NewMySQLAlbumRepository(conn), nil, nil)
 	r := httptest.NewRequest(http.MethodGet, "/api/albums", nil)
-	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9}))
 	w := httptest.NewRecorder()
 	h.GetUserAlbumsHandler(w, r)
 	if body := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || body != "[]" {

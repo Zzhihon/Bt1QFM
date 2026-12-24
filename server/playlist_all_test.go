@@ -36,7 +36,7 @@ func TestAddAllTracksReplacesPlaylistAtOnce(t *testing.T) {
 	}
 	addAll := func(repo libraryTracks) int {
 		r := httptest.NewRequest(http.MethodPost, "/api/playlist/all", nil)
-		r = r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: userID, Username: "e2e"}))
+		r = r.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: userID}))
 		w := httptest.NewRecorder()
 		(&APIHandler{trackRepo: repo}).AddAllTracksToPlaylistHandler(w, r)
 		return w.Code
