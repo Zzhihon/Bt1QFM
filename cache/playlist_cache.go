@@ -2,7 +2,6 @@ package cache
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -10,8 +9,6 @@ import (
 	"time"
 
 	"Bt1QFM/model"
-
-	"github.com/go-redis/redis/v8"
 )
 
 // PlaylistItem 表示播放列表中的一个项目
@@ -53,47 +50,23 @@ func ReplacePlaylist(ctx context.Context, userID int64, items []PlaylistItem) er
 	return err
 }
 
-// AddTrackToPlaylist 将歌曲添加到用户的播放列表中
+// ErrAlreadyInPlaylist 表示要加的歌（来源与 ID 都相同）已经在播放列表里
+var ErrAlreadyInPlaylist = errors.New("track already in playlist")
+
+// AddTrackToPlaylist 把 item 加到用户播放列表的最后；同一首（来源与 ID 都相同）已经在列表里时不改动，
+// 返回 ErrAlreadyInPlaylist。查重与写入在一个事务里：两个标签页、快速双击或重复的批量添加同时到达也只留一份。
+// 原来不查重，读出列表算好位置后直接 ZAdd，再加一次就多一份
 func AddTrackToPlaylist(ctx context.Context, userID int64, item PlaylistItem) error {
-	if RedisClient == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	playlistKey := GetPlaylistKey(userID)
-
-	items, err := GetPlaylist(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("failed to get current playlist: %w", err)
-	}
-
-	// 新歌排在最后：位置是现有最大位置加 1，空列表从 0 开始
-	item.Position = 0
-	for _, existing := range items {
-		item.Position = max(item.Position, existing.Position+1)
-	}
-
-	// 将项目转换为JSON
-	itemJSON, err := json.Marshal(item)
-	if err != nil {
-		return fmt.Errorf("failed to marshal playlist item: %w", err)
-	}
-
-	// 使用有序集合来存储播放列表项目，分数为项目位置
-	err = RedisClient.ZAdd(ctx, playlistKey, &redis.Z{
-		Score:  float64(item.Position),
-		Member: itemJSON,
-	}).Err()
-
-	if err != nil {
-		return fmt.Errorf("failed to add track to playlist: %w", err)
-	}
-
-	err = RedisClient.Expire(ctx, playlistKey, personalPlaylistTTL).Err()
-	if err != nil {
-		return fmt.Errorf("failed to set playlist expiration: %w", err)
-	}
-
-	return nil
+	store := personalPlaylist(userID)
+	store.ttl = personalPlaylistTTL
+	stream := playlistItemStream(item)
+	_, err := store.update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		if slices.ContainsFunc(items, func(existing PlaylistItem) bool { return playlistItemStream(existing) == stream }) {
+			return nil, ErrAlreadyInPlaylist
+		}
+		return append(items, item), nil
+	})
+	return err
 }
 
 // playlistItemStream 是个人播放列表里一项对应的流：有网易云 ID 的是网易云歌曲，否则是本地曲目
@@ -109,7 +82,7 @@ func playlistItemStream(item PlaylistItem) model.StreamKey {
 var ErrNotInPlaylist = errors.New("track not found in playlist")
 
 // PurgeFromPlaylist 从用户的播放列表里删掉 stream 的每一项：来源与 ID 都要相同（本地曲目与网易云歌曲的 ID 可能相同）。
-// 列表里可能有重复（服务端加歌不去重，两个标签页各加一次就有两份），前端按“删掉所有副本”算出删除后的列表；
+// 列表里可能有重复（批次 167 之前服务端加歌不去重，两个标签页各加一次就有两份，24 小时过期前还在），前端按“删掉所有副本”算出删除后的列表；
 // 不在列表里时什么也不做（别的标签页刚删过）。用户从播放列表删歌、曲目从曲库删除都用它
 func PurgeFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
 	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {

@@ -2972,6 +2972,47 @@ const tests = [
     },
   },
   {
+    name: '收藏页“添加全部”：逐首加入期间按钮禁用，再点不会再发一批；服务端说已在列表里的（added:false）算作已在列表中',
+    async run({ chrome, app }) {
+      const song = (id, name) => ({ id, name, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] });
+      const summary = { id: 77, name: '收藏歌单-e2e', coverImgUrl: '', playCount: 0, description: '', trackCount: 2, updateTime: 0 };
+      const detail = { ...summary, createTime: 0, creator: { nickname: 'e2e' }, tracks: [song(2, 'room-netease'), song(4, 'short-netease')] };
+      // 替身后端：逐首加入，每首慢 300ms，好在期间再点一次；第二首（歌曲 4）别的标签页刚加过，服务端回 added: false
+      let posts = 0;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: { ...user, neteaseUID: '123' } } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
+          { urlPattern: '*/api/netease/playlist/detail*', body: { success: true, data: { playlist: detail } } },
+          { urlPattern: '*/api/netease/song/details*', body: { data: [] } },
+          {
+            urlPattern: '*/api/playlist*',
+            delay: (url, method) => (method === 'POST' ? 300 : 0),
+            body: (url, method) => (method === 'POST' ? { added: ++posts === 1 } : { playlist: [] }),
+          },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/collections`);
+      const card = `[...document.querySelectorAll('div.cursor-pointer')].find((el) => el.innerText.includes('收藏歌单-e2e'))`;
+      await page.waitFor(`!!${card}`, '显示收藏的歌单');
+      await page.evaluate(`${card}.click()`);
+      const addAll = `[...document.querySelectorAll('button')].find((b) => b.innerText.includes('添加全部到播放列表') || b.innerText.includes('正在添加'))`;
+      await page.waitFor(`!!${addAll} && document.body.innerText.includes('short-netease')`, '打开歌单详情');
+
+      await page.evaluate(`${addAll}.click()`);
+      await page.waitFor(`${addAll}.disabled && ${addAll}.innerText.includes('正在添加')`, '逐首加入期间按钮禁用');
+      await page.evaluate(`${addAll}.click()`); // 原来没禁用：再点一次，每首各加两份
+      await page.waitFor(`document.body.innerText.includes('已添加 1 首到播放列表，1 首已在列表中')`, '按服务端的结果提示：1 首新加，1 首已在列表中');
+      await page.waitFor(`!${addAll}.disabled`, '加完后按钮恢复');
+      const added = page.requests.filter((r) => r.method === 'POST' && r.url.includes('/api/playlist')).length;
+      assert(added === 2, `两首歌应只各请求一次加入，实际 ${added} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '播放列表：点打乱后按服务端打乱后的顺序播放当前歌的下一首',
     async run({ chrome, app }) {
       const long = { trackId: 3, title: 'personal-long', artist: 'e2e' }; // 本地歌 3，20 秒

@@ -111,7 +111,8 @@ interface PersonalSnapshot {
 }
 
 // 把一首歌加进个人播放列表（POST /api/playlist）；网易云歌曲用 meta 补全歌手、专辑与封面。失败时抛出原因
-async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Promise<void> {
+// 返回服务端是否真的加了一份：这首已经在列表里时（别的标签页刚加过、快速双击）服务端不再加，回 added: false
+async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Promise<boolean> {
   const neteaseId = neteaseSongId(track);
   const playlistTrack: Track = neteaseId
     ? { ...withSongMeta(track, meta.get(neteaseId)), neteaseId: Number(neteaseId) }
@@ -135,6 +136,8 @@ async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Prom
     console.error('Server response:', errorData);
     throw new Error(errorData.error || `HTTP error ${response.status}`);
   }
+  const body = await response.json().catch(() => ({}));
+  return body.added !== false;
 }
 
 // 加入播放列表后的那一条提示：单首按原来的三种说法，批量给出加入、已在列表与失败的数目
@@ -698,19 +701,21 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
     const meta = await getSongMeta(fresh.map(neteaseSongId).filter((id): id is string => id !== null));
 
+    // 本地看到的列表可能是旧的：查重以服务端为准，它说已在列表里的也算“已在列表中”，并重取列表
     let added = 0;
+    let listedOnServer = 0;
     let lastError: unknown = null;
     for (const track of fresh) {
       try {
-        await postPlaylistItem(track, meta);
-        added++;
+        if (await postPlaylistItem(track, meta)) added++;
+        else listedOnServer++;
       } catch (error) {
         console.error('Error adding to playlist:', error);
         lastError = error;
       }
     }
-    if (added > 0) await fetchPlaylist();
-    addToast(addedSummary(tracks, added, tracks.length - fresh.length, lastError));
+    if (added + listedOnServer > 0) await fetchPlaylist();
+    addToast(addedSummary(tracks, added, tracks.length - fresh.length + listedOnServer, lastError));
     return added;
   }, [currentUser, playerState.playlist, fetchPlaylist, addToast]);
 

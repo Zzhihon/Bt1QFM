@@ -207,15 +207,19 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 		Album:     requestData.Album,
 	}
 
-	if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
+	// added 为 false：这首已经在列表里，没有再加一份（前端提示“已在播放列表”，不算新加的）
+	err := cache.AddTrackToPlaylist(ctx, userID, item)
+	if errors.Is(err, cache.ErrAlreadyInPlaylist) {
+		writeJSON(w, http.StatusOK, map[string]any{"message": "Track already in playlist", "added": false})
+		return
+	}
+	if err != nil {
 		logger.Error("加入播放列表失败", logger.Int64("userId", userID), logger.Int64("trackId", item.TrackID), logger.Int64("neteaseId", item.NeteaseID), logger.ErrorField(err))
 		http.Error(w, "Failed to add track to playlist", http.StatusInternalServerError)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"message": "Track added to playlist successfully",
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "Track added to playlist successfully", "added": true})
 }
 
 // streamFromQuery 读出请求指定的歌：?trackId= 是本地曲目，?neteaseId= 是网易云歌曲。

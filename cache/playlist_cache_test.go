@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,15 +36,14 @@ func TestPurgeFromPlaylistMatchesSourceAndID(t *testing.T) {
 	userID := time.Now().UnixNano() // CI 的 Redis 是共用的，用不会与别的测试撞上的用户
 	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
 
-	for _, item := range []PlaylistItem{
+	// 网易云歌曲 5 有两份：批次 167 之前加歌不去重，另一个标签页又加了一次留下的旧数据
+	if err := ReplacePlaylist(ctx, userID, []PlaylistItem{
 		{TrackID: 5, Title: "local-5"},
 		{NeteaseID: 5, Title: "netease-5"},
 		{TrackID: 7, Title: "local-7"},
-		{NeteaseID: 5, Title: "netease-5"}, // 另一个标签页又加了一次
-	} {
-		if err := AddTrackToPlaylist(ctx, userID, item); err != nil {
-			t.Fatalf("AddTrackToPlaylist(%s): %v", item.Title, err)
-		}
+		{NeteaseID: 5, Title: "netease-5"},
+	}); err != nil {
+		t.Fatalf("ReplacePlaylist: %v", err)
 	}
 
 	if err := PurgeFromPlaylist(ctx, userID, model.NeteaseStream(5)); err != nil {
@@ -240,5 +240,46 @@ func TestMovePlaylistItemMatchesSourceAndID(t *testing.T) {
 
 	if err := MovePlaylistItem(ctx, userID, model.NeteaseStream(7), 0); !errors.Is(err, ErrNotInPlaylist) {
 		t.Fatalf("网易云歌曲 7 不在列表里，应返回 ErrNotInPlaylist，而不是移动本地曲目 7：%v", err)
+	}
+}
+
+// 加歌查重：同一首（来源与 ID 都相同）再加一次返回 ErrAlreadyInPlaylist、列表不变；ID 相同的本地曲目与网易云歌曲是两首。
+// 并发地加同一首（快速双击、两个标签页）也只留一份
+func TestAddTrackToPlaylistKeepsOneCopy(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	userID := time.Now().UnixNano()
+	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
+
+	for _, item := range []PlaylistItem{{TrackID: 5, Title: "local-5"}, {NeteaseID: 5, Title: "netease-5"}} {
+		if err := AddTrackToPlaylist(ctx, userID, item); err != nil {
+			t.Fatalf("AddTrackToPlaylist(%s): %v", item.Title, err)
+		}
+	}
+	if err := AddTrackToPlaylist(ctx, userID, PlaylistItem{NeteaseID: 5, Title: "netease-5 again"}); !errors.Is(err, ErrAlreadyInPlaylist) {
+		t.Fatalf("再加网易云歌曲 5 应返回 ErrAlreadyInPlaylist，实际 %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: 9, Title: "local-9"})
+		}()
+	}
+	wg.Wait()
+	added := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			added++
+		case !errors.Is(err, ErrAlreadyInPlaylist) && !errors.Is(err, redis.TxFailedErr):
+			t.Fatalf("并发加歌: %v", err)
+		}
+	}
+	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); added != 1 || got != "[local-5 netease-5 local-9]" {
+		t.Fatalf("并发加同一首应只成功一次、列表为 [local-5 netease-5 local-9]，实际成功 %d 次、列表 %s", added, got)
 	}
 }

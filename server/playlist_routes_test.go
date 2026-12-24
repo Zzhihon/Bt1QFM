@@ -110,10 +110,9 @@ func TestPlaylistDeleteRemovesEveryCopyAndMoveOfMissingSongIs404(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cache.RedisClient.Del(ctx, cache.GetPlaylistKey(userID)) })
-	for _, item := range []cache.PlaylistItem{{NeteaseID: 1, Title: "x"}, {TrackID: 1, Title: "y"}, {NeteaseID: 1, Title: "x"}} {
-		if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
-			t.Fatal(err)
-		}
+	// [X, Y, X]：批次 167 之前加歌不去重留下的旧数据
+	if err := cache.ReplacePlaylist(ctx, userID, []cache.PlaylistItem{{NeteaseID: 1, Title: "x"}, {TrackID: 1, Title: "y"}, {NeteaseID: 1, Title: "x"}}); err != nil {
+		t.Fatal(err)
 	}
 	router := mux.NewRouter()
 	RegisterPlaylistRoutes(router, &APIHandler{}, authenticator{tokens: tokens}.Require)

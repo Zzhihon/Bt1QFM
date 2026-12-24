@@ -5243,3 +5243,31 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 仓库现有的排序全部通过。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改 Go 测试与注释，没有跑前端检查。
+
+## 批次 167：加入个人播放列表在服务端查重；收藏页“添加全部”期间禁用按钮（T-WEB-79）（2026-12-25）
+
+**问题**（批次 152 之后的前端扫描，已核对）：
+- 去重只看前端渲染时的列表。服务端 `AddTrackToPlaylist` 读出列表、算好位置后直接 `ZAdd`，不查重，读和写也不在一个事务里。
+- 收藏页对 300 首的歌单点“添加全部到播放列表”要逐首 POST，期间按钮不禁用、没有进度；再点一次，每首各加两份。
+- `SongCard`、`TrackListItem` 的“+”快速双击、两个标签页各加一次，也会加两份。
+
+**改动**：
+- `cache.AddTrackToPlaylist` 改用已有的 `playlistStore.update`（WATCH 事务），查重与追加在一个事务里。同一首（来源与 ID 都相同）已在列表里时返回新的 `ErrAlreadyInPlaylist`，不写入，和 `ErrNotInPlaylist` 的用法一样；过期时间与原来一样设 24 小时。
+- `POST /api/playlist` 的响应新增 `added`：新加的是 `true`，已在列表里的是 200 加 `false`。旧页面不读这个字段，没有兼容问题。
+- 前端 `postPlaylistItem` 返回服务端是否真的加了；`addTracksToPlaylist` 把服务端说已在列表里的也算进“已在列表中”，并重取列表。
+- 收藏页“添加全部”逐首请求期间禁用按钮，显示“正在添加…”。
+- `PurgeFromPlaylist` 的注释改为：重复是批次 167 之前留下的旧数据（24 小时过期前还在），删除仍删掉所有副本。
+- 这批没做批量接口（一个请求加一组歌），登记为 T-PERF-12。
+
+**测试**：
+- 新增 `cache` 的 `TestAddTrackToPlaylistKeepsOneCopy`：
+  - 再加网易云歌曲 5 返回 `ErrAlreadyInPlaylist`；ID 相同的本地曲目 5 与它是两首；
+  - 8 个协程同时加本地曲目 9，只成功一次，列表里只有一份。
+- 新增 `server` 的 `TestAddToPlaylistTwiceKeepsOneCopy`：两次都是 200，`added` 依次为 true、false，列表里一份。
+- 三个故意制造重复的已有测试（`TestPurgeFromPlaylistMatchesSourceAndID`、`TestPlaylistDeleteRemovesEveryCopyAndMoveOfMissingSongIs404`、`TestDeletedTrackLeavesOwnersPlaylist`）改用 `ReplacePlaylist` 写入旧数据，测的仍是删除时删掉所有副本。
+- 换回旧的 `playlist_cache.go`（只补上 `ErrAlreadyInPlaylist` 变量）与 `playlist_handler.go` 复跑，两条都失败：再加时返回 nil，响应里没有 `added`。
+- 新增 e2e“收藏页‘添加全部’……”，是收藏页的第一个 e2e：替身后端逐首加入、每首慢 300ms，第二首回 `added:false`。检查期间按钮禁用、再点不会再发，提示“已添加 1 首到播放列表，1 首已在列表中”，一共只 POST 两次。复跑了两次：
+  - 两个文件都换回旧版本：按钮没有禁用，失败；
+  - 只换回旧的 `PlayerContext.tsx`：提示里按 2 首新加算，失败。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 106/106。

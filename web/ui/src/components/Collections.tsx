@@ -89,6 +89,7 @@ const Collections: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryingTrack, setRetryingTrack] = useState<number | null>(null);
+  const [addingAll, setAddingAll] = useState(false); // “添加全部”逐首请求期间禁用按钮，几百首要好几秒
 
   const { addTracksToPlaylist, playTrack } = usePlayer();
   // 多选与“加到…”菜单
@@ -227,8 +228,14 @@ const Collections: React.FC = () => {
   }, [playTrack]);
 
   // 添加整个歌单到播放列表：一批加入，只重取一次播放列表、只提示一次
-  const handleAddPlaylistToQueue = () => {
-    if (selectedPlaylist) addTracksToPlaylist(selectedPlaylist.playlist.tracks.map(neteaseSongToTrack));
+  const handleAddPlaylistToQueue = async () => {
+    if (!selectedPlaylist || addingAll) return;
+    setAddingAll(true);
+    try {
+      await addTracksToPlaylist(selectedPlaylist.playlist.tracks.map(neteaseSongToTrack));
+    } finally {
+      setAddingAll(false);
+    }
   };
 
   // 打开时取一次最新资料
@@ -358,12 +365,13 @@ const Collections: React.FC = () => {
 
               {/* 操作按钮 */}
               <div className="flex flex-wrap gap-3 pt-2">
-                <button 
+                <button
                   onClick={handleAddPlaylistToQueue}
-                  className="flex items-center px-6 py-3 bg-cyber-primary text-cyber-bg-darker rounded-lg hover:bg-cyber-hover-primary transition-colors font-medium"
+                  disabled={addingAll}
+                  className="flex items-center px-6 py-3 bg-cyber-primary text-cyber-bg-darker rounded-lg hover:bg-cyber-hover-primary transition-colors font-medium disabled:opacity-60 disabled:cursor-wait"
                 >
                   <Plus className="h-5 w-5 mr-2" />
-                  添加全部到播放列表
+                  {addingAll ? '正在添加…' : '添加全部到播放列表'}
                 </button>
                 <button 
                   onClick={() => handlePlaySong(selectedPlaylist.playlist.tracks[0])}

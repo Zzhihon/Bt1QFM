@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,5 +54,34 @@ func TestAddToPlaylistAcceptsOnlyOwnActiveTracks(t *testing.T) {
 	items, err := cache.GetPlaylist(ctx, userID)
 	if err != nil || len(items) != 1 || items[0].TrackID != 1 {
 		t.Fatalf("播放列表里应只有曲目 1，实际 %+v（%v）", items, err)
+	}
+}
+
+// 同一首再加一次：仍回 200，added 为 false，列表里只有一份（前端据此提示“已在播放列表”，不算新加的）。
+// 原来服务端不查重，收藏页的“添加全部”点两次、“+”快速双击，每首都多一份
+func TestAddToPlaylistTwiceKeepsOneCopy(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient)
+	ctx := context.Background()
+	userID := time.Now().UnixNano()
+	t.Cleanup(func() { cache.RedisClient.Del(ctx, cache.GetPlaylistKey(userID)) })
+	h := &APIHandler{trackRepo: tracksByID{tracks: map[int64]*model.Track{1: {ID: 1, UserID: userID, Title: "mine", State: 1}}}}
+
+	add := func() (int, any) {
+		r := httptest.NewRequest(http.MethodPost, "/api/playlist", strings.NewReader(`{"trackId":1,"title":"x"}`))
+		w := httptest.NewRecorder()
+		h.AddToPlaylistHandler(ctx, userID, w, r)
+		var body map[string]any
+		json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body["added"]
+	}
+
+	if code, added := add(); code != http.StatusOK || added != true {
+		t.Fatalf("第一次加应为 200、added 为 true，实际 %d、%v", code, added)
+	}
+	if code, added := add(); code != http.StatusOK || added != false {
+		t.Fatalf("再加一次应为 200、added 为 false，实际 %d、%v", code, added)
+	}
+	if items, err := cache.GetPlaylist(ctx, userID); err != nil || len(items) != 1 {
+		t.Fatalf("播放列表里应只有一份曲目 1，实际 %+v（%v）", items, err)
 	}
 }
