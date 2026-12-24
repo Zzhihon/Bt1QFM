@@ -5036,3 +5036,16 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 98/98。
 
+## 批次 156：运维命令删除流目录时不再连带删掉同号开头的其他流（T-REL-41）（2026-12-25）
+
+**问题**（批次 152 之后的后端扫描，已复现）：`1qfm_server minio -d -p streams/1` 调 `DeleteDirectory`。它把参数原样当前缀交给 `ListObjects`，`streams/10`、`streams/123` 也以 `streams/1` 开头，于是一起删掉，最后仍打印“成功删除目录 streams/1 及其下的 N 个文件”。
+- T-PERF-D2 的处理方案正是逐首删除网易云流的目录。误删落到本地上传的流上无法恢复：源文件转码后已删除。
+
+**改动**：`DeleteDirectory` 的参数按目录理解，补上结尾的 `/` 再列出对象。空目录名直接拒绝，原来空前缀会列出整个桶。命令行原本已拒绝空前缀，这里兜底。T-PERF-D2 补记：逐首删除前确认部署的是本批之后的版本。
+
+**测试**：新增 `storage/minio_mc_test.go` 的 `TestDeleteDirectoryKeepsSiblingsWithSamePrefix`，用真实 MinIO：写入 `streams/1/` 下两个对象与 `streams/10/`、`streams/123/` 各一个，删除 `streams/1` 后只应删掉前两个；空目录名应被拒绝。换回旧的 `minio_mc.go` 复跑失败：`streams/10`、`streams/123` 都被删掉。这是 `storage` 包的第一个测试。
+
+**另记**：同一命令不带 `-r` 列文件时打印“前缀: …”，但 `ListObjects()` 不接收前缀，列的是整个桶。只影响运维时的输出，没有改。
+
+**验证**：本机 `GOTOOLCHAIN=local make go-check` 退出码 0。
+

@@ -272,8 +272,13 @@ func printDirectoryStructure(prefix string, dirs map[string]bool, objects []mini
 	}
 }
 
-// DeleteDirectory 递归删除目录
-func (m *MinioClient) DeleteDirectory(prefix string) error {
+// DeleteDirectory 删除目录 dir 下的全部对象。dir 按目录理解：streams/1 只删 streams/1/ 下的，
+// 不碰 streams/10、streams/123。原来把它原样当前缀，连同号开头的其他流一起删掉，最后还报“成功删除目录”
+func (m *MinioClient) DeleteDirectory(dir string) error {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	if prefix == "/" {
+		return fmt.Errorf("要删除的目录不能为空")
+	}
 	ctx := context.Background()
 
 	// 检查存储桶是否存在
