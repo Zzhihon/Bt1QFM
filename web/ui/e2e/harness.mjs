@@ -249,10 +249,13 @@ export async function launchChrome(profileDir) {
       pages.add(page);
       return page;
     },
-    // 关掉至今打开的全部页面（含已关掉的，close 可重复调用）；运行器在每个用例之后调用，失败的用例来不及关的页面也一并关掉
+    // 关掉至今打开的全部页面（含已关掉的，close 可重复调用）；运行器在每个用例之后调用，失败的用例来不及关的页面也一并关掉。
+    // 一个页面关不掉不影响关其余的，也不留到下一个用例再关一次；关不掉的汇总成一个错误
     closePages: async () => {
-      await Promise.all([...pages].map((page) => page.close()));
+      const results = await Promise.allSettled([...pages].map((page) => page.close()));
       pages.clear();
+      const failures = results.filter(({ status }) => status === 'rejected').map(({ reason }) => reason.message);
+      if (failures.length) throw new Error(`${failures.length} 个页面关不掉：${failures.join('；')}`);
     },
     close: () => {
       child.kill();

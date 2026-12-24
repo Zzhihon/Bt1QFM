@@ -2417,21 +2417,29 @@ async function main() {
       stallSockets: fixtureServer.stallSockets,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
-    for (const test of selected) {
-      const started = Date.now();
+    // 用例互不影响：关掉它打开的页面，断开它留下的夹具连接（如被 stallSockets 停住、关闭握手完成不了的）。
+    // 原来靠各用例自己收尾，失败的用例走不到收尾，留下的连接让后面断言“只有一条房间连接”的用例跟着失败
+    const resetAfterTest = async () => {
       try {
-        await test.run(ctx);
-        console.log(`PASS  ${test.name}  (${Date.now() - started}ms)`);
-      } catch (error) {
-        failed++;
-        console.log(`FAIL  ${test.name}\n      ${error.message.replaceAll('\n', '\n      ')}`);
-      } finally {
-        // 用例互不影响：关掉它打开的页面，断开它留下的夹具连接（如被 stallSockets 停住、关闭握手完成不了的）。
-        // 原来靠各用例自己收尾，失败的用例走不到收尾，留下的连接让后面断言“只有一条房间连接”的用例跟着失败
         await chrome.closePages();
+      } finally {
         fixtureServer.closeSockets(() => true, { abrupt: true });
         await until(() => fixtureServer.openSockets().length === 0, '上一个用例的夹具连接全部断开');
       }
+    };
+    for (const test of selected) {
+      const started = Date.now();
+      const errors = [];
+      await test.run(ctx).catch((error) => errors.push(error));
+      // 收尾出错记在这个用例名下，照常跑后面的用例：原来异常逃出循环，后面的用例全不跑，也不打印汇总
+      await resetAfterTest().catch((error) => errors.push(new Error(`用例之后的收尾失败：${error.message}`)));
+      if (errors.length === 0) {
+        console.log(`PASS  ${test.name}  (${Date.now() - started}ms)`);
+        continue;
+      }
+      failed++;
+      const message = errors.map(({ message }) => message).join('\n');
+      console.log(`FAIL  ${test.name}\n      ${message.replaceAll('\n', '\n      ')}`);
     }
   } finally {
     for (const step of cleanup) await step();
