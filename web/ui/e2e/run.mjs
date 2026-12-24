@@ -642,6 +642,38 @@ const tests = [
     },
   },
   {
+    name: '曲库删掉正在放的歌：与从播放列表删歌一样接着放它后面的那首，不从第一首放起',
+    async run({ chrome, app }) {
+      // 播放列表：30 秒的网易云歌曲 2、20 秒的本地歌 3（要删的）、网易云歌曲 4；曲库里只有本地歌 3
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e', source: 'netease' };
+      let deleted = '';
+      const responses = [
+        {
+          urlPattern: '*/api/tracks*',
+          body: (url, method) => {
+            if (method !== 'DELETE') return deleted ? [] : [{ id: 3, title: LOCAL_LONG.title, artist: 'e2e', source: 'local' }];
+            deleted = url.pathname;
+            return {};
+          },
+        },
+        // 与服务端一样：删曲目时把它从主人的播放列表里删掉（cache.PurgeFromPlaylist）
+        { urlPattern: '*/api/playlist', body: () => ({ playlist: (deleted ? [netease2, netease4] : [netease2, LOCAL_LONG, netease4]).map((t, position) => ({ ...t, position })) }) },
+      ];
+      const page = await openPlayingLocalTrack(chrome, app, [netease2, LOCAL_LONG, netease4], { responses });
+      await page.evaluate(`[...document.querySelectorAll('[data-playlist-item] .cursor-pointer')][1].click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${LOCAL_LONG.title}'`, '在放列表中间的本地歌 3');
+      await page.evaluate(`window.confirm = () => true`);
+      await page.waitFor(`!!document.querySelector('button[title="删除"]')`, '曲库显示本地歌 3');
+      await page.evaluate(`document.querySelector('button[title="删除"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('歌曲已删除')`, '提示删除成功');
+      await page.waitFor(`${storedPlayer}.currentTrack?.title === 'short-netease' && ${storedPlayer}.playlist.map((t) => t.title).join() === 'room-netease,short-netease'`, '接着放它后面的网易云歌曲 4，列表里没有本地歌 3');
+      assert(deleted === '/api/tracks/3', `应删除曲目 3，实际 ${deleted}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库批量加入播放列表：按实际结果提示一次（已在列表的跳过），只重取一次播放列表',
     async run({ chrome, app }) {
       const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
@@ -2375,9 +2407,17 @@ const tests = [
       const netease2 = { neteaseId: 2, title: 'netease-2', artist: 'e2e', position: 0 };
       const local2 = { trackId: 2, title: 'local-2', artist: 'e2e', position: 1 };
       const saved = { currentTrack: netease2, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [netease2, local2] };
+      // 与服务端一样：删掉之后取回的列表里没有这首
+      let removed = false;
       const page = await chrome.newPage({
         blockedUrls,
-        responses: [{ urlPattern: '*/api/playlist*', body: { playlist: [netease2, local2] } }],
+        responses: [{
+          urlPattern: '*/api/playlist*',
+          body: (url, method) => {
+            if (method === 'DELETE') removed = true;
+            return { playlist: removed ? [{ ...local2, position: 0 }] : [netease2, local2] };
+          },
+        }],
         initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
       });
       await page.goto(`${app}${BASE}/music-library`);

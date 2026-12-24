@@ -27,7 +27,7 @@ interface PlayerContextType {
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
   addAllTracksToPlaylist: () => Promise<void>;
-  /** 重新取回个人播放列表：服务端在别处改过它时调用（曲库删除曲目时，服务端已把它从主人的播放列表里删掉） */
+  /** 重新取回个人播放列表：服务端在别处改过它时调用（曲库删除曲目时，服务端已把它从主人的播放列表里删掉）；正在放的歌被删掉时接着放下一首 */
   refreshPlaylist: () => Promise<void>;
   movePlaylistItem: (from: number, to: number) => Promise<void>; // 拖拽排序：把第 from 首移到第 to 首
   audioRef: React.RefObject<HTMLAudioElement>;
@@ -515,6 +515,19 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     playTrack(remaining[index]);
   };
 
+  // 重新取回个人播放列表：服务端改过它（删歌；曲库删除曲目时也把它从播放列表删掉）。
+  // 正在放的歌不在取回的列表里了，就按 playAfterRemoval 接着放；原来曲库删掉正在放的歌后列表里找不到它，
+  // 放完时从第一首重新放起。取回期间换了歌、或听歌模式下（放的是房间的歌）不动
+  const refreshPlaylist = async () => {
+    const { playlist: before, currentTrack } = playerStateRef.current;
+    const removedIndex = before.findIndex(track => sameStream(track, currentTrack));
+    const playlist = await fetchPlaylist();
+    if (!playlist || removedIndex < 0 || isInRoomMode()) return;
+    const now = playerStateRef.current.currentTrack;
+    if (!sameStream(now, currentTrack) || playlist.some(track => sameStream(track, now))) return;
+    playAfterRemoval(playlist, removedIndex);
+  };
+
   // 个人播放列表 - 上一首
   const handlePersonalPrevious = (): boolean => {
     if (playerState.playlist.length === 0) return false;
@@ -694,9 +707,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       addToast({ message: '无效的歌曲ID', type: 'error', duration: 3000 });
       return;
     }
-    // 服务端删掉这首的所有副本（cache.PurgeFromPlaylist），本地按同样的规则算出删除后的列表
-    const removedIndex = playerState.playlist.findIndex(item => sameStream(item, track));
-    const remaining = playerState.playlist.filter(item => !sameStream(item, track));
     try {
       const response = await fetch(`/api/playlist?${playlistStreamQuery(stream)}`, {
         method: 'DELETE',
@@ -706,17 +716,13 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         throw new Error(`HTTP error ${response.status}`);
       }
 
-      await fetchPlaylist();
+      // 服务端删掉这首的所有副本（cache.PurgeFromPlaylist）；删的是正在放的歌，refreshPlaylist 接着放删除后列表里的歌
+      await refreshPlaylist();
       addToast({
         message: '已从播放列表移除',
         type: 'success',
         duration: 3000,
       });
-
-      // 删的是正在放的歌就接着放删除后列表里的歌；听歌模式下正在放的是房间的歌，与个人播放列表无关
-      if (!isInRoomMode() && sameStream(playerState.currentTrack, track)) {
-        playAfterRemoval(remaining, removedIndex);
-      }
     } catch (error) {
       console.error('Failed to remove track from playlist:', error);
       addToast({
@@ -1018,7 +1024,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         clearPlaylist,
         shufflePlaylist: handleShuffleNext,
         addAllTracksToPlaylist,
-        refreshPlaylist: async () => { await fetchPlaylist(); },
+        refreshPlaylist,
         movePlaylistItem,
         audioRef,
         isLoadingPlaylist,

@@ -143,11 +143,11 @@ const Collections: React.FC = () => {
         }
       }
 
+      // 上游失败时服务端回 500 纯文本，不是 JSON：先看状态码，免得解析失败后提示成网络问题
       const response = await fetch(`/api/netease/user/playlist?uid=${uid}`);
+      const data = response.ok ? await response.json() : null;
 
-      const data = await response.json();
-
-      if (data.success && data.data.playlist) {
+      if (data?.success && data.data.playlist) {
         setPlaylists(data.data.playlist);
       } else {
         setError('获取歌单失败');

@@ -47,8 +47,8 @@ const (
 	anonymous
 )
 
-// getJSON 请求 path 并把响应体解析到 out。业务状态码（响应体里的 code）由调用方检查：
-// 有的接口要原样转给前端，代理也常在 HTTP 非 200 时仍返回带 code 的 JSON。
+// getJSON 请求 path 并把响应体解析到 out。代理报告失败（HTTP 状态或响应体里的业务码 code 不是 200）时返回错误，
+// 不解析：失败的响应也是带 code 的 JSON，解析成功后字段全空，见 upstreamFailure。
 func (c *Client) getJSON(acc access, path string, query url.Values, out any) error {
 	req, err := http.NewRequest(http.MethodGet, c.baseURL+path+"?"+query.Encode(), nil)
 	if err != nil {
