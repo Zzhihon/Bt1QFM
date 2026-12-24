@@ -79,11 +79,6 @@ func (h *UserHandler) GetUserProfileHandler(w http.ResponseWriter, r *http.Reque
 
 // UpdateNeteaseInfoHandler 更新网易云信息
 func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// 解析请求体
 	var req struct {
 		NeteaseUsername string `json:"neteaseUsername"`
@@ -120,11 +115,6 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 
 // UpdateUserProfileHandler 更新用户资料
 func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPut {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// 解析请求体
 	var req struct {
 		Username        string `json:"username"`

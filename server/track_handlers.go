@@ -111,12 +111,6 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if r.Method != http.MethodPost {
-		logger.Warn("不支持的请求方法", logger.String("method", r.Method))
-		http.Error(w, "Only POST method is allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// Get user ID from context
 	caller, ok := currentUser(w, r)
 	if !ok {
@@ -397,11 +391,6 @@ func (h *APIHandler) uploadFileToMinio(file multipart.File, objectPath, contentT
 
 // GetTracksHandler retrieves and returns a list of all tracks for the current user.
 func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Only GET method is allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// Get user ID from context (set by AuthMiddleware)
 	caller, ok := currentUser(w, r)
 	if !ok {
@@ -436,11 +425,6 @@ func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
 
 // UploadCoverHandler 处理封面图片上传
 func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	const maxFileSize = 10 << 20 // 10MB
 	if err := r.ParseMultipartForm(maxFileSize); err != nil {
 		logger.Error("解析表单失败", logger.ErrorField(err))
@@ -505,11 +489,6 @@ func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) 
 
 // DeleteTrackHandler 软删除track（设置state=0）
 func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// 获取用户ID
 	caller, ok := currentUser(w, r)
 	if !ok {

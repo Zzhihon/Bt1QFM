@@ -4016,3 +4016,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 handler 复跑：取曲目失败后播放列表为 `[]`，测试失败。
 
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 109：HTTP 方法只在路由上限定，删掉处理函数里走不到的 405 分支（2026-12-24）
+
+**问题**：`server` 有 9 个处理函数开头自己比较 `r.Method`、回 405，各写一套错误文案。而这 9 个路由都已用 `.Methods(...)` 限定了同一个方法：50 个路由里，除两个 WebSocket 外全部带 `.Methods`。用一条临时测试确认（跑完即删）：
+- 有兜底的 `PathPrefix("/")` 时（与 `server.go` 一样），`GET /api/playlist/all` 落到兜底路由，处理函数没被调用；
+- 没有兜底路由时，mux 回 405。
+
+两种情况处理函数都收不到方法不对的请求，这些分支走不到，却让人以为方法是在处理函数里把关的。
+
+**改动**：
+- 删掉这 9 处判断。`/api/playlist` 按方法分派的 `switch r.Method` 不动。
+- archtest 新增 `TestServerRoutesDeclareMethods`：
+  - `server` 里每个 `HandleFunc`/`Handle` 都要接 `.Methods(...)`（`/ws/` 除外）；
+  - 处理函数里不许出现 `r.Method != …`。
+
+**验证**：
+- 新规则放到旧代码上，正好报出这 9 处。
+- 临时去掉 `/api/playlist/all` 的 `.Methods`，规则报出“route without .Methods”；已恢复。
+
+**另记**：方法不对的 API 请求落到兜底的静态文件服务，而不是回 405。这是改动前就有的行为，本批不改。
+
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

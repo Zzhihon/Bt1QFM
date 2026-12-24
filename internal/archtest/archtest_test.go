@@ -361,6 +361,42 @@ func TestServerWritesJSONOnlyThroughWriteJSON(t *testing.T) {
 	})
 }
 
+// TestServerRoutesDeclareMethods：HTTP 方法只在路由上限定（.Methods(...)），处理函数不再自己判断。
+// 批次 109 之前有 9 个处理函数各自比较 r.Method 并回 405，而它们的路由早已限定了方法：方法不对的请求
+// 根本到不了处理函数（落到兜底的静态文件服务），那些分支走不到，却让人以为方法是在处理函数里把关的。
+// 每个 HandleFunc/Handle 都要接 .Methods（/ws/ 除外：WebSocket 握手由 websocket.Upgrader 检查）；
+// 处理函数里不许出现 r.Method != …（同一路径按方法分派的 switch 不受影响）。
+func TestServerRoutesDeclareMethods(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "server/") || isTestCode(rel) {
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.BinaryExpr:
+				if sel, ok := n.X.(*ast.SelectorExpr); ok && n.Op == token.NEQ && sel.Sel.Name == "Method" {
+					t.Errorf("%s: handler checks the HTTP method itself; declare it on the route with .Methods(...)", fset.Position(n.Pos()))
+				}
+			case *ast.ExprStmt:
+				// router.HandleFunc(path, h) 单独成句，说明后面没有接 .Methods(...)
+				call, ok := n.X.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || (sel.Sel.Name != "HandleFunc" && sel.Sel.Name != "Handle") {
+					return true
+				}
+				if path, ok := call.Args[0].(*ast.BasicLit); ok && strings.HasPrefix(strings.Trim(path.Value, "`\""), "/ws/") {
+					return true
+				}
+				t.Errorf("%s: route without .Methods(...); every HTTP route declares its methods", fset.Position(n.Pos()))
+			}
+			return true
+		})
+	})
+}
+
 // TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {

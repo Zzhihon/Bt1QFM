@@ -151,14 +151,6 @@ func (h *APIHandler) GetUserAlbumsHandler(w http.ResponseWriter, r *http.Request
 		logger.String("path", r.URL.Path),
 	)
 
-	if r.Method != http.MethodGet {
-		logger.Warn("Invalid method for get user albums",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	caller, ok := currentUser(w, r)
 	if !ok {
 		return
@@ -191,14 +183,6 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		logger.String("method", r.Method),
 		logger.String("path", r.URL.Path),
 	)
-
-	if r.Method != http.MethodPost {
-		logger.Warn("Invalid method for create album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 
 	// 请求体只取这几个字段：用户、ID 与时间戳由服务端定
 	var input struct {

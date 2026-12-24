@@ -324,11 +324,6 @@ func (h *APIHandler) ShufflePlaylistHandler(ctx context.Context, userID int64, w
 
 // AddAllTracksToPlaylistHandler 将用户的所有歌曲添加到播放列表
 func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Only POST method is allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	// 获取当前用户ID（从认证中间件中获取）
 	caller, ok := currentUser(w, r)
 	if !ok {
