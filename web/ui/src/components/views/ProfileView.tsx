@@ -172,7 +172,7 @@ const ProfileView: React.FC = () => {
           errorText: errorText,
           url: response.url
         });
-        setUpdateMessage('更新失败，请检查网络连接');
+        setUpdateMessage(response.status === 409 ? '用户名或邮箱已被别人使用' : '更新失败，请重试');
       }
     } catch (error) {
       console.error('❌ 更新用户资料失败 - 网络错误:', {

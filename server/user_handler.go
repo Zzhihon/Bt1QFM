@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"Bt1QFM/logger"
@@ -99,24 +100,30 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// 从上下文中获取用户ID
+	// 与注册一样，用户名与邮箱必填：原来空串照样写进库
+	if req.Username == "" || req.Email == "" {
+		http.Error(w, "Username and email are required", http.StatusBadRequest)
+		return
+	}
+
 	caller, ok := currentUser(w, r)
 	if !ok {
 		return
 	}
-	userID := caller.UserID
-
-	// 更新用户基本信息
-	if err := h.userRepo.UpdateUserProfile(userID, req.Username, req.Email, req.Phone); err != nil {
-		logger.Error("更新用户基本信息失败", logger.ErrorField(err))
-		http.Error(w, "Failed to update user profile", http.StatusInternalServerError)
+	err := h.userRepo.UpdateUserProfile(caller.UserID, repository.ProfileUpdate{
+		Username:        req.Username,
+		Email:           req.Email,
+		Phone:           req.Phone,
+		NeteaseUsername: req.NeteaseUsername,
+		NeteaseUID:      req.NeteaseUID,
+	})
+	if errors.Is(err, repository.ErrDuplicateUser) {
+		http.Error(w, "Username or email already exists", http.StatusConflict)
 		return
 	}
-
-	// 更新用户网易云信息
-	if err := h.userRepo.UpdateNeteaseInfo(userID, req.NeteaseUsername, req.NeteaseUID); err != nil {
-		logger.Error("更新用户网易云信息失败", logger.ErrorField(err))
-		http.Error(w, "Failed to update netease info", http.StatusInternalServerError)
+	if err != nil {
+		logger.Error("更新用户资料失败", logger.Int64("userID", caller.UserID), logger.ErrorField(err))
+		http.Error(w, "Failed to update user profile", http.StatusInternalServerError)
 		return
 	}
 

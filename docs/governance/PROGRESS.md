@@ -4260,3 +4260,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端，e2e 拦截全部后端接口，没有重跑。
+
+## 批次 120：改资料一条语句写完，用户名冲突回 409（2026-12-24）
+
+**问题**（T-REL-31，已复核）：
+- `PUT /api/user/profile` 改成别人的用户名或邮箱时回 500：`UpdateUserProfile` 没把 MySQL 1062 映射成 `ErrDuplicateUser`。前端对任何 HTTP 错误都提示“请检查网络连接”。
+- 基本信息与网易云信息分两条语句更新，第二条失败时只改了一半。
+- 用户名、邮箱为空串也照样写进库。
+
+**改动**：
+- `UpdateUserProfile(userID, repository.ProfileUpdate)` 一条 `UPDATE` 写完五个字段，空串的手机号与网易云信息用 `model.NewNullString` 写成 NULL。
+- 1062 返回 `ErrDuplicateUser`，与 `CreateUser` 共用 `isDuplicateKey`。`UpdateNeteaseInfo` 也改用 `NewNullString`，删掉手拼的 `sql.NullString`。
+- 处理函数：用户名、邮箱为空回 400，冲突回 409，其余记日志回 500。
+- `ProfileView`：409 时提示“用户名或邮箱已被别人使用”，其余 HTTP 错误提示“更新失败，请重试”。
+
+**未做**：改名后 JWT 里仍是旧用户名，房间广播用它。要么重新签发令牌（前端要存），要么连接房间时从库里读用户名，留在 T-REL-31。
+
+**测试**：
+- `TestProfileUpdate`（真实 MySQL）：
+  - bob 改成 alice 回 409，库里一个字段都没变（同时提交的网易云 UID 也没写）；
+  - 空用户名回 400；
+  - 正常更新写全五个字段，清空的手机号是 NULL。
+- 换回旧的仓库与处理函数复跑，失败：改成 alice 回 500。
+
+**验证**：
+- mac-air 的 MySQL 8.0 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0，之后已清理。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 78/78。

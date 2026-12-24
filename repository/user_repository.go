@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"Bt1QFM/model"
+
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -16,7 +17,16 @@ type UserRepository interface {
 	GetUserByUsername(username string) (*model.User, error)
 	GetUserByEmail(email string) (*model.User, error)
 	UpdateNeteaseInfo(userID int64, neteaseUsername, neteaseUID string) error
-	UpdateUserProfile(userID int64, username, email, phone string) error
+	UpdateUserProfile(userID int64, profile ProfileUpdate) error
+}
+
+// ProfileUpdate 是用户自己能改的资料；手机号与网易云信息为空串时写成 NULL
+type ProfileUpdate struct {
+	Username        string
+	Email           string
+	Phone           string
+	NeteaseUsername string
+	NeteaseUID      string
 }
 
 // mysqlUserRepository implements UserRepository for MySQL.
@@ -42,12 +52,10 @@ func (r *mysqlUserRepository) CreateUser(user *model.User) (int64, error) {
 	defer stmt.Close()
 
 	res, err := stmt.Exec(user.Username, user.Email, user.PasswordHash, user.Phone, user.Preferences, user.NeteaseUsername, user.NeteaseUID)
+	if isDuplicateKey(err) {
+		return 0, ErrDuplicateUser
+	}
 	if err != nil {
-		// 检查是否是 MySQL 唯一约束冲突错误（错误码 1062）
-		var mysqlErr *mysql.MySQLError
-		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
-			return 0, ErrDuplicateUser
-		}
 		return 0, fmt.Errorf("failed to execute create user statement: %w", err)
 	}
 
@@ -112,38 +120,29 @@ func (r *mysqlUserRepository) UpdateNeteaseInfo(userID int64, neteaseUsername, n
 	}
 	defer stmt.Close()
 
-	var neteaseUsernameNull, neteaseUIDNull sql.NullString
-	if neteaseUsername != "" {
-		neteaseUsernameNull = sql.NullString{String: neteaseUsername, Valid: true}
-	}
-	if neteaseUID != "" {
-		neteaseUIDNull = sql.NullString{String: neteaseUID, Valid: true}
-	}
-
-	_, err = stmt.Exec(neteaseUsernameNull, neteaseUIDNull, userID)
+	_, err = stmt.Exec(model.NewNullString(neteaseUsername), model.NewNullString(neteaseUID), userID)
 	if err != nil {
 		return fmt.Errorf("failed to execute update netease info statement: %w", err)
 	}
 	return nil
 }
 
-// UpdateUserProfile updates user's basic profile information.
-func (r *mysqlUserRepository) UpdateUserProfile(userID int64, username, email, phone string) error {
-	query := "UPDATE users SET username = ?, email = ?, phone = ?, updated_at = NOW() WHERE id = ?"
-	stmt, err := r.db.Prepare(query)
-	if err != nil {
-		return fmt.Errorf("failed to prepare update user profile statement: %w", err)
+// UpdateUserProfile 一条语句写完资料的五个字段：原来基本信息与网易云信息分两次更新，
+// 第二次失败时只改了一半。用户名或邮箱与别人重复时返回 ErrDuplicateUser
+func (r *mysqlUserRepository) UpdateUserProfile(userID int64, p ProfileUpdate) error {
+	_, err := r.db.Exec("UPDATE users SET username = ?, email = ?, phone = ?, netease_username = ?, netease_uid = ?, updated_at = NOW() WHERE id = ?",
+		p.Username, p.Email, model.NewNullString(p.Phone), model.NewNullString(p.NeteaseUsername), model.NewNullString(p.NeteaseUID), userID)
+	if isDuplicateKey(err) {
+		return ErrDuplicateUser
 	}
-	defer stmt.Close()
-
-	var phoneNull sql.NullString
-	if phone != "" {
-		phoneNull = sql.NullString{String: phone, Valid: true}
-	}
-
-	_, err = stmt.Exec(username, email, phoneNull, userID)
 	if err != nil {
-		return fmt.Errorf("failed to execute update user profile statement: %w", err)
+		return fmt.Errorf("update profile of user %d: %w", userID, err)
 	}
 	return nil
+}
+
+// isDuplicateKey 判断是不是唯一键冲突（MySQL 错误码 1062）
+func isDuplicateKey(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
 }
