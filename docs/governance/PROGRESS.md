@@ -4864,3 +4864,18 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `stream_handler.go` 复跑失败：播放列表的 `Cache-Control` 为 `public, max-age=31536000`。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
+
+## 批次 145：用户名带 @ 的用户可以登录（T-REL-36）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，已复现）：注册不限制用户名里的字符，`dj@night` 这样的用户名能注册成功；登录时只要填的内容带 `@` 就只按邮箱查，这些用户永远登录不了（注册时拿到的令牌过期后就再也进不来）。`LoginHandler` 还判断了 `sql.ErrNoRows`，但仓库查不到时返回 nil, nil，这条判断走不到。
+
+**改动**：
+- 新增 `AuthHandler.findLoginUser`：带 `@` 时先按邮箱找，找不到再按用户名找；不带 `@` 只按用户名找。某人的邮箱恰好等于别人的用户名时仍按邮箱登录，与原来一致。
+- 删掉走不到的 `ErrNoRows` 判断与 `database/sql` 导入。
+- `internal/testrepo.Users` 加上 `GetUserByUsername`、`GetUserByEmail`，语义与 MySQL 实现一致（查不到返回 nil, nil）。
+
+**测试**：新增 `server/login_test.go` 的 `TestLoginAcceptsUsernameContainingAt`，覆盖用户名带 `@`、邮箱、普通用户名、邮箱与别人的用户名相同（按邮箱）、密码错误、用户不存在。
+- 换回旧的 `auth_handler.go` 复跑失败：用 `dj@night` 登录回 401。
+- 起初按惯例写成真实 MySQL 测试（`testmysql.Use`），但这次没有能用的 MySQL：本机 Homebrew 的 `mysqld`（9.4.0 与 8.0.44）因依赖库升级起不来，修复要 `brew reinstall`，改动用户系统，没有做；mac-air 与本机的 Docker 都拉不到 `mysql:8.0` 镜像（镜像源拒绝连接或 503）；neo-hs 连不上。本机临时启动的 colima 已停掉，mac-air 的 colima 也已停掉。本批只改 handler 的查找顺序，仓库层 SQL 不变，所以改用 `testrepo.Users`，本机门禁可以跑到。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。

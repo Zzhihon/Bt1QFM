@@ -7,7 +7,7 @@ import (
 	"Bt1QFM/repository"
 )
 
-// Users 是 repository.UserRepository 的内存替身，只实现按 ID 读用户。
+// Users 是 repository.UserRepository 的内存替身，只实现按 ID、用户名、邮箱读用户。
 // 其余方法没有实现：被调用即 panic，说明被测代码走到了测试预期之外的路径。
 type Users struct {
 	repository.UserRepository
@@ -36,4 +36,25 @@ func (u *Users) GetUserByID(id int64) (*model.User, error) {
 		return nil, nil
 	}
 	return &user, nil
+}
+
+// GetUserByUsername 与 MySQL 实现一样：查不到时返回 nil, nil
+func (u *Users) GetUserByUsername(username string) (*model.User, error) {
+	return u.find(func(user model.User) bool { return user.Username == username })
+}
+
+// GetUserByEmail 与 MySQL 实现一样：查不到时返回 nil, nil
+func (u *Users) GetUserByEmail(email string) (*model.User, error) {
+	return u.find(func(user model.User) bool { return user.Email == email })
+}
+
+func (u *Users) find(match func(model.User) bool) (*model.User, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, user := range u.users {
+		if match(user) {
+			return &user, nil
+		}
+	}
+	return nil, nil
 }

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -54,14 +53,8 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var user *model.User
-	var err error
-	if strings.Contains(req.Username, "@") {
-		user, err = h.userRepo.GetUserByEmail(req.Username)
-	} else {
-		user, err = h.userRepo.GetUserByUsername(req.Username)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	user, err := h.findLoginUser(req.Username)
+	if err != nil {
 		logger.Error("[Login] 查询用户失败", logger.ErrorField(err))
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
@@ -81,6 +74,18 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 
 	logger.Info("[Login] 登录成功", logger.String("username", user.Username))
 	writeJSON(w, http.StatusOK, authResponse{Token: token, User: *user})
+}
+
+// findLoginUser 按登录框里填的用户名或邮箱找用户，找不到时返回 nil。带 @ 时先按邮箱找，找不到再按用户名找：
+// 注册不限制用户名里的字符，原来带 @ 的一律只按邮箱查，用户名带 @ 的用户永远登录不了
+func (h *AuthHandler) findLoginUser(name string) (*model.User, error) {
+	if strings.Contains(name, "@") {
+		user, err := h.userRepo.GetUserByEmail(name)
+		if err != nil || user != nil {
+			return user, err
+		}
+	}
+	return h.userRepo.GetUserByUsername(name)
 }
 
 // RegisterHandler handles user registration requests
