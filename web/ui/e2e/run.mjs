@@ -1296,6 +1296,8 @@ const tests = [
       await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('多人聊天室'))`, '打开添加菜单');
       await clickText('多人聊天室');
       await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('e2e-room'))`, '列出我的房间');
+      // memberCount 是成员数：原来读不存在的 members 字段，一律显示“0 人在线”
+      assert(await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('e2e-room')).innerText.includes('2 人')`), '房间应显示 2 人');
       await clickText('e2e-room');
       const isAdd = (r) => r.method === 'POST' && new URL(r.url).pathname === `/api/rooms/${ROOM_ID}/playlist`;
       await until(() => page.requests.some(isAdd), '向房间加歌');

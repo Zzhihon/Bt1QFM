@@ -3524,3 +3524,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 等不到应用里的登录页。
 - 本批由我自查。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。
+
+## 批次 90：“添加到聊天室”菜单显示房间的真实人数，“我的房间”只有一种取法（2026-12-24）
+
+**问题**（T-WEB-50，P3，批次 79 之后的前端扫描发现，本批核实）：
+- `AddToTargetMenu` 读 `room.members?.length`，`/api/rooms/my` 返回的是 `memberCount`，没有 `members`，所以每个房间都显示“0 人在线”。
+- `/api/rooms/my` 在 `MyRoomList` 和 `AddToTargetMenu` 各取一次，各写一份类型（`UserRoomInfo`、`RoomListItem`）。
+- `AddToTargetMenu` 的 `position` 属性没有调用方传，定位分支从未走到。
+
+**改动**：
+- `UserRoomInfo` 移进 `types/index.ts`；新文件 `web/ui/src/api/rooms.ts` 的 `fetchMyRooms()` 取“我加入的房间”，失败时抛出。两个组件都改用它。
+- 菜单显示 `{memberCount} 人`。这个数是成员数，不是在线人数，所以不再写“在线”。
+- 删掉 `position` 属性及其定位分支、`RoomListItem`。
+
+**测试**（e2e）：“曲库页把本地曲目加进房间”的房间夹具 `memberCount: 2`，新增断言菜单里的房间显示“2 人”。
+
+**验证**（本机 macOS）：
+- 旧代码回放：新断言放到旧的 `AddToTargetMenu.tsx` 上失败（“房间应显示 2 人”）。
+- 本批由我自查。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。

@@ -10,17 +10,8 @@ import {
   ChevronRight,
   Clock
 } from 'lucide-react';
-
-interface UserRoomInfo {
-  id: string;
-  name: string;
-  ownerId: number;
-  ownerName: string;
-  memberCount: number;
-  isOwner: boolean;
-  joinedAt: string;
-  status: string;
-}
+import { fetchMyRooms } from '../../api/rooms';
+import type { UserRoomInfo } from '../../types';
 
 const MyRoomList: React.FC = () => {
   const { authToken } = useAuth();
@@ -37,14 +28,7 @@ const MyRoomList: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const response = await fetch('/api/rooms/my');
-
-      if (response.ok) {
-        const data = await response.json();
-        setRooms(Array.isArray(data) ? data : []);
-      } else {
-        console.error('Failed to load rooms:', response.statusText);
-      }
+      setRooms(await fetchMyRooms());
     } catch (err) {
       console.error('Load rooms error:', err);
     } finally {

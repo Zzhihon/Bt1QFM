@@ -2,23 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ListMusic, Radio, ChevronRight, X, Users } from 'lucide-react';
 import { useRoom } from '../../contexts/RoomContext';
 import { useAuth } from '../../contexts/AuthContext';
-import { Track, RoomInfo } from '../../types';
+import { Track, UserRoomInfo } from '../../types';
+import { fetchMyRooms } from '../../api/rooms';
 
 interface AddToTargetMenuProps {
   isOpen: boolean;
   onClose: () => void;
   onAddToPersonal: () => void;
   onAddToRoom: (roomId: string) => void;
-  position?: { x: number; y: number };
   anchorEl?: HTMLElement | null;
   track?: Track;
   tracks?: Track[]; // 批量添加时使用
-}
-
-interface RoomListItem {
-  id: string;
-  name: string;
-  memberCount?: number;
 }
 
 const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
@@ -26,14 +20,13 @@ const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
   onClose,
   onAddToPersonal,
   onAddToRoom,
-  position,
   anchorEl,
   track,
   tracks,
 }) => {
   const { currentRoom } = useRoom();
   const { authToken } = useAuth();
-  const [userRooms, setUserRooms] = useState<RoomListItem[]>([]);
+  const [userRooms, setUserRooms] = useState<UserRoomInfo[]>([]);
   const [showRoomList, setShowRoomList] = useState(false);
   const [isLoadingRooms, setIsLoadingRooms] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -50,16 +43,7 @@ const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
 
     setIsLoadingRooms(true);
     try {
-      const response = await fetch('/api/rooms/my');
-
-      if (response.ok) {
-        const rooms: RoomInfo[] = await response.json();
-        setUserRooms(rooms.map(room => ({
-          id: room.id,
-          name: room.name,
-          memberCount: room.members?.length || 0,
-        })));
-      }
+      setUserRooms(await fetchMyRooms());
     } catch (error) {
       console.error('获取房间列表失败:', error);
     } finally {
@@ -83,14 +67,6 @@ const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
 
   // 计算菜单位置
   const getMenuStyle = (): React.CSSProperties => {
-    if (position) {
-      return {
-        position: 'fixed',
-        left: Math.min(position.x, window.innerWidth - 240),
-        top: Math.min(position.y, window.innerHeight - 200),
-      };
-    }
-
     if (anchorEl) {
       const rect = anchorEl.getBoundingClientRect();
       return {
@@ -216,11 +192,7 @@ const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
                       <Radio className="h-5 w-5 text-cyber-secondary" />
                       <div className="flex-1 min-w-0">
                         <div className="text-cyber-text truncate">{room.name}</div>
-                        {room.memberCount !== undefined && (
-                          <div className="text-xs text-cyber-secondary">
-                            {room.memberCount} 人在线
-                          </div>
-                        )}
+                        <div className="text-xs text-cyber-secondary">{room.memberCount} 人</div>
                       </div>
                     </button>
                   ))}

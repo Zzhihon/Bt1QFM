@@ -183,6 +183,18 @@ export interface RoomMemberOnline {
   joinedAt: number;
 }
 
+// 我加入的一个房间（GET /api/rooms/my，后端 model.UserRoomInfo）；memberCount 是成员数，不是在线人数
+export interface UserRoomInfo {
+  id: string;
+  name: string;
+  ownerId: number;
+  ownerName: string;
+  memberCount: number;
+  isOwner: boolean;
+  joinedAt: string;
+  status: string;
+}
+
 // 房间完整信息
 export interface RoomInfo extends Room {
   ownerName: string;
