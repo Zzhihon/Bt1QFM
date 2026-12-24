@@ -4,7 +4,6 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   Crown,
-  Shield,
   User,
   Headphones,
   MessageCircle,
@@ -28,8 +27,6 @@ const RoomMembers: React.FC = () => {
     switch (role) {
       case 'owner':
         return <Crown className="w-4 h-4 text-yellow-500" />;
-      case 'admin':
-        return <Shield className="w-4 h-4 text-blue-500" />;
       default:
         return null;
     }
@@ -95,8 +92,6 @@ const RoomMembers: React.FC = () => {
                     className={`w-10 h-10 rounded-full flex items-center justify-center ${
                       member.role === 'owner'
                         ? 'bg-yellow-500/20'
-                        : member.role === 'admin'
-                        ? 'bg-blue-500/20'
                         : 'bg-cyber-secondary/20'
                     }`}
                   >
@@ -111,8 +106,6 @@ const RoomMembers: React.FC = () => {
                         className={`text-sm font-medium ${
                           member.role === 'owner'
                             ? 'text-yellow-500'
-                            : member.role === 'admin'
-                            ? 'text-blue-500'
                             : 'text-cyber-secondary'
                         }`}
                       >
@@ -214,10 +207,6 @@ const RoomMembers: React.FC = () => {
           <div className="flex items-center space-x-1">
             <Crown className="w-3 h-3 text-yellow-500" />
             <span>房主</span>
-          </div>
-          <div className="flex items-center space-x-1">
-            <Shield className="w-3 h-3 text-blue-500" />
-            <span>管理员</span>
           </div>
           <div className="flex items-center space-x-1">
             <Headphones className="w-3 h-3 text-cyber-primary" />

@@ -2,12 +2,12 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useCa
 import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions, RoomPlaylistUpdate } from '../types';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import { fromSavedTrack, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
+import { fromSavedTrack, neteaseSongId, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
 import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
-import { SongMeta, getSongMeta, lacksSongMeta, neteaseIdOf, withSongMeta } from '../utils/songMeta';
+import { SongMeta, getSongMeta, lacksSongMeta, withSongMeta } from '../utils/songMeta';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -80,7 +80,7 @@ const DEFAULT_PLAYER: PlayerState = {
 // 用元数据补全当前歌曲与歌单里缺信息的网易云歌曲；没有变化时返回原状态
 function fillPlayerSongMeta(state: PlayerState, meta: Map<string, SongMeta>): PlayerState {
   const fill = <T extends Track>(track: T): T => {
-    const id = lacksSongMeta(track) ? neteaseIdOf(track) : null;
+    const id = lacksSongMeta(track) ? neteaseSongId(track) : null;
     const filled = id ? withSongMeta(track, meta.get(id)) : track;
     return filled === track ? track : { ...filled, source: 'netease' };
   };
@@ -211,7 +211,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   useEffect(() => {
     const ids = [playerState.currentTrack, ...playerState.playlist]
       .filter((track): track is Track => !!track && lacksSongMeta(track))
-      .map((track) => neteaseIdOf(track) as string);
+      .map((track) => neteaseSongId(track) as string);
     if (ids.length === 0) return;
     let cancelled = false;
     getSongMeta(ids).then((meta) => {
@@ -561,7 +561,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     
     try {
       // 网易云歌曲先补全歌手、专辑与封面：它们随歌单项保存在后端
-      const neteaseId = neteaseIdOf(track);
+      const neteaseId = neteaseSongId(track);
       const playlistTrack: Track = neteaseId
         ? { ...withSongMeta(track, (await getSongMeta([neteaseId])).get(neteaseId)), neteaseId: Number(neteaseId) }
         : track;

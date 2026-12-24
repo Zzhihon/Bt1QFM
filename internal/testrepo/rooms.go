@@ -121,6 +121,17 @@ func (r *Rooms) UpdateMemberMode(_ context.Context, roomID string, userID int64,
 	return nil
 }
 
+// CreateMessage 存一条聊天记录，读取时与 MySQL 实现一样带上全部字段（用户名由 MySQL 实现联表取得，这里留空）
+func (r *Rooms) CreateMessage(_ context.Context, msg *model.RoomMessage) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.messages[msg.RoomID] = append(r.messages[msg.RoomID], &model.RoomMessageWithUser{
+		ID: int64(len(r.messages[msg.RoomID]) + 1), RoomID: msg.RoomID, UserID: msg.UserID, Content: msg.Content,
+		MessageType: msg.MessageType, Songs: msg.Songs, CreatedAt: msg.CreatedAt,
+	})
+	return nil
+}
+
 func (r *Rooms) GetMessagesWithUser(_ context.Context, roomID string, _, _ int) ([]*model.RoomMessageWithUser, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -1118,7 +1118,7 @@ const tests = [
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
       const since = wsMessages.length;
-      const fourMinutes = { id: 186016, name: 'four-minutes', artists: ['e2e'], album: '', duration: 240000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      const fourMinutes = { id: '186016', name: 'four-minutes', artists: ['e2e'], album: '', duration: 240000, coverUrl: '', hlsUrl: '', source: 'netease' };
       wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'four', songs: [fourMinutes] } });
       await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '搜歌卡片按毫秒显示成 4:00');
       await page.evaluate(`document.querySelector('button[title="添加到播放列表"]').click()`);
@@ -1131,6 +1131,27 @@ const tests = [
       await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
       await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '房间歌单里这首歌显示 4:00');
       assert(!(await page.evaluate(`document.body.innerText.includes('4000:00')`)), '不应把毫秒当秒显示');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间聊天里点搜歌卡片播放：等播放结果再提示，放不了的歌只提示无法播放',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const card = (id, name) => ({ id, name, artists: ['e2e'], album: '', duration: 30000, coverUrl: '', hlsUrl: `/streams/netease/${id}/playlist.m3u8`, source: 'netease' });
+      wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'cards', songs: [card('404', 'card-missing'), card('2', 'card-ok')] } });
+      await page.waitFor(`document.body.innerText.includes('card-missing') && document.body.innerText.includes('card-ok')`, '聊天里显示两张搜歌卡片');
+      const clickPlay = (i) => page.evaluate(`document.querySelectorAll('button[title="播放"]')[${i}].click()`);
+
+      await clickPlay(0);
+      await page.waitFor(`document.body.innerText.includes('无法播放《card-missing》')`, '放不了的歌提示无法播放');
+      assert(!(await page.evaluate(`document.body.innerText.includes('开始播放: card-missing')`)), '放不了的歌不应提示开始播放');
+
+      await clickPlay(1);
+      await page.waitFor(`document.body.innerText.includes('开始播放: card-ok')`, '放得了的歌加载好后提示开始播放');
+      // 播放器状态改动后防抖 50 ms 才写进 localStorage
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'card-ok'`, '播放器的当前歌是 card-ok');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

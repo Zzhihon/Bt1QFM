@@ -3,30 +3,19 @@ import { useRoom } from '../../contexts/RoomContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
-import type { Track } from '../../types';
 import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
 import { formatDuration } from '../../utils/duration';
+import { SongCardData, songCardToTrack } from '../common/SongCard';
 
-interface SongCard {
-  id: number | string;
-  name: string;
-  artists: string[];
-  album: string;
-  duration: number;
-  picUrl?: string;
-  coverUrl?: string;
-  hlsUrl?: string;
-  source?: string;
-}
-
+// 服务端写入的消息类型只有 text 与 song_search（model.RoomMsgTypeText / RoomMsgTypeSongSearch）
 interface ChatMessage {
   id: number;
   userId: number;
   username: string;
   content: string;
   timestamp: number;
-  type: 'chat' | 'system' | 'song' | 'song_search';
-  songs?: SongCard[];
+  type: 'chat' | 'song_search';
+  songs?: SongCardData[];
 }
 
 const RoomChat: React.FC = () => {
@@ -66,28 +55,16 @@ const RoomChat: React.FC = () => {
               content: string;
               createdAt: string;
               messageType: string;
-              songs?: SongCard[];
-            }) => {
-              // 判断消息类型
-              let msgType: 'chat' | 'system' | 'song' | 'song_search' = 'chat';
-              if (msg.messageType === 'system') {
-                msgType = 'system';
-              } else if (msg.messageType === 'song_search') {
-                msgType = 'song_search';
-              } else if (msg.messageType === 'song_add') {
-                msgType = 'song';
-              }
-
-              return {
-                id: msg.id,
-                userId: msg.userId,
-                username: msg.username || '未知用户',
-                content: msg.content,
-                timestamp: new Date(msg.createdAt).getTime(),
-                type: msgType,
-                songs: msg.songs,
-              };
-            });
+              songs?: SongCardData[];
+            }) => ({
+              id: msg.id,
+              userId: msg.userId,
+              username: msg.username || '未知用户',
+              content: msg.content,
+              timestamp: new Date(msg.createdAt).getTime(),
+              type: msg.messageType === 'song_search' ? 'song_search' : 'chat',
+              songs: msg.songs,
+            }));
             setMessages(formattedMessages);
             hasLoadedHistory.current = true;
           }
@@ -149,72 +126,25 @@ const RoomChat: React.FC = () => {
     }
   };
 
-  // 播放歌曲
-  const handlePlay = async (song: SongCard) => {
-    try {
-      const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-      addToast({
-        type: 'info',
-        message: `正在准备播放: ${song.name}`,
-        duration: 2000,
-      });
-
-      const trackData: Track = {
-        id: song.id,
-        neteaseId: Number(song.id),
-        title: song.name,
-        artist: artistStr,
-        album: song.album || '未知专辑',
-        coverArtPath: song.coverUrl || song.picUrl || '',
-        position: 0,
-        source: 'netease',
-      };
-
-      playTrack(trackData);
-
-      addToast({
-        type: 'success',
-        message: `开始播放: ${song.name}`,
-        duration: 2000,
-      });
-    } catch (error) {
-      console.error('播放失败:', error);
-      addToast({
-        type: 'error',
-        message: '播放失败',
-        duration: 3000,
-      });
+  // 播放歌曲：等播放结果再提示成功；放不了时 playTrack 自己提示失败
+  const handlePlay = async (song: SongCardData) => {
+    addToast({ type: 'info', message: `正在准备播放: ${song.name}`, duration: 2000 });
+    if (await playTrack(songCardToTrack(song))) {
+      addToast({ type: 'success', message: `开始播放: ${song.name}`, duration: 2000 });
     }
   };
 
-  // 添加到播放列表（仅添加到房间歌单，不影响个人播放列表）
-  const handleAddToPlaylist = async (song: SongCard) => {
-    try {
-      const artistStr = Array.isArray(song.artists) ? song.artists.join(', ') : (song.artists || '未知艺术家');
-
-      // 添加到房间歌单（通过 WebSocket 广播给所有人）
-      addSong({
-        songId: String(song.id),
-        name: song.name,
-        artist: artistStr,
-        cover: song.coverUrl || song.picUrl || '',
-        duration: Math.round(song.duration / 1000), // 房间歌单的时长是秒，搜索卡片给的是毫秒
-        source: 'netease',
-      });
-
-      addToast({
-        type: 'success',
-        message: '已添加到房间歌单',
-        duration: 2000,
-      });
-    } catch (error) {
-      console.error('添加失败:', error);
-      addToast({
-        type: 'error',
-        message: '添加失败',
-        duration: 3000,
-      });
-    }
+  // 添加到房间歌单（经 WebSocket，服务端随后把新歌单发给所有人），不影响个人播放列表
+  const handleAddToPlaylist = (song: SongCardData) => {
+    addSong({
+      songId: song.id,
+      name: song.name,
+      artist: song.artists.join(', '),
+      cover: song.coverUrl,
+      duration: Math.round(song.duration / 1000), // 房间歌单的时长是秒，搜索卡片给的是毫秒
+      source: song.source,
+    });
+    addToast({ type: 'success', message: '已添加到房间歌单', duration: 2000 });
   };
 
   // 处理回车发送
@@ -232,14 +162,14 @@ const RoomChat: React.FC = () => {
   };
 
   // 渲染歌曲卡片
-  const renderSongCard = (song: SongCard) => (
+  const renderSongCard = (song: SongCardData) => (
     <div key={song.id} className="mt-2 p-2 bg-cyber-bg/50 rounded-lg border border-cyber-secondary/30">
       <div className="flex items-center gap-2">
         {/* 封面 */}
         <div className="w-10 h-10 sm:w-12 sm:h-12 flex-shrink-0 rounded-lg overflow-hidden bg-cyber-bg">
-          {song.coverUrl || song.picUrl ? (
+          {song.coverUrl ? (
             <img
-              src={song.coverUrl || song.picUrl}
+              src={song.coverUrl}
               alt={song.name}
               className="w-full h-full object-cover"
             />
@@ -254,7 +184,7 @@ const RoomChat: React.FC = () => {
         <div className="flex-1 min-w-0">
           <h4 className="font-bold text-cyber-text truncate text-xs">{song.name}</h4>
           <p className="text-xs text-cyber-primary truncate">
-            {Array.isArray(song.artists) ? song.artists.join(', ') : song.artists}
+            {song.artists.join(', ')}
           </p>
           <div className="flex items-center gap-2">
             <p className="text-xs text-cyber-secondary/70 truncate hidden sm:block">{song.album}</p>
@@ -299,18 +229,7 @@ const RoomChat: React.FC = () => {
 
         {messages.map((msg) => {
           const isMe = msg.userId === currentUser?.id;
-          const isSystem = msg.type === 'system';
-          const hasSongs = (msg.type === 'song' || msg.type === 'song_search') && msg.songs && msg.songs.length > 0;
-
-          if (isSystem) {
-            return (
-              <div key={msg.id} className="flex justify-center">
-                <span className="text-xs text-cyber-secondary/50 bg-cyber-bg-darker/30 px-3 py-1 rounded-full">
-                  {msg.content}
-                </span>
-              </div>
-            );
-          }
+          const hasSongs = msg.type === 'song_search' && msg.songs && msg.songs.length > 0;
 
           return (
             <div

@@ -59,7 +59,7 @@ const RoomPlaylist: React.FC = () => {
   };
 
   // 检查是否可以控制
-  const canControl = myMember?.role === 'owner' || myMember?.role === 'admin' || myMember?.canControl;
+  const canControl = myMember?.role === 'owner' || myMember?.canControl;
 
   // 搜索歌曲（调用网易云 API - 使用与 BotView 相同的方式）
   const handleSearch = async () => {

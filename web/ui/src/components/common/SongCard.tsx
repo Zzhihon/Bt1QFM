@@ -5,7 +5,7 @@ import { Track } from '../../types';
 import { sameStream } from '../../utils/stream';
 import { formatDuration } from '../../utils/duration';
 
-// SongCard 的数据类型（来自后端 WebSocket）
+// 搜歌卡片（后端 model.SongCard）：聊天助手、房间聊天的搜歌结果与房间聊天记录里都是这个形状
 export interface SongCardData {
   id: string;
   name: string;
@@ -24,34 +24,33 @@ interface SongCardProps {
   onAdd?: () => void;
 }
 
+// 卡片转成播放器的歌曲：播放与加入播放列表共用。流由来源与 ID 决定（trackStream），歌手按 songMeta 的写法用逗号连接
+export const songCardToTrack = (card: SongCardData): Track => ({
+  id: card.id,
+  position: 0,
+  title: card.name,
+  artist: card.artists.join(', '),
+  album: card.album,
+  coverArtPath: card.coverUrl,
+  duration: Math.floor(card.duration / 1000),
+  source: card.source as 'netease' | 'local',
+});
+
 const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAdd }) => {
   const { playerState, playTrack, addToPlaylist } = usePlayer();
 
-  // 转换为 Track 类型
-  const toTrack = (): Track => ({
-    id: song.id,
-    trackId: song.id,
-    position: 0,
-    title: song.name,
-    artist: song.artists.join(' / '),
-    album: song.album,
-    coverArtPath: song.coverUrl,
-    duration: Math.floor(song.duration / 1000),
-    source: song.source as 'netease' | 'local',
-  });
-
-  const track = toTrack();
+  const track = songCardToTrack(song);
   const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
   const isCurrentTrack = sameStream(playerState.currentTrack, track);
 
   const handlePlay = () => {
-    playTrack(toTrack());
+    playTrack(track);
     onPlay?.();
   };
 
   const handleAdd = () => {
     if (!inPlaylist) {
-      addToPlaylist(toTrack());
+      addToPlaylist(track);
       onAdd?.();
     }
   };

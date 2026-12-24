@@ -74,22 +74,11 @@ type ChatData struct {
 	Content string `json:"content"`
 }
 
-// SongSearchData 歌曲搜索结果数据
+// SongSearchData 歌曲搜索结果数据。卡片与存进聊天记录的同一份（model.SongCard），
+// 广播与历史消息接口里的形状一致
 type SongSearchData struct {
-	Query string         `json:"query"`
-	Songs []SongCardData `json:"songs"`
-}
-
-// SongCardData 歌曲卡片数据
-type SongCardData struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Artists  []string `json:"artists"`
-	Album    string   `json:"album"`
-	Duration int      `json:"duration"`
-	CoverURL string   `json:"coverUrl"`
-	HLSURL   string   `json:"hlsUrl"`
-	Source   string   `json:"source"`
+	Query string             `json:"query"`
+	Songs model.SongCardList `json:"songs"`
 }
 
 // PlaybackData 播放控制数据

@@ -161,7 +161,7 @@ export interface RoomMember {
   id: number;
   roomId: string;
   userId: number;
-  role: 'owner' | 'admin' | 'member';
+  role: 'owner' | 'member'; // 服务端只写这两种（model.RoomRoleOwner / RoomRoleMember）
   mode: 'chat' | 'listen';
   canControl: boolean;
   joinedAt: string;
@@ -173,7 +173,7 @@ export interface RoomMemberOnline {
   userId: number;
   username: string;
   avatar?: string;
-  role: 'owner' | 'admin' | 'member';
+  role: 'owner' | 'member'; // 服务端只写这两种（model.RoomRoleOwner / RoomRoleMember）
   mode: 'chat' | 'listen';
   canControl: boolean;
   joinedAt: number;

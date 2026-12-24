@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -620,24 +619,7 @@ func (m *RoomManager) SendSongSearchMessage(ctx context.Context, roomID string, 
 	}
 
 	// 构建 WebSocket 广播数据
-	searchData := &SongSearchData{
-		Query: query,
-		Songs: make([]SongCardData, 0, len(songs)),
-	}
-	for _, song := range songs {
-		searchData.Songs = append(searchData.Songs, SongCardData{
-			ID:       parseSongID(song.ID),
-			Name:     song.Name,
-			Artists:  song.Artists,
-			Album:    song.Album,
-			Duration: song.Duration,
-			CoverURL: song.CoverURL,
-			HLSURL:   song.HLSURL,
-			Source:   song.Source,
-		})
-	}
-
-	data, _ := json.Marshal(searchData)
+	data, _ := json.Marshal(&SongSearchData{Query: query, Songs: songs})
 	wsMsg := &WSMessage{
 		Type:     MsgTypeSongSearch,
 		RoomID:   roomID,
@@ -654,12 +636,6 @@ func (m *RoomManager) SendSongSearchMessage(ctx context.Context, roomID string, 
 		logger.Int("songsCount", len(songs)))
 
 	return nil
-}
-
-// parseSongID 将字符串ID解析为int64
-func parseSongID(id string) int64 {
-	n, _ := strconv.ParseInt(id, 10, 64)
-	return n
 }
 
 // GetUserRooms 获取用户参与的房间列表

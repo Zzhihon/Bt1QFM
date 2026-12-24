@@ -3,6 +3,7 @@ import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { closeQuietly } from '../utils/socket';
 import { useListenSync } from './roomListenSync';
+import type { SongCardData } from '../components/common/SongCard';
 import {
   Room,
   RoomMember,
@@ -96,8 +97,8 @@ function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): 
       return message.userId ? members.filter(m => m.userId !== message.userId) : members;
     case 'role_update': {
       if (!data) return members;
-      const { userId, role } = data as { userId: number; role: string };
-      return members.map(m => m.userId === userId ? { ...m, role: role as 'owner' | 'admin' | 'member' } : m);
+      const { userId, role } = data as Pick<RoomMemberOnline, 'userId' | 'role'>;
+      return members.map(m => m.userId === userId ? { ...m, role } : m);
     }
     case 'grant_control': {
       if (!data) return members;
@@ -328,8 +329,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       case 'song_search':
         // 歌曲搜索结果 - 通过自定义事件分发给 RoomChat 组件
         if (message.userId && message.username && message.data) {
-          // 歌曲卡片原样交给 RoomChat（形状见 RoomChat 的 SongCard，与服务端的 SongCardData 一致）
-          const searchData = message.data as { query: string; songs?: unknown[] };
+          // 歌曲卡片原样交给 RoomChat：与聊天记录里的同一形状（服务端 model.SongCard）
+          const searchData = message.data as { query: string; songs?: SongCardData[] };
           const chatMessage = {
             id: message.timestamp || Date.now(),
             userId: message.userId,

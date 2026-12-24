@@ -3032,3 +3032,47 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 兼容：前端先于后端上线（或旧页面没刷新）时，旧前端收到 4404 当作异常关闭，照旧重试，与原来收到 1006 一样。
   - 开销：`Connect` 多的一次按主键查房间，正是升级前删掉的那一次，总数不变。
   - 自己解散时 `isManualDisconnectRef` 已置位，`onclose` 不会重复处理。
+
+## 批次 74：聊天搜歌卡片在广播与聊天记录里统一为 model.SongCard；房间聊天等播放结果再提示；删除没有来源的消息类型与 admin 角色（2026-12-24）
+
+**问题**：
+- T-ROOM-10（P3）：
+  - `song_search` 广播用 `SongCardData`，`id` 是数字，要经 `parseSongID` 转换。历史消息接口返回的是存进库的 `model.SongCard`，`id` 是字符串。RoomChat 因此只能把 `id` 声明成 `number | string`。
+  - RoomChat 读历史时还处理 `system`、`song_add` 两种消息类型，服务端从没写过。
+  - 前端的成员角色里还有 `admin`，服务端同样从没写过。
+- T-WEB-38（P3）：聊天房间里点歌曲卡片，不等播放结果就提示"开始播放"，放不了时先后弹出成功与失败两条提示。
+- 同一份"卡片转播放器歌曲"的逻辑写了 3 遍：`SongCard.tsx` 的 `toTrack`、RoomChat 的内联对象、`BotView` 的 `songToTrack`。
+- `songMeta.ts` 的 `neteaseIdOf` 与 `stream.ts` 的 `neteaseSongId` 逐行相同。
+
+**改动**：
+- 后端：
+  - `SongSearchData.Songs` 改为 `model.SongCardList`，直接放 `SearchSongCards` 的结果。
+  - `SongCardData`、`parseSongID` 删除。
+- 前端：
+  - `common/SongCard.tsx` 导出 `songCardToTrack`，聊天助手的卡片与 RoomChat 共用。原来的 `trackId: song.id` 没有作用，已删除（流由 `id` 与 `source` 决定）。歌手按 `songMeta` 的写法用逗号连接。
+  - RoomChat：
+    - 用 `SongCardData`，删掉本地的 `SongCard` 接口与 `picUrl`（服务端从不发）。
+    - 删掉 `system`、`song` 两种消息类型与系统消息的渲染分支。
+    - `handlePlay` 等 `playTrack` 的结果再提示成功。
+    - 加歌的来源取卡片的 `source`，原来写死 `'netease'`。
+  - 成员角色只剩 `owner | member`：`RoomMembers` 的管理员图标、底色与图例删除，`RoomPlaylist` 的权限判断去掉 `admin`。`role_update` 的类型改为 `Pick<RoomMemberOnline, 'userId' | 'role'>`。
+  - `neteaseIdOf` 删除，3 个调用方改用 `neteaseSongId`。
+- 替身：`testrepo.Rooms` 新增 `CreateMessage`。
+- 兼容：旧前端收到字符串 `id` 照样能用，原来就对 `id` 先 `Number()` 或 `String()` 再用；历史消息早已是字符串。
+
+**测试**：
+- `TestSongSearchBroadcastMatchesHistory`：广播里的卡片 JSON 与聊天记录接口返回的相同。
+- e2e"房间聊天里点搜歌卡片播放：等播放结果再提示，放不了的歌只提示无法播放"：
+  1. 一张卡片的流不存在、一张存在；
+  2. 点前者，只出现"无法播放"；
+  3. 点后者，加载好后提示开始播放。
+- 原有的搜歌卡片 e2e 改用字符串 `id`，与新契约一致。
+
+**验证**（本机 macOS）：
+- 旧代码回放：
+  - 新的 Go 测试放到本批之前的后端（`a3f5633`）上失败：广播的 `id` 是数字。
+  - 新的 e2e 放到旧的 `RoomChat.tsx` 上失败：放不了的歌也提示了开始播放。
+- 变异：`songCardToTrack` 的来源写死为 `local`，e2e 失败。
+- 本批由我自查，没有另起审查代理，靠上面的旧代码回放与变异验证。
+- 新记录 T-WEB-45：Bot 页的 `/api/netease/search` 是第三种形状，`BotView.songToTrack` 仍是单独一份。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`：第一次退出码 2，新 e2e 失败（"应在放 card-ok，实际 card-missing"）。原因：播放器状态改动后防抖 50 ms 才写进 localStorage，用例在提示出现后立即读，读到的是旧值。改为等待 localStorage 里的当前歌变成 card-ok 后，单独连跑 3 次都通过；再跑 `make check` 退出码 0，e2e 63/63。
