@@ -238,9 +238,19 @@ export async function launchChrome(profileDir) {
     cdp.send('Browser.getVersion'),
     new Promise((_, reject) => child.once('exit', (code) => reject(new Error(`Chrome 启动失败（退出码 ${code}）：\n${stderr}`)))),
   ]);
+  const pages = new Set();
   return {
     product,
-    newPage: (options) => Page.open(cdp, options),
+    newPage: async (options) => {
+      const page = await Page.open(cdp, options);
+      pages.add(page);
+      return page;
+    },
+    // 关掉至今打开的全部页面（含已关掉的，close 可重复调用）；运行器在每个用例之后调用，失败的用例来不及关的页面也一并关掉
+    closePages: async () => {
+      await Promise.all([...pages].map((page) => page.close()));
+      pages.clear();
+    },
     close: () => {
       child.kill();
       return new Promise((r) => (child.exitCode !== null ? r() : child.once('exit', r)));
@@ -253,6 +263,7 @@ class Page {
   requests = [];
   exceptions = [];
   #waiters = [];
+  #closed;
 
   // blockedUrls：拦下这些 URL（CDP 通配符，* 匹配任意串），请求以 BlockedByClient 失败；
   // responses：[{ urlPattern, body, status, delay }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls；
@@ -340,8 +351,10 @@ class Page {
     return this.requests.filter((r) => r.type === 'Script').map((r) => r.url);
   }
 
+  // 可重复调用：用例自己关过，运行器在用例之后再关一次
   close() {
-    return this.cdp.send('Target.disposeBrowserContext', { browserContextId: this.browserContextId });
+    this.#closed ??= this.cdp.send('Target.disposeBrowserContext', { browserContextId: this.browserContextId });
+    return this.#closed;
   }
 }
 

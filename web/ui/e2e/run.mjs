@@ -1516,7 +1516,7 @@ const tests = [
   },
   {
     name: '房间连接心跳超时而链路已断（关闭握手完成不了）：不等关闭握手，立即按断开处理并重连',
-    async run({ chrome, app, wsMessages, wsOpened, openSockets, stallSockets, closeSockets }) {
+    async run({ chrome, app, wsMessages, wsOpened, openSockets, stallSockets }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
       const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
       const opened = () => wsOpened.filter(isRoom).length;
@@ -1532,8 +1532,6 @@ const tests = [
       await until(() => opened() === before + 1, '心跳超时后立即重连', 5000);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
-      // 夹具服务端各用例共用：停住的连接不会自己断，留着会被后面的用例当成本页的房间连接
-      closeSockets(isRoom, { abrupt: true });
     },
   },
   {
@@ -2304,6 +2302,12 @@ async function main() {
       } catch (error) {
         failed++;
         console.log(`FAIL  ${test.name}\n      ${error.message.replaceAll('\n', '\n      ')}`);
+      } finally {
+        // 用例互不影响：关掉它打开的页面，断开它留下的夹具连接（如被 stallSockets 停住、关闭握手完成不了的）。
+        // 原来靠各用例自己收尾，失败的用例走不到收尾，留下的连接让后面断言“只有一条房间连接”的用例跟着失败
+        await chrome.closePages();
+        fixtureServer.closeSockets(() => true, { abrupt: true });
+        await until(() => fixtureServer.openSockets().length === 0, '上一个用例的夹具连接全部断开');
       }
     }
   } finally {
