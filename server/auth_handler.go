@@ -53,13 +53,13 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.findLoginUser(req.Username)
+	user, err := h.loginUser(req.Username, req.Password)
 	if err != nil {
 		logger.Error("[Login] 查询用户失败", logger.ErrorField(err))
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	if user == nil || !auth.VerifyPassword(req.Password, user.PasswordHash) {
+	if user == nil {
 		logger.Warn("[Login] 用户名或密码错误", logger.String("username", req.Username))
 		http.Error(w, "Invalid username/email or password", http.StatusUnauthorized)
 		return
@@ -76,16 +76,24 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, authResponse{Token: token, User: *user})
 }
 
-// findLoginUser 按登录框里填的用户名或邮箱找用户，找不到时返回 nil。带 @ 时先按邮箱找，找不到再按用户名找：
-// 注册不限制用户名里的字符，原来带 @ 的一律只按邮箱查，用户名带 @ 的用户永远登录不了
-func (h *AuthHandler) findLoginUser(name string) (*model.User, error) {
+// loginUser 按登录框里填的用户名或邮箱找到密码对得上的用户，都对不上时返回 nil。
+// 带 @ 时先试邮箱、再试用户名：注册不限制用户名里的字符，也不查用户名是否等于别人的邮箱。
+// 原来带 @ 的先按邮箱找，找到了就不再看用户名：用户名恰好是别人邮箱的用户，密码对也登录不了
+func (h *AuthHandler) loginUser(name, password string) (*model.User, error) {
+	lookups := []func(string) (*model.User, error){h.userRepo.GetUserByUsername}
 	if strings.Contains(name, "@") {
-		user, err := h.userRepo.GetUserByEmail(name)
-		if err != nil || user != nil {
-			return user, err
+		lookups = []func(string) (*model.User, error){h.userRepo.GetUserByEmail, h.userRepo.GetUserByUsername}
+	}
+	for _, lookup := range lookups {
+		user, err := lookup(name)
+		if err != nil {
+			return nil, err
+		}
+		if user != nil && auth.VerifyPassword(password, user.PasswordHash) {
+			return user, nil
 		}
 	}
-	return h.userRepo.GetUserByUsername(name)
+	return nil, nil
 }
 
 // RegisterHandler handles user registration requests
