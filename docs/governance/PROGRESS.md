@@ -4780,3 +4780,16 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `TestPlaylistPutIsRouted` 原来断言移动不在列表里的歌回 500，把这个错误行为锁住了，改为 404。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
+
+## 批次 140：曲库删歌后重取个人播放列表（T-WEB-72）（2026-12-25）
+
+**问题**（批次 136 之后的前端扫描，已复现）：服务端 `DELETE /api/tracks/{id}` 删曲目时已经 `cache.PurgeFromPlaylist`，把它从主人的播放列表里删掉；前端删除成功后只重取曲库，播放列表面板里还留着这首，下一首照样放到它（流已删，播放报错）。`fetchPlaylist` 只在 PlayerContext 内部用，页面拿不到。
+
+**改动**：
+- `PlayerContext` 新增 `refreshPlaylist`：重新取回个人播放列表，供“服务端在别处改过它”的场景调用。
+- `MusicLibraryView` 单首删除、批量删除成功后，重取曲库之后再调 `refreshPlaylist()`。删除失败时不调。
+
+**测试**：新增 e2e“曲库删掉一首在个人播放列表里的歌：重取播放列表，面板里不再有它”。桩与服务端一样，删曲目后播放列表里也没有它；断言本地保存的播放列表从 `lib-1,lib-2` 变为 `lib-2`。
+- 换回旧的 `MusicLibraryView.tsx`、`PlayerContext.tsx` 复跑失败：等待超时（10000ms）：重取后播放列表只剩 lib-2。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 92/92。本批不改后端。

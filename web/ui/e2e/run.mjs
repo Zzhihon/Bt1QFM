@@ -609,6 +609,39 @@ const tests = [
     },
   },
   {
+    name: '曲库删掉一首在个人播放列表里的歌：重取播放列表，面板里不再有它',
+    async run({ chrome, app }) {
+      const tracks = [1, 2].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
+      const deleted = [];
+      // 与服务端一样：删曲目时把它从主人的播放列表里删掉（cache.PurgeFromPlaylist）
+      const playlist = () => tracks.filter(({ id }) => !deleted.includes(id)).map(({ id, title }, position) => ({ trackId: id, title, artist: 'e2e', position }));
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          {
+            urlPattern: '*/api/tracks*',
+            body: (url, method) => {
+              if (method !== 'DELETE') return tracks.filter(({ id }) => !deleted.includes(id));
+              deleted.push(Number(url.pathname.split('/').pop()));
+              return {};
+            },
+          },
+          { urlPattern: '*/api/playlist', body: () => ({ playlist: playlist() }) },
+        ],
+        initScript: loggedIn('') + 'window.confirm = () => true;',
+      });
+      const storedTitles = `(JSON.parse(localStorage.getItem('playerState') || '{}').playlist || []).map((t) => t.title).join(',')`;
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('lib-2') && ${storedTitles} === 'lib-1,lib-2'`, '曲库与播放列表都有两首');
+      await page.evaluate(`document.querySelector('button[title="删除"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('歌曲已删除')`, '提示删除成功');
+      await page.waitFor(`${storedTitles} === 'lib-2'`, '重取后播放列表只剩 lib-2');
+      assert(deleted.join() === '1', `应删除 lib-1，实际 ${deleted.join()}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库批量加入播放列表：按实际结果提示一次（已在列表的跳过），只重取一次播放列表',
     async run({ chrome, app }) {
       const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));

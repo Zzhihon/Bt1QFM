@@ -26,7 +26,8 @@ const MusicLibraryView: React.FC = () => {
     playerState,
     playTrack,
     showPlaylist,
-    setShowPlaylist
+    setShowPlaylist,
+    refreshPlaylist,
   } = usePlayer();
 
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -110,8 +111,11 @@ const MusicLibraryView: React.FC = () => {
       type: deleted ? 'success' : 'error',
       duration: 3000,
     });
-    if (deleted) fetchTracks();
-  }, [addToast, fetchTracks]);
+    if (!deleted) return;
+    // 服务端删曲目时已把它从播放列表里删掉（cache.PurgeFromPlaylist）：重取，面板与下一首不再有它
+    fetchTracks();
+    refreshPlaylist();
+  }, [addToast, fetchTracks, refreshPlaylist]);
 
   // 批量删除歌曲
   const handleBatchDelete = useCallback(async () => {
@@ -136,6 +140,7 @@ const MusicLibraryView: React.FC = () => {
       });
       exitSelectMode();
       fetchTracks();
+      refreshPlaylist();
     } else {
       addToast({
         message: '删除失败',
@@ -143,7 +148,7 @@ const MusicLibraryView: React.FC = () => {
         duration: 3000,
       });
     }
-  }, [selectedItems, exitSelectMode, addToast, fetchTracks]);
+  }, [selectedItems, exitSelectMode, addToast, fetchTracks, refreshPlaylist]);
 
   if (isLoading) {
     return <div className="min-h-[calc(100vh-150px)] flex items-center justify-center p-4 text-cyber-primary text-xl">Loading music library...</div>;

@@ -27,6 +27,8 @@ interface PlayerContextType {
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
   addAllTracksToPlaylist: () => Promise<void>;
+  /** 重新取回个人播放列表：服务端在别处改过它时调用（曲库删除曲目时，服务端已把它从主人的播放列表里删掉） */
+  refreshPlaylist: () => Promise<void>;
   movePlaylistItem: (from: number, to: number) => Promise<void>; // 拖拽排序：把第 from 首移到第 to 首
   audioRef: React.RefObject<HTMLAudioElement>;
   isLoadingPlaylist: boolean;
@@ -1028,6 +1030,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         clearPlaylist,
         shufflePlaylist: handleShuffleNext,
         addAllTracksToPlaylist,
+        refreshPlaylist: async () => { await fetchPlaylist(); },
         movePlaylistItem,
         audioRef,
         isLoadingPlaylist,
