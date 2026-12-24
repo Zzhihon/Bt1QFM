@@ -98,6 +98,15 @@ const RoomChat: React.FC = () => {
     };
   }, []);
 
+  // 我的一条聊天没发出去（服务端存不下，没有广播）：原文放回输入框；已经在打下一条时不覆盖
+  useEffect(() => {
+    const restoreDraft = (event: CustomEvent<string>) => {
+      setInputValue((current) => (current.trim() ? current : event.detail));
+    };
+    window.addEventListener('room-chat-draft', restoreDraft as EventListener);
+    return () => window.removeEventListener('room-chat-draft', restoreDraft as EventListener);
+  }, []);
+
   // 发送消息
   const handleSend = async () => {
     if (!inputValue.trim() || !isConnected) return;

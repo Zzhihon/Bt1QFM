@@ -27,8 +27,8 @@ func (u unstoredMessages) CreateMessage(ctx context.Context, msg *model.RoomMess
 	return u.messages.CreateMessage(ctx, msg)
 }
 
-// 聊天存不进聊天记录时不广播，发送者收到“没有发出去”的提示。原来照常广播：在场的人看得到，
-// 之后进房或刷新的人在记录里找不到；SendMessage 的错误也一直是 nil
+// 聊天存不进聊天记录时不广播，发送者收到“没有发出去”的提示，提示里带着原文（前端放回输入框）。
+// 原来照常广播：在场的人看得到，之后进房或刷新的人在记录里找不到；SendMessage 的错误也一直是 nil
 func TestChatNotBroadcastWhenNotStored(t *testing.T) {
 	closed, err := sql.Open("mysql", "user:pass@tcp(127.0.0.1:1)/none")
 	if err != nil {
@@ -53,9 +53,9 @@ func TestChatNotBroadcastWhenNotStored(t *testing.T) {
 	r.m.HandleMessage(r.ctx, owner, &WSMessage{Type: MsgTypeChat, RoomID: r.roomID, Data: data})
 
 	msg := nextMessage(t, owner)
-	var notice ChatData
-	if msg.Type != MsgTypeNotice || json.Unmarshal(msg.Data, &notice) != nil || !strings.Contains(notice.Content, "没有发出去") {
-		t.Fatalf("发送者应收到“没有发出去”的提示，实际 %+v", msg)
+	var notice NoticeData
+	if msg.Type != MsgTypeNotice || json.Unmarshal(msg.Data, &notice) != nil || !strings.Contains(notice.Content, "没有发出去") || notice.Draft != "hello" {
+		t.Fatalf("发送者应收到带着原文 hello 的“没有发出去”提示，实际 %s %s", msg.Type, msg.Data)
 	}
 	noMessage(t, other, 200*time.Millisecond, "存不进聊天记录的消息不广播")
 }

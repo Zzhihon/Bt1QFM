@@ -628,24 +628,24 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 			logger.ErrorField(err))
 		// 只告诉发起人，不带错误原文（其中有内网的网易云代理地址），详情只进日志。
 		// 原来以发起人的身份发成一条聊天：别人看到他“说了”这句，还存进聊天记录
-		m.notify(roomID, userID, "搜索失败，请稍后再试")
+		m.notify(roomID, userID, NoticeData{Content: "搜索失败，请稍后再试"})
 		return
 	}
 
 	if len(songs) == 0 {
-		m.notify(roomID, userID, "没有找到相关歌曲: "+keyword)
+		m.notify(roomID, userID, NoticeData{Content: "没有找到相关歌曲: " + keyword})
 		return
 	}
 	if err := m.SendSongSearchMessage(ctx, roomID, userID, username, keyword, songs); err != nil {
 		logger.Error("发送搜歌结果失败", logger.String("roomId", roomID), logger.ErrorField(err))
-		m.notify(roomID, userID, "搜索结果没有发出去，请稍后再试")
+		m.notify(roomID, userID, NoticeData{Content: "搜索结果没有发出去，请稍后再试"})
 	}
 }
 
 // notify 给房间里的一个人发一条只有他看得到的提示（MsgTypeNotice），不存进聊天记录。
 // 他已经断开时没有可发的连接，提示随之作废
-func (m *RoomManager) notify(roomID string, userID int64, content string) {
-	data, _ := json.Marshal(&ChatData{Content: content})
+func (m *RoomManager) notify(roomID string, userID int64, notice NoticeData) {
+	data, _ := json.Marshal(&notice)
 	if err := m.hub.SendToUser(roomID, userID, &WSMessage{Type: MsgTypeNotice, RoomID: roomID, UserID: userID, Data: data}); err != nil {
 		logger.Debug("提示没有发出", logger.String("roomId", roomID), logger.Int64("userId", userID), logger.ErrorField(err))
 	}
@@ -784,9 +784,9 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 					go m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
 				}
 			} else if err := m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content); err != nil {
-				// 没有广播：发送者自己也看不到这条（它的消息以广播回来的为准），告诉他没发出去
+				// 没有广播：发送者自己也看不到这条（它的消息以广播回来的为准），告诉他没发出去，并把原文还给他
 				logger.Error("发送聊天消息失败", logger.String("roomId", client.RoomID), logger.Int64("userId", client.UserID), logger.ErrorField(err))
-				m.notify(client.RoomID, client.UserID, "消息没有发出去，请稍后再试")
+				m.notify(client.RoomID, client.UserID, NoticeData{Content: "消息没有发出去，请稍后再试", Draft: content})
 			}
 		} else {
 			logger.Warn("解析聊天消息失败",

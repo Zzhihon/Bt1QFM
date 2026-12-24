@@ -1633,6 +1633,35 @@ const tests = [
     },
   },
   {
+    name: '房间聊天没发出去（notice 带着 draft）：原文放回已清空的输入框；已经在打下一条时不覆盖',
+    async run({ chrome, app, wsSend, wsMessages }) {
+      const since = wsMessages.length;
+      const page = await enterRoom(chrome, app);
+      const textarea = `document.querySelector('textarea[placeholder="发送消息..."]')`;
+      await page.waitFor(`!!${textarea}`, '聊天框渲染');
+      const text = '一段打了很久的话-e2e';
+      await page.evaluate(`${textarea}.focus()`);
+      await page.send('Input.insertText', { text });
+      await page.evaluate(`${textarea}.parentElement.querySelector('button').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'chat').some((m) => m.data?.content === text), '发出这条聊天');
+      await page.waitFor(`${textarea}.value === ''`, '发送后输入框清空');
+
+      // 与后端 RoomManager 相同：存不进聊天记录时不广播，只给发送者一条带着原文的提示
+      const notice = { type: 'notice', roomId: ROOM_ID, userId: user.id, timestamp: Date.now(), data: { content: '消息没有发出去，请稍后再试', draft: text } };
+      wsSend(notice);
+      await page.waitFor(`${textarea}.value === ${JSON.stringify(text)}`, '原文放回输入框');
+
+      await page.evaluate(`${textarea}.select()`);
+      await page.send('Input.insertText', { text: '下一条' });
+      wsSend(notice);
+      await page.waitFor(`document.body.textContent.split('消息没有发出去').length - 1 >= 1`, '提示照样弹出');
+      await sleep(200);
+      assert(await page.evaluate(`${textarea}.value === '下一条'`), `已经在打下一条时不应被覆盖，实际 ${await page.evaluate(`${textarea}.value`)}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间里我的权限变了（授权、收回、成为房主）：歌单的操作立即按新权限显示；断线期间错过的授权按重连后的成员快照补上',
     async run({ chrome, app, wsMessages, wsSend, closeSockets, openSockets }) {
       // 重连后取的成员快照：granted 之后我有切歌权限

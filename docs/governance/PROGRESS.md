@@ -5271,3 +5271,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 只换回旧的 `PlayerContext.tsx`：提示里按 2 首新加算，失败。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 106/106。
+
+## 批次 168：房间聊天没发出去时把原文放回输入框（T-WEB-85）（2026-12-25）
+
+**问题**（批次 151–162 的独立审查，已核对）：批次 162 起，聊天存不进聊天记录时不广播，只给发送者一条“消息没有发出去”的提示。但发送时输入框已经清空，而自己的消息以广播为准（批次 158），界面上没有残留可以复制，最长 2000 字要整段重打。
+
+**改动**：
+- 提示的数据定成 `room.NoticeData{content, draft}`。`notify` 改为接收它，四处调用都改了。只有“消息没有发出去”这一处填 `draft`，内容是没发出去的原文。
+- 前端 `RoomContext` 收到带 `draft` 的 `notice` 时，照旧弹提示，再派发 `room-chat-draft` 事件，沿用 `room-chat-message` 的做法。
+- `RoomChat` 收到后把原文放回输入框；已经在打下一条时不覆盖。
+- 旧页面不读 `draft`，和原来一样只弹提示。
+
+**测试**：
+- `TestChatNotBroadcastWhenNotStored` 加了一条断言：提示带着原文 hello。换回旧的 `manager.go` 复跑失败：提示里没有 `draft`。
+- 新增 e2e“房间聊天没发出去（notice 带着 draft）……”：发出一条后输入框清空，收到带原文的提示后放回输入框；改打下一条时再收到提示，不覆盖。换回旧的 `RoomContext.tsx`、`RoomChat.tsx` 复跑失败：等待超时，输入框没有放回原文。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 107/107。

@@ -76,6 +76,13 @@ type ChatData struct {
 	Content string `json:"content"`
 }
 
+// NoticeData 只发给一个人的提示（MsgTypeNotice）。Draft 是没发出去的那条聊天的原文：
+// 发送时输入框已经清空，前端把它放回去，不用整段重打
+type NoticeData struct {
+	Content string `json:"content"`
+	Draft   string `json:"draft,omitempty"`
+}
+
 // SongSearchData 歌曲搜索结果数据。卡片与存进聊天记录的同一份（model.SongCard），
 // 广播与历史消息接口里的形状一致
 type SongSearchData struct {

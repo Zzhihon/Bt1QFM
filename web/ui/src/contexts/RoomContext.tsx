@@ -344,9 +344,11 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         break;
 
       case 'notice': {
-        // 只发给我的提示：服务端不存进聊天记录、也不广播，所以不放进聊天列表
-        const content = (message.data as { content?: string } | undefined)?.content;
+        // 只发给我的提示：服务端不存进聊天记录、也不广播，所以不放进聊天列表。
+        // 带着 draft 时是我的一条聊天没发出去：交给 RoomChat 放回输入框（发送时已经清空）
+        const { content, draft } = (message.data ?? {}) as { content?: string; draft?: string };
         if (content) addToast({ type: 'warning', message: content, duration: 4000 });
+        if (draft) window.dispatchEvent(new CustomEvent('room-chat-draft', { detail: draft }));
         break;
       }
 
