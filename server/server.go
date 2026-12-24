@@ -192,18 +192,7 @@ func Start() {
 
 	RegisterPlaylistRoutes(router, apiHandler, requireAuth)
 
-	// 专辑相关的API端点
-	router.HandleFunc("/api/albums", requireAuth(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums", requireAuth(apiHandler.CreateAlbumHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/albums/user", requireAuth(apiHandler.GetUserAlbumsHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.GetAlbumHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.UpdateAlbumHandler)).Methods(http.MethodPut)
-	router.HandleFunc("/api/albums/{id}", requireAuth(apiHandler.DeleteAlbumHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/api/albums/{id}/tracks", requireAuth(apiHandler.GetAlbumTracksHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/albums/{id}/tracks", requireAuth(apiHandler.AddTrackToAlbumHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/albums/{id}/tracks/{track_id}", requireAuth(apiHandler.RemoveTrackFromAlbumHandler)).Methods(http.MethodDelete)
-	router.HandleFunc("/api/albums/{id}/tracks/{track_id}/position", requireAuth(apiHandler.UpdateTrackPositionHandler)).Methods(http.MethodPut)
-	router.HandleFunc("/api/albums/upload-tracks", requireAuth(apiHandler.UploadTracksToAlbumHandler)).Methods(http.MethodPost)
+	RegisterAlbumRoutes(router, apiHandler, requireAuth)
 
 	// 用户认证相关的API端点
 	router.HandleFunc("/api/auth/login", authHandler.LoginHandler).Methods(http.MethodPost)

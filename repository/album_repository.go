@@ -20,23 +20,14 @@ type AlbumRepository interface {
 	// GetAlbumsByUserID 获取用户的所有专辑
 	GetAlbumsByUserID(ctx context.Context, userID int64) ([]*model.Album, error)
 
-	// UpdateAlbum 更新专辑信息
-	UpdateAlbum(ctx context.Context, album *model.Album) error
-
 	// DeleteAlbum 删除专辑
 	DeleteAlbum(ctx context.Context, id int64) error
-
-	// AddTrackToAlbum 添加歌曲到专辑
-	AddTrackToAlbum(ctx context.Context, albumID, trackID int64, position int) error
 
 	// RemoveTrackFromAlbum 从专辑中移除歌曲
 	RemoveTrackFromAlbum(ctx context.Context, albumID, trackID int64) error
 
 	// GetAlbumTracks 获取专辑中的所有歌曲
 	GetAlbumTracks(ctx context.Context, albumID int64) ([]*model.Track, error)
-
-	// UpdateTrackPosition 更新专辑中歌曲的位置
-	UpdateTrackPosition(ctx context.Context, albumID, trackID int64, newPosition int) error
 
 	// AddTracksToAlbum 批量添加歌曲到专辑
 	AddTracksToAlbum(ctx context.Context, albumID int64, trackIDs []int64) error
@@ -200,49 +191,6 @@ func (r *MySQLAlbumRepository) GetAlbumsByUserID(ctx context.Context, userID int
 	return albums, nil
 }
 
-// UpdateAlbum 更新专辑信息
-func (r *MySQLAlbumRepository) UpdateAlbum(ctx context.Context, album *model.Album) error {
-	logger.Debug("Updating album",
-		logger.Int64("albumId", album.ID),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
-
-	query := `
-		UPDATE albums
-		SET artist = ?, name = ?, cover_path = ?, release_time = ?, genre = ?, description = ?, updated_at = ?
-		WHERE id = ? AND user_id = ?
-	`
-
-	_, err := r.db.ExecContext(ctx, query,
-		album.Artist,
-		album.Name,
-		album.CoverPath,
-		album.ReleaseTime,
-		album.Genre,
-		album.Description,
-		time.Now(),
-		album.ID,
-		album.UserID,
-	)
-	if err != nil {
-		logger.Error("Failed to update album",
-			logger.Int64("albumId", album.ID),
-			logger.String("artist", album.Artist),
-			logger.String("name", album.Name),
-			logger.ErrorField(err),
-		)
-		return err
-	}
-
-	logger.Info("Album updated successfully",
-		logger.Int64("albumId", album.ID),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
-	return nil
-}
-
 // DeleteAlbum 删除专辑
 func (r *MySQLAlbumRepository) DeleteAlbum(ctx context.Context, id int64) error {
 	logger.Debug("Deleting album", logger.Int64("albumId", id))
@@ -258,38 +206,6 @@ func (r *MySQLAlbumRepository) DeleteAlbum(ctx context.Context, id int64) error 
 	}
 
 	logger.Info("Album deleted successfully", logger.Int64("albumId", id))
-	return nil
-}
-
-// AddTrackToAlbum 添加歌曲到专辑
-func (r *MySQLAlbumRepository) AddTrackToAlbum(ctx context.Context, albumID, trackID int64, position int) error {
-	logger.Debug("Adding track to album",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-		logger.Int("position", position),
-	)
-
-	query := `
-		INSERT INTO album_tracks (album_id, track_id, position, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)
-	`
-
-	now := time.Now()
-	_, err := r.db.ExecContext(ctx, query, albumID, trackID, position, now, now)
-	if err != nil {
-		logger.Error("Failed to add track to album",
-			logger.Int64("albumId", albumID),
-			logger.Int64("trackId", trackID),
-			logger.ErrorField(err),
-		)
-		return err
-	}
-
-	logger.Info("Track added to album successfully",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-		logger.Int("position", position),
-	)
 	return nil
 }
 
@@ -371,38 +287,6 @@ func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64
 		logger.Int("count", len(tracks)),
 	)
 	return tracks, nil
-}
-
-// UpdateTrackPosition 更新专辑中歌曲的位置
-func (r *MySQLAlbumRepository) UpdateTrackPosition(ctx context.Context, albumID, trackID int64, newPosition int) error {
-	logger.Debug("Updating track position",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-		logger.Int("newPosition", newPosition),
-	)
-
-	query := `
-		UPDATE album_tracks
-		SET position = ?, updated_at = ?
-		WHERE album_id = ? AND track_id = ?
-	`
-
-	_, err := r.db.ExecContext(ctx, query, newPosition, time.Now(), albumID, trackID)
-	if err != nil {
-		logger.Error("Failed to update track position",
-			logger.Int64("albumId", albumID),
-			logger.Int64("trackId", trackID),
-			logger.ErrorField(err),
-		)
-		return err
-	}
-
-	logger.Info("Track position updated successfully",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-		logger.Int("newPosition", newPosition),
-	)
-	return nil
 }
 
 // AddTracksToAlbum 批量添加歌曲到专辑

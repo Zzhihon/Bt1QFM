@@ -18,6 +18,45 @@ import (
 	"Bt1QFM/model"
 )
 
+// RegisterAlbumRoutes 注册专辑接口：列出与创建专辑之外，按 ID 访问的接口只对专辑的主人开放（见 ownedAlbum）
+func RegisterAlbumRoutes(router *mux.Router, h *APIHandler, requireAuth func(http.HandlerFunc) http.HandlerFunc) {
+	router.HandleFunc("/api/albums", requireAuth(h.GetUserAlbumsHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums", requireAuth(h.CreateAlbumHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/albums/upload-tracks", requireAuth(h.UploadTracksToAlbumHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/albums/{id}", requireAuth(h.GetAlbumHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums/{id}", requireAuth(h.DeleteAlbumHandler)).Methods(http.MethodDelete)
+	router.HandleFunc("/api/albums/{id}/tracks", requireAuth(h.GetAlbumTracksHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/albums/{id}/tracks/{track_id}", requireAuth(h.RemoveTrackFromAlbumHandler)).Methods(http.MethodDelete)
+}
+
+// ownedAlbum 返回当前用户名下 ID 为 rawID 的专辑；写了响应时返回 false。
+// ID 不合法写 400；专辑不存在或属于别人都写 404，不区分两者，免得按 ID 探测别人的专辑
+func (h *APIHandler) ownedAlbum(w http.ResponseWriter, r *http.Request, rawID string) (*model.Album, bool) {
+	caller, ok := currentUser(w, r)
+	if !ok {
+		return nil, false
+	}
+	albumID, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil {
+		http.Error(w, "Invalid album ID", http.StatusBadRequest)
+		return nil, false
+	}
+	album, err := h.albumRepo.GetAlbumByID(r.Context(), albumID)
+	if err != nil {
+		logger.Error("Failed to get album",
+			logger.Int64("albumId", albumID),
+			logger.ErrorField(err),
+		)
+		http.Error(w, "Failed to get album", http.StatusInternalServerError)
+		return nil, false
+	}
+	if album == nil || album.UserID != caller.UserID {
+		http.Error(w, "Album not found", http.StatusNotFound)
+		return nil, false
+	}
+	return album, true
+}
+
 // UploadTracksToAlbumHandler 处理批量上传歌曲到专辑的请求
 func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.Request) {
 	// 获取当前用户ID
@@ -34,24 +73,11 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// 获取专辑ID
-	albumIDStr := r.FormValue("albumId")
-	albumID, err := strconv.ParseInt(albumIDStr, 10, 64)
-	if err != nil {
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
+	album, ok := h.ownedAlbum(w, r, r.FormValue("albumId"))
+	if !ok {
 		return
 	}
-
-	// 验证专辑所有权
-	album, err := h.albumRepo.GetAlbumByID(r.Context(), albumID)
-	if err != nil {
-		http.Error(w, "Failed to get album", http.StatusInternalServerError)
-		return
-	}
-	if album == nil || album.UserID != userID {
-		http.Error(w, "Album not found or unauthorized", http.StatusForbidden)
-		return
-	}
+	albumID := album.ID
 
 	// 获取上传的文件
 	files := r.MultipartForm.File["files"]
@@ -285,276 +311,48 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 
 // GetAlbumHandler 获取专辑信息
 func (h *APIHandler) GetAlbumHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling get album request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodGet {
-		logger.Warn("Invalid method for get album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	logger.Debug("Getting album", logger.Int64("albumId", albumID))
-
-	album, err := h.albumRepo.GetAlbumByID(r.Context(), albumID)
-	if err != nil {
-		logger.Error("Failed to get album",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Failed to get album", http.StatusInternalServerError)
-		return
-	}
-
-	if album == nil {
-		logger.Warn("Album not found", logger.Int64("albumId", albumID))
-		http.Error(w, "Album not found", http.StatusNotFound)
-		return
-	}
-
-	logger.Info("Successfully retrieved album",
-		logger.Int64("albumId", albumID),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(album)
-}
-
-// UpdateAlbumHandler 更新专辑信息
-func (h *APIHandler) UpdateAlbumHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling update album request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodPut {
-		logger.Warn("Invalid method for update album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	var album model.Album
-	if err := json.NewDecoder(r.Body).Decode(&album); err != nil {
-		logger.Error("Failed to decode album data",
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	caller, ok := currentUser(w, r)
+	album, ok := h.ownedAlbum(w, r, mux.Vars(r)["id"])
 	if !ok {
 		return
 	}
-	userID := caller.UserID
-	album.ID = albumID
-	album.UserID = userID
-
-	logger.Debug("Updating album",
-		logger.Int64("albumId", albumID),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
-
-	if err := h.albumRepo.UpdateAlbum(r.Context(), &album); err != nil {
-		logger.Error("Failed to update album",
-			logger.Int64("albumId", albumID),
-			logger.String("artist", album.Artist),
-			logger.String("name", album.Name),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Failed to update album", http.StatusInternalServerError)
-		return
-	}
-
-	logger.Info("Album updated successfully",
-		logger.Int64("albumId", albumID),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
-
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(album)
 }
 
 // DeleteAlbumHandler 删除专辑
 func (h *APIHandler) DeleteAlbumHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling delete album request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodDelete {
-		logger.Warn("Invalid method for delete album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	album, ok := h.ownedAlbum(w, r, mux.Vars(r)["id"])
+	if !ok {
 		return
 	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	logger.Debug("Deleting album", logger.Int64("albumId", albumID))
-
-	if err := h.albumRepo.DeleteAlbum(r.Context(), albumID); err != nil {
+	if err := h.albumRepo.DeleteAlbum(r.Context(), album.ID); err != nil {
 		logger.Error("Failed to delete album",
-			logger.Int64("albumId", albumID),
+			logger.Int64("albumId", album.ID),
 			logger.ErrorField(err),
 		)
 		http.Error(w, "Failed to delete album", http.StatusInternalServerError)
 		return
 	}
 
-	logger.Info("Album deleted successfully", logger.Int64("albumId", albumID))
+	logger.Info("Album deleted successfully", logger.Int64("albumId", album.ID))
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// AddTrackToAlbumHandler 添加歌曲到专辑
-func (h *APIHandler) AddTrackToAlbumHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling add track to album request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodPost {
-		logger.Warn("Invalid method for add track to album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	var req struct {
-		TrackID  int64 `json:"track_id"`
-		Position int   `json:"position"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		logger.Error("Failed to decode request body",
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	logger.Debug("Adding track to album",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", req.TrackID),
-		logger.Int("position", req.Position),
-	)
-
-	if err := h.albumRepo.AddTrackToAlbum(r.Context(), albumID, req.TrackID, req.Position); err != nil {
-		logger.Error("Failed to add track to album",
-			logger.Int64("albumId", albumID),
-			logger.Int64("trackId", req.TrackID),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Failed to add track to album", http.StatusInternalServerError)
-		return
-	}
-
-	logger.Info("Track added to album successfully",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", req.TrackID),
-		logger.Int("position", req.Position),
-	)
-	w.WriteHeader(http.StatusCreated)
 }
 
 // RemoveTrackFromAlbumHandler 从专辑中移除歌曲
 func (h *APIHandler) RemoveTrackFromAlbumHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling remove track from album request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodDelete {
-		logger.Warn("Invalid method for remove track from album",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
+	trackID, err := strconv.ParseInt(mux.Vars(r)["track_id"], 10, 64)
 	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	trackID, err := strconv.ParseInt(vars["track_id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid track ID",
-			logger.String("id", vars["track_id"]),
-			logger.ErrorField(err),
-		)
 		http.Error(w, "Invalid track ID", http.StatusBadRequest)
 		return
 	}
+	album, ok := h.ownedAlbum(w, r, mux.Vars(r)["id"])
+	if !ok {
+		return
+	}
 
-	logger.Debug("Removing track from album",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-	)
-
-	if err := h.albumRepo.RemoveTrackFromAlbum(r.Context(), albumID, trackID); err != nil {
+	if err := h.albumRepo.RemoveTrackFromAlbum(r.Context(), album.ID, trackID); err != nil {
 		logger.Error("Failed to remove track from album",
-			logger.Int64("albumId", albumID),
+			logger.Int64("albumId", album.ID),
 			logger.Int64("trackId", trackID),
 			logger.ErrorField(err),
 		)
@@ -563,7 +361,7 @@ func (h *APIHandler) RemoveTrackFromAlbumHandler(w http.ResponseWriter, r *http.
 	}
 
 	logger.Info("Track removed from album successfully",
-		logger.Int64("albumId", albumID),
+		logger.Int64("albumId", album.ID),
 		logger.Int64("trackId", trackID),
 	)
 	w.WriteHeader(http.StatusNoContent)
@@ -571,49 +369,11 @@ func (h *APIHandler) RemoveTrackFromAlbumHandler(w http.ResponseWriter, r *http.
 
 // GetAlbumTracksHandler 获取专辑中的所有歌曲
 func (h *APIHandler) GetAlbumTracksHandler(w http.ResponseWriter, r *http.Request) {
-	logger.Debug("Handling get album tracks request",
-		logger.String("method", r.Method),
-		logger.String("path", r.URL.Path),
-	)
-
-	if r.Method != http.MethodGet {
-		logger.Warn("Invalid method for get album tracks",
-			logger.String("method", r.Method),
-		)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	album, ok := h.ownedAlbum(w, r, mux.Vars(r)["id"])
+	if !ok {
 		return
 	}
-
-	vars := mux.Vars(r)
-	albumID, err := strconv.ParseInt(vars["id"], 10, 64)
-	if err != nil {
-		logger.Error("Invalid album ID",
-			logger.String("id", vars["id"]),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Invalid album ID", http.StatusBadRequest)
-		return
-	}
-
-	logger.Debug("Getting album tracks",
-		logger.Int64("albumId", albumID),
-	)
-
-	// 新增：获取专辑信息
-	album, err := h.albumRepo.GetAlbumByID(r.Context(), albumID)
-	if err != nil {
-		logger.Error("Failed to get album",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		http.Error(w, "Failed to get album", http.StatusInternalServerError)
-		return
-	}
-	if album == nil {
-		logger.Warn("Album not found", logger.Int64("albumId", albumID))
-		http.Error(w, "Album not found", http.StatusNotFound)
-		return
-	}
+	albumID := album.ID
 
 	tracks, err := h.albumRepo.GetAlbumTracks(r.Context(), albumID)
 	if err != nil {
@@ -625,7 +385,7 @@ func (h *APIHandler) GetAlbumTracksHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 新增：自动补全 coverArtPath
+	// 曲目没有封面时用专辑封面补上（写回曲目表）
 	for _, track := range tracks {
 		if (track.CoverArtPath == "" || track.CoverArtPath == "null") && album.CoverPath != "" {
 			err := h.trackRepo.UpdateTrackCoverArtPath(track.ID, album.CoverPath)

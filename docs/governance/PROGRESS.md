@@ -2043,3 +2043,37 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 审查修复后：与批次 54 在同一次 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 里验证，退出码 0，e2e 45/45。
 
 **未验证**：真实后端上的断线重连与多标签页替换；移动端浏览器的后台与前台切换。
+
+## 批次 54：专辑接口只对主人开放，删除没有调用方的 4 条专辑路由（2026-12-24）
+
+**问题**（T-SEC-10，P0）：前端在用的 4 个按 ID 访问的专辑接口都不读当前用户，任何登录用户按 ID 就能操作别人的专辑：
+- `GET /api/albums/{id}`：查看别人的专辑；
+- `DELETE /api/albums/{id}`：删除别人的专辑（`DELETE FROM albums WHERE id = ?`）；
+- `GET /api/albums/{id}/tracks`：查看别人的曲目。这个 GET 还会给缺封面的曲目写回专辑封面，等于改写别人的曲目；
+- `DELETE /api/albums/{id}/tracks/{track_id}`：把别人的曲目移出专辑。
+
+只有上传接口检查了归属，而且返回的是 403。另有 4 条路由在前端没有调用方，其中两条同样不查归属：
+- `GET /api/albums/user`：与 `GET /api/albums` 重复注册；
+- `PUT /api/albums/{id}`；
+- `POST /api/albums/{id}/tracks`；
+- `PUT /api/albums/{id}/tracks/{track_id}/position`。
+
+**改动**：
+- `server/album_handler.go` 新增 `RegisterAlbumRoutes`，与 `RegisterPlaylistRoutes` 一样列出每条路由，`server.go` 改为调用它。
+- 新增 `ownedAlbum(w, r, rawID)`：
+  - 解析 ID，不合法写 400；
+  - 取专辑，专辑不存在或属于别人都写 404，不区分两者，免得按 ID 探测别人的专辑；
+  - 查看、删除、看曲目、移除曲目、上传这 5 个处理函数都经过它。
+  - 上传接口对别人的专辑从 403 变为 404，前端只看 `response.ok`，不受影响。
+- 删除 4 条无调用方的路由，以及只为它们存在的代码：处理函数 `UpdateAlbumHandler`、`AddTrackToAlbumHandler`、`UpdateTrackPositionHandler`；仓库方法 `UpdateAlbum`、`AddTrackToAlbum`、`UpdateTrackPosition`（接口与 MySQL 实现）。
+- 保留下来的处理函数去掉了逐个重复的 ID 解析、路由已经限定的方法检查和冗长日志。专辑相关代码净减 439 行。
+
+**测试**：新增 `server/album_routes_test.go` 的 `TestAlbumRoutesOnlyServeTheOwner`，经 `RegisterAlbumRoutes` 和真实的认证中间件访问，最后挂上与 `server.go` 相同的兜底路由；专辑数据用内存替身（本机的 `mysqld` 起不来）。
+- 别人的 GET、GET 曲目、DELETE 曲目、DELETE 专辑、上传都是 404，专辑与曲目不变；
+- 已删除的 3 条写接口落到兜底路由（404）；
+- 主人照常可以：查看与看曲目 200；上传通过归属检查，因为没带文件返回 400；移除曲目、删除专辑 204，删除后数据确实没了。
+
+**变异**，6 个都被抓住：5 个处理函数逐个换成不查归属的取专辑（各自对应的断言失败）；`ownedAlbum` 不比对主人。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 45/45 通过（与批次 53 的审查修复在同一次运行里验证）。
+**未验证**：真实 MySQL 上的删除（专辑曲目关联是否级联）；有没有前端以外的调用方用到已删除的 4 条路由（仓库里只有前端）。
