@@ -4287,3 +4287,27 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - mac-air 的 MySQL 8.0 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0，之后已清理。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 78/78。
+
+## 批次 121：转码结束时写回时长与状态（2026-12-24）
+
+**问题**（T-REL-29、T-REL-08，已复核）：
+- 上传曲目时 `UpdateTrackHLSPath(trackID, hlsPath, 0)` 写死时长 0。转码得到的 `PipelineResult.Duration` 只记进日志。
+  - 上传的歌加进房间歌单都显示 `--:--`（前端发的是 `track.duration`）；
+  - `GET /api/tracks` 的时长全是 0。
+- `status` 在交接给流处理器后立即写成 completed，转码失败也一直是 completed。转码失败的曲目留在曲库里，永远放不出来。
+
+**改动**：
+- `StartLocal(trackID, inputPath, done)`：转码结束时调用 `done(duration, err)`，在处理锁释放之前调用，所以 `IsProcessing` 变为 false 时结果已经交出。`transcode` 返回时长。
+- `server`：
+  - `finishTrackStream` 成功时写回时长、记为 completed；
+  - 失败时调用 `failTrack`，记为 failed 并软删除。它与交接失败共用一处，取代原来内联的两段；
+  - 播放列表地址改在交接之前写，转码很快结束时不会用 0 覆盖写回的时长。
+
+**测试**：
+- `core/audio`：真实 ffmpeg 转码 6 秒正弦波，`done` 收到约 6 秒；空文件转码失败时 `done` 收到错误；被拒绝的 `StartLocal` 不调用 `done`。
+- `server` 的 `TestUploadedTrackGetsDurationWhenTranscoded`（真实 ffmpeg、MinIO、Redis）：写回约 6 秒、记为 completed。
+- 两条旧测试原来断言“交接后立即 completed”，这正是 T-REL-08 记下的错误行为。改为：交接时已记下地址；转码失败后是 failed 且已删除。
+- 变异复跑：让 `finishTrackStream` 什么都不做、交接后立刻写 completed（即旧行为）。两条测试失败：时长是 0；转码失败后仍是 completed、没有删除。
+
+
+**验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端。

@@ -72,14 +72,19 @@ func (sp *StreamProcessor) IsProcessing(key model.StreamKey) bool {
 // StartLocal 在后台把已落盘的本地上传文件转码为 HLS，结束后（无论成败）删除 inputPath：
 // 返回 nil 即表示接管了这个文件，与网易云歌曲的下载文件一样由处理任务清理。
 // 这首曲目正在处理时返回错误，inputPath 仍归调用方。
-func (sp *StreamProcessor) StartLocal(trackID int64, inputPath string) error {
+//
+// 转码结束时调用 done：成功时 duration 是音频时长（秒），失败时 err 非 nil。done 在处理锁释放前返回，
+// 所以 IsProcessing 变为 false 时结果已经交出去了
+func (sp *StreamProcessor) StartLocal(trackID int64, inputPath string, done func(duration float32, err error)) error {
 	key := model.LocalStream(trackID)
 	if !sp.locks.tryLock(key) {
 		return fmt.Errorf("stream %s is already being processed", key.Dir())
 	}
 	go sp.run(key, func(ctx context.Context) error {
 		defer os.Remove(inputPath)
-		return sp.transcode(ctx, key, inputPath)
+		duration, err := sp.transcode(ctx, key, inputPath)
+		done(duration, err)
+		return err
 	})
 	return nil
 }
@@ -131,7 +136,8 @@ func (sp *StreamProcessor) processNetease(ctx context.Context, key model.StreamK
 	}
 	defer os.Remove(inputPath)
 
-	return sp.transcode(ctx, key, inputPath)
+	_, err = sp.transcode(ctx, key, inputPath)
+	return err
 }
 
 // downloadToTemp 把 url 下载到新建的临时文件并返回路径；失败时不留下文件
@@ -161,26 +167,26 @@ func (sp *StreamProcessor) downloadToTemp(ctx context.Context, url, pattern stri
 	return f.Name(), nil
 }
 
-// transcode 把输入文件经流水线转码为 HLS（边转码边上传）
-func (sp *StreamProcessor) transcode(ctx context.Context, key model.StreamKey, inputPath string) error {
+// transcode 把输入文件经流水线转码为 HLS（边转码边上传），返回音频时长（秒）
+func (sp *StreamProcessor) transcode(ctx context.Context, key model.StreamKey, inputPath string) (float32, error) {
 	fileInfo, err := os.Stat(inputPath)
 	if err != nil {
-		return fmt.Errorf("无法访问输入文件 %s: %w", inputPath, err)
+		return 0, fmt.Errorf("无法访问输入文件 %s: %w", inputPath, err)
 	}
 	if fileInfo.Size() == 0 {
-		return fmt.Errorf("输入文件为空: %s", inputPath)
+		return 0, fmt.Errorf("输入文件为空: %s", inputPath)
 	}
 
 	// 本轮独占该目录（持有处理锁）：先清掉上一轮可能残留的分片，结束后按保留期清理
 	tempDir := sp.tempDir(key)
 	if err := os.RemoveAll(tempDir); err != nil {
-		return fmt.Errorf("清理临时目录失败: %w", err)
+		return 0, fmt.Errorf("清理临时目录失败: %w", err)
 	}
 	defer sp.scheduleTempCleanup(key)
 
 	result, err := sp.pipeline.ProcessWithPipeline(ctx, key, inputPath, tempDir)
 	if err != nil {
-		return fmt.Errorf("流水线处理失败: %w", err)
+		return 0, fmt.Errorf("流水线处理失败: %w", err)
 	}
 	// 处理已结束：此后的请求都直接读存储，渐进式状态没有读者了，不能让每首歌都常驻内存
 	GetProgressiveHLSManager().RemoveState(key)
@@ -190,7 +196,7 @@ func (sp *StreamProcessor) transcode(ctx context.Context, key model.StreamKey, i
 		logger.Int("segmentCount", result.SegmentCount),
 		logger.Float64("duration", float64(result.Duration)),
 		logger.Duration("totalTime", result.TotalTime))
-	return nil
+	return result.Duration, nil
 }
 
 // tempDir 是这路流的本地分片目录 "<StaticDir>/transcode/streams/[netease/]<id>"；StreamGet 的第一级缓存按同一路径读取。

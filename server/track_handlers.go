@@ -311,24 +311,41 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 }
 
 // startTrackStream 把上传的音频写入临时文件，交给流处理器在后台转码（它在转码结束后删除临时文件），
-// 记下曲目的播放列表地址，并按结果把曲目状态写成 completed 或 failed（状态的含义见 T-REL-08）。
-// 失败时同时把曲目软删除：上传方已收到失败，曲库与专辑里不该再出现一首放不了的歌（曲库只按 state 过滤）。
+// 并记下曲目的播放列表地址（转码期间就能边转边放）。没能交接时曲目作废（failTrack）并返回错误；
+// 交接之后的结果由 finishTrackStream 在转码结束时写回。
 // 流按曲目 ID 存放，地址只由 model.LocalStream 派生；曲库上传与专辑上传共用这一处，都在 handler 返回前调用
 func (h *APIHandler) startTrackStream(trackID int64, audio io.Reader) error {
-	err := h.streamTrack(trackID, audio)
-	status := "completed"
+	if err := h.streamTrack(trackID, audio); err != nil {
+		h.failTrack(trackID)
+		return err
+	}
+	return nil
+}
+
+// finishTrackStream 在转码结束时由流处理器调用：成功时写回时长、状态记为 completed；失败时曲目作废。
+// 原来交接后立即记为 completed、时长写 0：转码失败的歌也是 completed，上传的歌在房间歌单里都显示 --:--
+func (h *APIHandler) finishTrackStream(trackID int64, duration float32, err error) {
 	if err != nil {
-		status = "failed"
+		h.failTrack(trackID)
+		return
 	}
-	if statusErr := h.trackRepo.UpdateTrackStatus(trackID, status); statusErr != nil {
-		logger.Error("更新曲目状态失败", logger.ErrorField(statusErr), logger.Int64("trackId", trackID), logger.String("status", status))
+	if err := h.trackRepo.UpdateTrackHLSPath(trackID, model.LocalStream(trackID).PlaylistURL(), duration); err != nil {
+		logger.Error("写回曲目时长失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 	}
-	if err != nil {
-		if stateErr := h.trackRepo.UpdateTrackState(trackID, model.TrackDeleted); stateErr != nil {
-			logger.Error("删除处理失败的曲目失败", logger.ErrorField(stateErr), logger.Int64("trackId", trackID))
-		}
+	if err := h.trackRepo.UpdateTrackStatus(trackID, "completed"); err != nil {
+		logger.Error("更新曲目状态失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 	}
-	return err
+}
+
+// failTrack 作废一首处理失败、放不出来的曲目：状态记为 failed 并软删除（曲库与专辑只按 state 过滤，
+// 不删就多出一首放不了的歌）
+func (h *APIHandler) failTrack(trackID int64) {
+	if err := h.trackRepo.UpdateTrackStatus(trackID, "failed"); err != nil {
+		logger.Error("更新曲目状态失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+	}
+	if err := h.trackRepo.UpdateTrackState(trackID, model.TrackDeleted); err != nil {
+		logger.Error("删除处理失败的曲目失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+	}
 }
 
 func (h *APIHandler) streamTrack(trackID int64, audio io.Reader) error {
@@ -342,13 +359,16 @@ func (h *APIHandler) streamTrack(trackID int64, audio io.Reader) error {
 		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 
-	if err := h.streamProcessor.StartLocal(trackID, tempFile.Name()); err != nil {
-		os.Remove(tempFile.Name())
-		return fmt.Errorf("流处理失败: %w", err)
-	}
+	// 先记下地址再交接：转码可能很快结束，finishTrackStream 写回的时长不能被这里的 0 覆盖
 	hlsPath := model.LocalStream(trackID).PlaylistURL()
 	if err := h.trackRepo.UpdateTrackHLSPath(trackID, hlsPath, 0); err != nil {
+		os.Remove(tempFile.Name())
 		return fmt.Errorf("更新HLS路径失败: %w", err)
+	}
+	finish := func(duration float32, err error) { h.finishTrackStream(trackID, duration, err) }
+	if err := h.streamProcessor.StartLocal(trackID, tempFile.Name(), finish); err != nil {
+		os.Remove(tempFile.Name())
+		return fmt.Errorf("流处理失败: %w", err)
 	}
 	logger.Info("曲目流处理已开始", logger.Int64("trackId", trackID), logger.String("hlsPath", hlsPath))
 	return nil

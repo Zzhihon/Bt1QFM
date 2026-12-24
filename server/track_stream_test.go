@@ -8,15 +8,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/core/audio"
 	"Bt1QFM/core/auth"
+	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testminio"
+	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
@@ -24,17 +29,18 @@ import (
 // recordingTrackRepo 记录新建的曲目、写入的播放列表地址与状态；其余方法来自嵌入的 nil 接口，被调用即 panic
 type recordingTrackRepo struct {
 	repository.TrackRepository
-	mu       sync.Mutex
-	created  []*model.Track
-	hlsPaths map[int64]string
-	statuses map[int64]string
-	deleted  map[int64]bool
+	mu        sync.Mutex
+	created   []*model.Track
+	hlsPaths  map[int64]string
+	durations map[int64]float32
+	statuses  map[int64]string
+	deleted   map[int64]bool
 	// failTitles 里的标题建曲目时失败（模拟数据库出错）
 	failTitles map[string]bool
 }
 
 func newRecordingTrackRepo() *recordingTrackRepo {
-	return &recordingTrackRepo{hlsPaths: map[int64]string{}, statuses: map[int64]string{}, deleted: map[int64]bool{}}
+	return &recordingTrackRepo{hlsPaths: map[int64]string{}, durations: map[int64]float32{}, statuses: map[int64]string{}, deleted: map[int64]bool{}}
 }
 
 // CreateTrack 按建立的先后从 42 起编号
@@ -48,10 +54,11 @@ func (r *recordingTrackRepo) CreateTrack(track *model.Track) (int64, error) {
 	return int64(41 + len(r.created)), nil
 }
 
-func (r *recordingTrackRepo) UpdateTrackHLSPath(trackID int64, hlsPath string, _ float32) error {
+func (r *recordingTrackRepo) UpdateTrackHLSPath(trackID int64, hlsPath string, duration float32) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hlsPaths[trackID] = hlsPath
+	r.durations[trackID] = duration
 	return nil
 }
 
@@ -138,17 +145,17 @@ func TestUploadedTrackStreamIsAddressedByTrackID(t *testing.T) {
 		t.Fatalf("记录的播放列表地址 = %q，应为 /streams/42/playlist.m3u8", got)
 	}
 
-	if status := repo.status(42); status != "completed" {
-		t.Fatalf("交给流处理器后曲目状态 = %q，应为 completed", status)
-	}
-
 	waitStreamDone(t, sp, 42)
 	if leftovers, _ := filepath.Glob(filepath.Join(tmp, "upload-*")); len(leftovers) != 0 {
 		t.Fatalf("处理结束后留下了临时文件: %v", leftovers)
 	}
+	// 空文件转码失败：结束时曲目作废（原来交接后立即记为 completed，失败了也一直是 completed）
+	if status := repo.status(42); status != "failed" || !repo.isDeleted(42) {
+		t.Fatalf("转码失败后曲目状态 = %q（删除：%v），应为 failed 且已删除", status, repo.isDeleted(42))
+	}
 }
 
-// 上传的音频在回应之前就交给了流处理器：回应时播放列表地址与状态都已写好。
+// 上传的音频在回应之前就交给了流处理器：回应时播放列表地址已写好（转码期间就能边转边放）。
 // 原来先回 201，再把整个文件复制进内存、另起 goroutine 处理，回应时什么都还没写
 func TestUploadedTrackIsHandedToStreamBeforeResponse(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
@@ -163,10 +170,40 @@ func TestUploadedTrackIsHandedToStreamBeforeResponse(t *testing.T) {
 	repo.mu.Lock()
 	hlsPath := repo.hlsPaths[42]
 	repo.mu.Unlock()
-	if hlsPath != "/streams/42/playlist.m3u8" || repo.status(42) != "completed" {
-		t.Fatalf("回应时应已记下播放列表地址与状态，实际 %q、%q", hlsPath, repo.status(42))
+	if hlsPath != "/streams/42/playlist.m3u8" {
+		t.Fatalf("回应时应已记下播放列表地址，实际 %q", hlsPath)
 	}
 	waitStreamDone(t, sp, 42)
+}
+
+// 转码结束时写回时长并记为 completed：原来时长一律写 0，上传的歌在房间歌单里都显示 --:--，
+// GET /api/tracks 的时长也全是 0
+func TestUploadedTrackGetsDurationWhenTranscoded(t *testing.T) {
+	ffmpegPath := testffmpeg.Require(t)
+	testredis.Use(t, &cache.RedisClient)
+	cfg := testminio.Use(t)
+	cfg.FFmpegPath, cfg.StaticDir = ffmpegPath, t.TempDir()
+	sp := audio.NewStreamProcessor(cfg, nil)
+	repo := newRecordingTrackRepo()
+	h := NewAPIHandler(repo, nil, nil, sp, &config.Config{})
+
+	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
+	audioFile, err := os.Open(testffmpeg.SineWave(t, ffmpegPath, 6))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audioFile.Close()
+	if err := h.startTrackStream(trackID, audioFile); err != nil {
+		t.Fatal(err)
+	}
+	waitStreamDone(t, sp, trackID)
+
+	repo.mu.Lock()
+	duration := repo.durations[trackID]
+	repo.mu.Unlock()
+	if duration < 5.5 || duration > 6.5 || repo.status(trackID) != "completed" || repo.isDeleted(trackID) {
+		t.Fatalf("应写回约 6 秒的时长、记为 completed，实际 %v、%q（删除：%v）", duration, repo.status(trackID), repo.isDeleted(trackID))
+	}
 }
 
 // 音频没能交给流处理器（这里是临时目录不存在）时回 500，曲目记为 failed 并软删除：

@@ -171,7 +171,7 @@ func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
 	if !sp.locks.tryLock(model.LocalStream(42)) {
 		t.Fatal("空表应能占用")
 	}
-	if err := sp.StartLocal(42, input); err == nil {
+	if err := sp.StartLocal(42, input, func(float32, error) { t.Error("被拒绝的 StartLocal 不应调用 done") }); err == nil {
 		t.Fatal("同一曲目正在处理时 StartLocal 应返回错误")
 	}
 	if !sp.IsProcessing(model.LocalStream(42)) {
@@ -189,12 +189,16 @@ func TestStartLocalRemovesInputWhenDone(t *testing.T) {
 	if err := os.WriteFile(input, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.StartLocal(1, input); err != nil {
+	var doneErr error
+	if err := sp.StartLocal(1, input, func(_ float32, err error) { doneErr = err }); err != nil {
 		t.Fatal(err)
 	}
 	waitUntilIdle(t, sp, model.LocalStream(1))
 	if _, err := os.Stat(input); !os.IsNotExist(err) {
 		t.Fatalf("处理结束后输入文件应已删除，stat err = %v", err)
+	}
+	if doneErr == nil {
+		t.Fatal("空文件转码失败，done 应收到错误（处理锁释放前就已调用）")
 	}
 }
 
@@ -243,13 +247,19 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	local, netease := model.LocalStream(trackID), model.NeteaseStream(trackID)
 	upload := testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6) // StartLocal 处理完会删掉输入文件
-	if err := sp.StartLocal(trackID, upload); err != nil {
+	var duration float32
+	var doneErr error
+	if err := sp.StartLocal(trackID, upload, func(d float32, err error) { duration, doneErr = d, err }); err != nil {
 		t.Fatal(err)
 	}
 	if sp.IsProcessing(netease) {
 		t.Fatal("本地曲目转码期间，同号的网易云歌曲不应算正在处理")
 	}
 	waitUntilIdle(t, sp, local)
+	// 转码结束时交出时长：上传的曲目据此写回 tracks.duration（原来一律是 0）
+	if doneErr != nil || duration < 5.5 || duration > 6.5 {
+		t.Fatalf("6 秒的音频转完应交出约 6 秒的时长，实际 %v（%v）", duration, doneErr)
+	}
 
 	if data, _, err := sp.StreamGet(netease, model.StreamPlaylistName); err == nil {
 		t.Fatalf("网易云歌曲还没处理过，不应读到播放列表：\n%s", data)
