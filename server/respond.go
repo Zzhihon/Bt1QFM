@@ -7,7 +7,8 @@ import (
 	"Bt1QFM/logger"
 )
 
-// writeJSON 是 server 包写 JSON 响应的唯一方式。
+// writeJSON 是 server 包写 JSON 响应的唯一方式（archtest 的 TestServerWritesJSONOnlyThroughWriteJSON 检查）：
+// 设 Content-Type、写状态码、编码失败时记日志。CORS 头由路由的中间件统一设置。
 func writeJSON(w http.ResponseWriter, status int, body interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

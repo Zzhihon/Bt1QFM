@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -381,8 +380,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Duration("耗时", time.Since(dbStart)))
 
 	// 立即返回响应
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"message": "Track upload started",
 		"trackId": trackID,
 		"track":   newTrack,
@@ -509,8 +507,7 @@ func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
 		tracks = filteredTracks
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(tracks)
+	writeJSON(w, http.StatusOK, tracks)
 }
 
 // StreamHandler serves the HLS playlist for a given track ID.
@@ -577,8 +574,7 @@ func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) 
 	response := map[string]string{
 		"coverPath": servePath,
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	writeJSON(w, http.StatusOK, response)
 	logger.Info("封面上传成功",
 		logger.String("artist", artist),
 		logger.String("album", album),
@@ -646,8 +642,7 @@ func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Int64("trackId", trackID),
 		logger.Int64("userId", userID))
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Track deleted successfully",
 	})
 }

@@ -3698,3 +3698,20 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 行为不变的重构，没有新增用例：现有聊天用例（`server/chat_handler_test.go`）断言 AI 回复里的关键词经这个函数搜到歌，照常通过。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（第一次因 archtest 的 map 对齐没有 gofmt 失败，gofmt 后通过），e2e 73/73。
+
+## 批次 96：server 包的 JSON 响应全部经 writeJSON 写出，并由 AST 检查守住（2026-12-24）
+
+**问题**（T-API-02，P3，批次 79 之后的后端扫描发现，本批核实）：
+- `server/respond.go` 的 `writeJSON` 注释写着“server 包写 JSON 响应的唯一方式”，但 album、chat、playlist、room、track、user 六个 handler 文件里还有 35 处直接 `json.NewEncoder(w).Encode(...)`：
+  - 32 处忽略编码错误；
+  - 8 处只写 `w.WriteHeader` 不设 Content-Type（离开房间、切换模式、转让房主、授权、解散房间、清空聊天记录、上传曲目、删除曲目），响应按 `text/plain` 发出；
+  - `user_handler` 3 处另设 `Access-Control-Allow-Origin: *`，路由的 CORS 中间件已经设过。
+
+**改动**：
+- 35 处全部换成 `writeJSON(w, 状态码, 内容)`。状态码沿用原来的 `WriteHeader`，没有写的按 200。同时删掉它们前面的 Content-Type 与 CORS 设置。
+- 用脚本按括号配对改写，逐处核对了 diff：响应内容与状态码不变，只多了 Content-Type，编码失败改为记日志。
+- 新增 `TestServerWritesJSONOnlyThroughWriteJSON`（`internal/archtest`）：server 包在 `respond.go` 之外不许引用 `json.NewEncoder`。
+
+**验证**（本机 macOS）：
+- 把旧的 `chat_handler.go` 放回，检查报出 3 处（91、113、131 行）后失败；换回新文件后通过。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 73/73。

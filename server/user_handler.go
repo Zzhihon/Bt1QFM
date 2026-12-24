@@ -69,16 +69,12 @@ func (h *UserHandler) GetUserProfileHandler(w http.ResponseWriter, r *http.Reque
 	profile["updatedAt"] = user.UpdatedAt
 
 	// 设置响应头
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	// 返回用户资料
-	if err := json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"data":    profile,
-	}); err != nil {
-		logger.Error("编码用户资料响应失败", logger.ErrorField(err))
-	}
+	})
 }
 
 // UpdateNeteaseInfoHandler 更新网易云信息
@@ -114,16 +110,12 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 	}
 
 	// 设置响应头
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	// 返回成功响应
-	if err := json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "Netease info updated successfully",
-	}); err != nil {
-		logger.Error("编码更新网易云信息响应失败", logger.ErrorField(err))
-	}
+	})
 }
 
 // UpdateUserProfileHandler 更新用户资料
@@ -169,14 +161,10 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	}
 
 	// 设置响应头
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	// 返回成功响应
-	if err := json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "Profile updated successfully",
-	}); err != nil {
-		logger.Error("编码更新用户资料响应失败", logger.ErrorField(err))
-	}
+	})
 }

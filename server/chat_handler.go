@@ -87,8 +87,7 @@ func (h *ChatHandler) GetChatHistoryHandler(w http.ResponseWriter, r *http.Reque
 		Messages: messages,
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(response)
+	writeJSON(w, http.StatusOK, response)
 }
 
 // ClearChatHistoryHandler clears the chat history for the current user.
@@ -109,8 +108,7 @@ func (h *ChatHandler) ClearChatHistoryHandler(w http.ResponseWriter, r *http.Req
 	}
 
 	if session == nil {
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(map[string]string{"message": "No history to clear"})
+		writeJSON(w, http.StatusOK, map[string]string{"message": "No history to clear"})
 		return
 	}
 
@@ -127,8 +125,7 @@ func (h *ChatHandler) ClearChatHistoryHandler(w http.ResponseWriter, r *http.Req
 		logger.Int64("userID", userID),
 		logger.Int64("sessionID", session.ID))
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"message": "Chat history cleared"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Chat history cleared"})
 }
 
 // WebSocketChatHandler handles WebSocket connections for streaming chat.

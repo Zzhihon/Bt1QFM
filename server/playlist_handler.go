@@ -136,8 +136,7 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 		}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"playlist": enhancedPlaylist,
 	})
 }
@@ -226,8 +225,7 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Track added to playlist successfully",
 	})
 }
@@ -275,8 +273,7 @@ func (h *APIHandler) MovePlaylistItemHandler(ctx context.Context, userID int64, 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Track moved successfully",
 	})
 }
@@ -294,8 +291,7 @@ func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Track removed from playlist successfully",
 	})
 }
@@ -308,8 +304,7 @@ func (h *APIHandler) ClearPlaylistHandler(ctx context.Context, userID int64, w h
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Playlist cleared successfully",
 	})
 }
@@ -322,8 +317,7 @@ func (h *APIHandler) ShufflePlaylistHandler(ctx context.Context, userID int64, w
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Playlist shuffled successfully",
 	})
 }
@@ -376,8 +370,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 		addedCount++
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"message": fmt.Sprintf("Added %d tracks to playlist", addedCount),
 		"count":   addedCount,
 	})

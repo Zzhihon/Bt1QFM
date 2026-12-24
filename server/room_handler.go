@@ -73,8 +73,7 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(&CreateRoomResponse{Room: room})
+	writeJSON(w, http.StatusOK, &CreateRoomResponse{Room: room})
 }
 
 // JoinRoomRequest 加入房间请求
@@ -117,8 +116,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(&JoinRoomResponse{Room: roomInfo, Member: member})
+	writeJSON(w, http.StatusOK, &JoinRoomResponse{Room: roomInfo, Member: member})
 }
 
 // LeaveRoomRequest 离开房间请求。离开不转让房主（见 RoomManager.LeaveRoom），旧客户端带的 transferTo 照常忽略
@@ -148,8 +146,7 @@ func (h *RoomHandler) LeaveRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": "已离开房间"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "已离开房间"})
 }
 
 // GetRoomHandler 获取房间信息
@@ -164,8 +161,7 @@ func (h *RoomHandler) GetRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(roomInfo)
+	writeJSON(w, http.StatusOK, roomInfo)
 }
 
 // GetPlaylistHandler 获取房间歌单
@@ -180,8 +176,7 @@ func (h *RoomHandler) GetPlaylistHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(playlist)
+	writeJSON(w, http.StatusOK, playlist)
 }
 
 // GetPlaybackHandler 获取播放状态
@@ -200,8 +195,7 @@ func (h *RoomHandler) GetPlaybackHandler(w http.ResponseWriter, r *http.Request)
 		state = &model.RoomPlaybackState{}
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(state)
+	writeJSON(w, http.StatusOK, state)
 }
 
 // AddSongRequest 添加歌曲请求
@@ -262,8 +256,7 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 		logger.String("songId", req.SongID),
 		logger.String("songName", req.Name))
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "歌曲添加成功",
 		"song": map[string]interface{}{
@@ -301,8 +294,7 @@ func (h *RoomHandler) SwitchModeHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": "模式切换成功", "mode": req.Mode})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "模式切换成功", "mode": req.Mode})
 }
 
 // TransferOwnerRequest 转让房主请求
@@ -332,8 +324,7 @@ func (h *RoomHandler) TransferOwnerHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": "房主转让成功"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "房主转让成功"})
 }
 
 // GrantControlRequest 授权控制请求
@@ -364,8 +355,7 @@ func (h *RoomHandler) GrantControlHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": "授权成功"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "授权成功"})
 }
 
 // GetMessagesHandler 获取历史消息
@@ -393,8 +383,7 @@ func (h *RoomHandler) GetMessagesHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(messages)
+	writeJSON(w, http.StatusOK, messages)
 }
 
 // GetMyRoomsHandler 获取当前用户参与的房间列表
@@ -414,8 +403,7 @@ func (h *RoomHandler) GetMyRoomsHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(rooms)
+	writeJSON(w, http.StatusOK, rooms)
 }
 
 // DisbandRoomRequest 解散房间请求
@@ -450,8 +438,7 @@ func (h *RoomHandler) DisbandRoomHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"message": "房间已解散"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": "房间已解散"})
 }
 
 // ========== WebSocket 处理器 ==========

@@ -157,8 +157,7 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	}
 
 	// 返回成功响应
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Tracks uploaded successfully",
 		"count":   len(trackIDs),
 	})
@@ -202,8 +201,7 @@ func (h *APIHandler) GetUserAlbumsHandler(w http.ResponseWriter, r *http.Request
 		logger.Int("count", len(albums)),
 	)
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(albums)
+	writeJSON(w, http.StatusOK, albums)
 }
 
 // CreateAlbumHandler 创建新专辑
@@ -276,9 +274,7 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		logger.String("name", album.Name),
 	)
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(album)
+	writeJSON(w, http.StatusCreated, album)
 }
 
 // GetAlbumHandler 获取专辑信息
@@ -287,8 +283,7 @@ func (h *APIHandler) GetAlbumHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(album)
+	writeJSON(w, http.StatusOK, album)
 }
 
 // DeleteAlbumHandler 删除专辑
@@ -372,6 +367,5 @@ func (h *APIHandler) GetAlbumTracksHandler(w http.ResponseWriter, r *http.Reques
 		logger.Int("count", len(tracks)),
 	)
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(tracks)
+	writeJSON(w, http.StatusOK, tracks)
 }

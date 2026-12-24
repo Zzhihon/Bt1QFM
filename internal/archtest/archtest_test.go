@@ -345,6 +345,22 @@ func TestCoreDoesNotServeHTTP(t *testing.T) {
 	})
 }
 
+// TestServerWritesJSONOnlyThroughWriteJSON：server 包的 JSON 响应只经 writeJSON（server/respond.go）写出。
+// 原来约 35 处各自 json.NewEncoder(w).Encode：有的不设 Content-Type（浏览器按 text/plain 处理），
+// 有的忽略编码错误，有的重复设置 CORS 中间件已设的头（T-API-02，批次 96）。
+func TestServerWritesJSONOnlyThroughWriteJSON(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "server/") || rel == "server/respond.go" || isTestCode(rel) {
+			return
+		}
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if importPath == "encoding/json" && name == "NewEncoder" {
+				t.Errorf("%s: json.NewEncoder in server; write JSON responses with writeJSON", fset.Position(pos))
+			}
+		})
+	})
+}
+
 // TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {
