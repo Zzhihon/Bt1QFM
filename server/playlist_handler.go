@@ -75,7 +75,7 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 	playlist, err := cache.GetPlaylist(ctx, userID)
 	if err != nil {
 		logger.Error("获取播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to get playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to get playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -221,7 +221,7 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 
 	if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
 		logger.Error("加入播放列表失败", logger.Int64("userId", userID), logger.Int64("trackId", item.TrackID), logger.Int64("neteaseId", item.NeteaseID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to add track to playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to add track to playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -269,7 +269,7 @@ func (h *APIHandler) MovePlaylistItemHandler(ctx context.Context, userID int64, 
 
 	if err := cache.MovePlaylistItem(ctx, userID, stream, position); err != nil {
 		logger.Error("调整播放列表顺序失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to move track in playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to move track in playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -287,7 +287,7 @@ func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64
 
 	if err := cache.RemoveTrackFromPlaylist(ctx, userID, stream); err != nil {
 		logger.Error("从播放列表移除失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to remove track from playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to remove track from playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -300,7 +300,7 @@ func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64
 func (h *APIHandler) ClearPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	if err := cache.ClearPlaylist(ctx, userID); err != nil {
 		logger.Error("清空播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to clear playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to clear playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -313,7 +313,7 @@ func (h *APIHandler) ClearPlaylistHandler(ctx context.Context, userID int64, w h
 func (h *APIHandler) ShufflePlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	if err := cache.ShufflePlaylist(ctx, userID); err != nil {
 		logger.Error("打乱播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to shuffle playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to shuffle playlist", http.StatusInternalServerError)
 		return
 	}
 
@@ -335,7 +335,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 	tracks, err := h.trackRepo.GetAllTracksByUserID(userID)
 	if err != nil {
 		logger.Error("获取用户歌曲失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to get user tracks: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to get user tracks", http.StatusInternalServerError)
 		return
 	}
 	items := make([]cache.PlaylistItem, len(tracks))
@@ -346,7 +346,7 @@ func (h *APIHandler) AddAllTracksToPlaylistHandler(w http.ResponseWriter, r *htt
 	// 一次写完：原来逐首加，N 首要 N 次往返、每次都读出整个列表算位置，期间读播放列表会看到加了一半的
 	if err := cache.ReplacePlaylist(r.Context(), userID, items); err != nil {
 		logger.Error("用全部歌曲替换播放列表失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to replace playlist: %v", err), http.StatusInternalServerError)
+		http.Error(w, "Failed to replace playlist", http.StatusInternalServerError)
 		return
 	}
 

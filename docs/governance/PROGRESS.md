@@ -4464,3 +4464,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `ownerName` 是纯删除。前端类型检查通过，e2e 替身里房间信息的 `ownerName` 一并删掉。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（Go 全套与前端全套，e2e 83/83）。
+
+## 批次 129：补上“不把错误原文写进响应”规则的漏洞，修掉 12 处（2026-12-25）
+
+**问题**（T-SEC-16，做 T-REL-32 读代码时发现）：
+- 批次 119 的 `TestServerDoesNotEchoErrors` 只认 `.Error()` 调用。`http.Error(w, fmt.Sprintf("...: %v", err), …)` 里没有 `.Error()`，规则抓不到。
+- 这样写的有 12 处：
+  - 播放列表 8 个处理函数，Redis 连不上时响应里是 `dial tcp <Redis 地址>: connect: connection refused`；
+  - 曲目接口 4 处（封面处理、建曲目两处、取用户曲目），后者还带用户 ID 与数据库错误原文，而且没有记日志。
+
+**改动**：
+- 规则加一种认法：响应函数的参数里出现名为 `err` 或以 `Err` 结尾的变量就算违规，选择器的字段名（如 `http.Error`、`room.ErrRoomClosed`）不算。这是按命名判断，依赖 Go 的错误变量命名习惯，注释里写明了。
+- 12 处改成固定文案，原来就有的日志保留；取用户曲目那处补上日志。前端只检查状态码，不读这些文案。
+
+**测试**：
+- 新增 `TestPlaylistFailureDoesNotLeakTheRedisAddress`：Redis 不可达时，播放列表的 5 个只依赖 Redis 的接口（取、打乱、排序、删一首、清空），响应里都没有 Redis 地址。
+- 换回旧的 `playlist_handler.go` 复跑：5 个接口都带出 `dial tcp 127.0.0.1:1: connect: connection refused`。
+- 换回旧的两个文件，扩展后的规则正好报出 12 处。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、`go test -race`、deadcode）。本批不改前端。

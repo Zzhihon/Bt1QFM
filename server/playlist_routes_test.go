@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,35 @@ func TestPlaylistPutIsRouted(t *testing.T) {
 	}
 	if w := put("?trackId=9&position=0"); w.Code != http.StatusInternalServerError {
 		t.Fatalf("移动不在列表里的歌应失败，实际 %d：%s", w.Code, w.Body.String())
+	}
+}
+
+// Redis 连不上时，播放列表的接口只回固定文案：错误原文带着 Redis 的地址（生产上是内网地址），
+// 原来 8 个处理函数用 fmt.Sprintf("...: %v", err) 把它写进响应。这里测其中只依赖 Redis 的 5 个；
+// 其余几处与曲目接口里同样的写法由 archtest 的 TestServerDoesNotEchoErrors 拦住
+func TestPlaylistFailureDoesNotLeakTheRedisAddress(t *testing.T) {
+	testredis.Unreachable(t, &cache.RedisClient)
+	tokens := auth.NewTokens("test-secret")
+	token, err := tokens.Issue(auth.Identity{UserID: 7, Username: "dave"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := mux.NewRouter()
+	RegisterPlaylistRoutes(router, &APIHandler{}, authenticator{tokens: tokens}.Require)
+
+	for _, req := range []struct{ method, target, body string }{
+		{http.MethodGet, "/api/playlist", ""},
+		{http.MethodPut, "/api/playlist?shuffle=true", ""},
+		{http.MethodPut, "/api/playlist?neteaseId=1&position=0", ""},
+		{http.MethodDelete, "/api/playlist?neteaseId=1", ""},
+		{http.MethodDelete, "/api/playlist?clear=true", ""},
+	} {
+		r := httptest.NewRequest(req.method, req.target, strings.NewReader(req.body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if body := w.Body.String(); strings.Contains(body, "127.0.0.1:1") || strings.Contains(body, "dial") {
+			t.Errorf("%s %s 的响应带出了 Redis 错误原文：%d %s", req.method, req.target, w.Code, body)
+		}
 	}
 }

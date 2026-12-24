@@ -222,7 +222,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Info("封面文件上传成功", logger.String("path", minioCoverPath))
 	} else if err != http.ErrMissingFile {
 		logger.Error("处理封面文件失败", logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Error processing cover file: %v", err), http.StatusBadRequest)
+		http.Error(w, "Error processing cover file", http.StatusBadRequest)
 		return
 	}
 
@@ -243,9 +243,9 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 			logger.ErrorField(err),
 			logger.Int64("userId", userID))
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint") || strings.Contains(strings.ToLower(err.Error()), "duplicate entry") {
-			http.Error(w, fmt.Sprintf("Failed to create track: A track with a similar name or file path already exists for your account. Original error: %v", err), http.StatusConflict)
+			http.Error(w, "Failed to create track: A track with a similar name or file path already exists for your account.", http.StatusConflict)
 		} else {
-			http.Error(w, fmt.Sprintf("Failed to create track entry in database: %v", err), http.StatusInternalServerError)
+			http.Error(w, "Failed to create track entry in database", http.StatusInternalServerError)
 		}
 		return
 	}
@@ -381,7 +381,8 @@ func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
 
 	tracks, err := h.trackRepo.GetAllTracksByUserID(userID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to retrieve tracks for user %d: %v", userID, err), http.StatusInternalServerError)
+		logger.Error("获取用户曲目失败", logger.Int64("userId", userID), logger.ErrorField(err))
+		http.Error(w, "Failed to retrieve tracks", http.StatusInternalServerError)
 		return
 	}
 

@@ -451,9 +451,11 @@ func TestRepositoryListsAreNeverNil(t *testing.T) {
 	})
 }
 
-// TestServerDoesNotEchoErrors：server 包不把 err.Error() 写进响应（http.Error、writeJSON、WebSocket 的 sendError）。
+// TestServerDoesNotEchoErrors：server 包不把错误原文写进响应（http.Error、writeJSON、WebSocket 的 sendError）。
 // 错误原文可能带着数据库地址、网易云代理与 AI 接口的内网地址（批次 118、119）：内部错误记日志、回固定文案，
 // 给用户看的错误用各自的类型（如 room.Error），参数校验的说明是字符串（如 parseSongIDs 的 problem）。
+// 认两种写法：调用 .Error()，以及参数里出现名为 err 或以 Err 结尾的变量（如 fmt.Sprintf("...: %v", err)，批次 129 修掉 12 处）。
+// 后者按命名判断：错误变量按 Go 的习惯命名，规则才有效
 func TestServerDoesNotEchoErrors(t *testing.T) {
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
 		if !strings.HasPrefix(rel, "server/") || isTestCode(rel) {
@@ -471,9 +473,16 @@ func TestServerDoesNotEchoErrors(t *testing.T) {
 				}
 				for _, arg := range call.Args {
 					ast.Inspect(arg, func(n ast.Node) bool {
-						if inner, ok := n.(*ast.CallExpr); ok && len(inner.Args) == 0 {
-							if sel, ok := inner.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
-								t.Errorf("%s: %s writes an error's text to the client; log it and send a fixed message", fset.Position(inner.Pos()), fn.Name.Name)
+						switch n := n.(type) {
+						case *ast.CallExpr:
+							if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" && len(n.Args) == 0 {
+								t.Errorf("%s: %s writes an error's text to the client; log it and send a fixed message", fset.Position(n.Pos()), fn.Name.Name)
+							}
+						case *ast.SelectorExpr:
+							return false // 只看 X，不把 http.Error、room.ErrRoomClosed 的 Sel 当成变量（X 在别处另有调用时由 CallExpr 分支检查）
+						case *ast.Ident:
+							if n.Name == "err" || strings.HasSuffix(n.Name, "Err") {
+								t.Errorf("%s: %s passes error %s into the response; log it and send a fixed message", fset.Position(n.Pos()), fn.Name.Name, n.Name)
 							}
 						}
 						return true
