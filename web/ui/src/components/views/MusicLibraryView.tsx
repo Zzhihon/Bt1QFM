@@ -9,6 +9,17 @@ import UploadForm from '../upload/UploadForm';
 import AddToTargetMenu from '../common/AddToTargetMenu';
 import { sameStream, trackStreamUrl } from '../../utils/stream';
 
+// 删除一首曲目，返回它是否已不在曲库里。404 也算：别的标签页刚删过它，列表还没刷新
+const deleteTrack = async (trackId: number | string): Promise<boolean> => {
+  try {
+    const response = await fetch(`/api/tracks/${trackId}`, { method: 'DELETE' });
+    return response.ok || response.status === 404;
+  } catch (err) {
+    console.error('删除歌曲失败:', err);
+    return false;
+  }
+};
+
 const MusicLibraryView: React.FC = () => {
   const { currentUser } = useAuth();
   const {
@@ -197,35 +208,13 @@ const MusicLibraryView: React.FC = () => {
     if (!window.confirm('确定要删除这首歌曲吗？')) {
       return;
     }
-
-    try {
-      const response = await fetch(`/api/tracks/${trackId}`, {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (!response.ok) {
-        throw new Error('删除失败');
-      }
-
-      addToast({
-        message: '歌曲已删除',
-        type: 'success',
-        duration: 3000,
-      });
-
-      // 刷新列表
-      fetchTracks();
-    } catch (err: any) {
-      console.error('删除歌曲失败:', err);
-      addToast({
-        message: err.message || '删除失败',
-        type: 'error',
-        duration: 3000,
-      });
-    }
+    const deleted = await deleteTrack(trackId);
+    addToast({
+      message: deleted ? '歌曲已删除' : '删除失败',
+      type: deleted ? 'success' : 'error',
+      duration: 3000,
+    });
+    if (deleted) fetchTracks();
   }, [addToast, fetchTracks]);
 
   // 批量删除歌曲
@@ -236,28 +225,12 @@ const MusicLibraryView: React.FC = () => {
       return;
     }
 
-    const trackIds = Array.from(selectedTracks);
+    // 逐首删除：服务端每删一首都要改写主人的播放列表，同时发出去会互相冲突，重试用完的那首会留在播放列表里
     let successCount = 0;
-    let failCount = 0;
-
-    for (const trackId of trackIds) {
-      try {
-        const response = await fetch(`/api/tracks/${trackId}`, {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json'
-          }
-        });
-
-        if (response.ok) {
-          successCount++;
-        } else {
-          failCount++;
-        }
-      } catch (err) {
-        failCount++;
-      }
+    for (const trackId of selectedTracks) {
+      if (await deleteTrack(trackId)) successCount++;
     }
+    const failCount = selectedTracks.size - successCount;
 
     if (successCount > 0) {
       addToast({

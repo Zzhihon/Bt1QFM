@@ -444,6 +444,51 @@ const tests = [
     },
   },
   {
+    name: '曲库批量删除：服务端回 404 的歌（别的标签页刚删过）算已删除，不报失败；逐首发出删除请求',
+    async run({ chrome, app }) {
+      const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
+      const deleted = [];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{
+          urlPattern: '*/api/tracks*',
+          // 删除请求到达时记下同时在途的请求数，应答后再减掉
+          delay: (url, method) => {
+            if (method !== 'DELETE') return 0;
+            maxInFlight = Math.max(maxInFlight, ++inFlight);
+            return 50;
+          },
+          status: (url, method) => {
+            if (method !== 'DELETE') return 200;
+            inFlight--;
+            const id = Number(url.pathname.split('/').pop());
+            deleted.push(id);
+            return id === 2 ? 404 : 200;
+          },
+          body: (url, method) => (method === 'DELETE' ? {} : tracks.filter(({ id }) => !deleted.includes(id))),
+        }],
+        initScript: loggedIn('') + 'window.confirm = () => true;',
+      });
+      const clickButton = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
+      const hasButton = (text) => `[...document.querySelectorAll('button')].some((b) => b.innerText.includes(${JSON.stringify(text)}))`;
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('lib-3')`, '曲库列出三首歌');
+      await clickButton('批量操作');
+      await page.waitFor(hasButton('全选'), '进入批量操作');
+      await clickButton('全选');
+      await page.waitFor(hasButton('删除 3 首'), '选中三首');
+      await clickButton('删除 3 首');
+      await page.waitFor(`document.body.innerText.includes('成功删除')`, '提示删除结果');
+      const text = await page.evaluate('document.body.innerText');
+      assert(text.includes('成功删除 3 首歌曲') && !text.includes('失败'), `404 的那首应算已删除，实际提示：${text.match(/成功删除[^\n]*/)?.[0]}`);
+      assert(deleted.join() === '1,2,3' && maxInFlight === 1, `应逐首删除 1、2、3，实际 ${deleted.join()}，最多同时 ${maxInFlight} 个请求`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP；选 SVG 当场提示，不等上传后被拒',
     async run({ chrome, app }) {
       const page = await chrome.newPage({ blockedUrls, responses: [{ urlPattern: '*/api/tracks*', body: [] }], initScript: loggedIn('') });
