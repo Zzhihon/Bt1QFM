@@ -4346,3 +4346,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 80/80。本批不改 Go。
+
+## 批次 124：等流就绪只剩一处，超时回 503 并带 Retry-After，客户端断开立即放弃（2026-12-25）
+
+**问题**（T-REL-30，已复核）：
+- `server/stream_handler.go` 的“等流可以开播”写了两份，结果不一致：
+  - 正在转码的流：等 15 秒后回 202 加一段文字。前端播放前的 HEAD 探测（`PlayerContext.tsx`，超时 15 秒，`if (!probe.ok)`）把 2xx 当成功，hls.js 随后拿到的是这段文字而不是 M3U8。
+  - 刚开始重新处理的网易云歌曲：等 30 秒后回 404。前端 15 秒时已经自己中止。
+- 两份等待和等分片的 `waitForSegment` 都不看 `r.Context()`，听众切歌后服务端还要空等满时长。等待第一次检查要在 100 毫秒之后。
+
+**改动**：
+- 两处都改用 `servePlaylistWhenPlayable`，依次做这几步：
+  1. 至多等 `playlistWait`（默认 12 秒，比前端探测的 15 秒短），能开播就返回渐进式播放列表；
+  2. 客户端已断开就直接返回；
+  3. 处理已结束就读存储；
+  4. 仍在处理：回 503，带 `Retry-After: 2`；
+  5. 处理失败：回 404。
+- 新增 `poll(ctx, timeout, done)`：先检查一次，之后每 100 毫秒检查一次，ctx 结束就停。`waitForPlayable` 与 `waitForSegment` 都用它，等分片时客户端断开也不再写响应。
+- `handleProgressivePlaylist` 和它单独的快速路径删掉，`waitForPlayable` 第一次检查就覆盖了快速路径。
+
+**测试**：
+- 新增 `TestPlaylistOfStreamNotYetPlayableIsUnavailable`：上游下载一直卡着，`playlistWait` 设为 300 毫秒。触发处理的请求与处理中的请求都在 5 秒内拿到 503 和 `Retry-After`。
+- 原有 `TestNeteaseStreamIsProcessedOnDemandOnce`（3 个并发请求共用一次下载）与 `TestNeteaseStreamFailsFastWhenUpstreamUnavailable`（404，5 秒内）照常通过。
+- 用旧 handler 回放（只补上 `playlistWait` 字段让测试能编译）：等满 30 秒后回 404，测试失败。
+
+**未做**：前端探测收到 503 仍直接报错，不按 `Retry-After` 重试，登记为 T-WEB-68。重试的总时长要先定下来。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、`go test -race`、deadcode）。本批不改前端。

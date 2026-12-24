@@ -29,18 +29,39 @@ import (
 
 type streamTestEnv struct {
 	server    *httptest.Server
+	processor *audio.StreamProcessor
 	staticDir string
 	ffmpeg    string
 }
 
 func newStreamTestEnv(t *testing.T, songURL audio.SongURLProvider) *streamTestEnv {
+	return newStreamTestEnvWaiting(t, songURL, defaultPlaylistWait)
+}
+
+// newStreamTestEnvWaiting 同 newStreamTestEnv，播放列表请求至多等 playlistWait
+func newStreamTestEnvWaiting(t *testing.T, songURL audio.SongURLProvider, playlistWait time.Duration) *streamTestEnv {
 	t.Helper()
 	ffmpegPath := testffmpeg.Require(t)
 	testredis.Unreachable(t, &cache.RedisClient)
 	cfg := &config.Config{FFmpegPath: ffmpegPath, StaticDir: t.TempDir()}
-	srv := httptest.NewServer(NewStreamHandler(audio.NewStreamProcessor(cfg, songURL)))
+	processor := audio.NewStreamProcessor(cfg, songURL)
+	handler := NewStreamHandler(processor)
+	handler.playlistWait = playlistWait
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return &streamTestEnv{server: srv, staticDir: cfg.StaticDir, ffmpeg: ffmpegPath}
+	return &streamTestEnv{server: srv, processor: processor, staticDir: cfg.StaticDir, ffmpeg: ffmpegPath}
+}
+
+// waitIdle 等这路流的处理结束，免得它在临时目录被清理之后还在写
+func (e *streamTestEnv) waitIdle(t *testing.T, key model.StreamKey) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.processor.IsProcessing(key) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s 的处理 10 秒内没有结束", key.Dir())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (e *streamTestEnv) get(t *testing.T, path string) (*http.Response, []byte) {
@@ -174,7 +195,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 	}
 }
 
-// 拿不到上游播放地址时，处理立即结束，请求随即 404（不等满 30 秒的渐进式等待）。
+// 拿不到上游播放地址时，处理立即结束，请求随即 404（不等满渐进式等待）。
 func TestNeteaseStreamFailsFastWhenUpstreamUnavailable(t *testing.T) {
 	env := newStreamTestEnv(t, func(string) (string, error) { return "", errors.New("版权限制") })
 	id := uniqueID("10")
@@ -188,4 +209,36 @@ func TestNeteaseStreamFailsFastWhenUpstreamUnavailable(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("耗时 %v：处理失败后应立即返回", elapsed)
 	}
+}
+
+// 等满 playlistWait 仍不能开播（这里上游下载一直卡着）时回 503 并带 Retry-After，前端的 HEAD 探测据此判定失败并可重试。
+// 原来等 15 秒后回 202 加一段文字：探测把 2xx 当成功，hls.js 随后拿到的不是 M3U8。
+func TestPlaylistOfStreamNotYetPlayableIsUnavailable(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		http.Error(w, "gone", http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+	releaseUpstream := sync.OnceFunc(func() { close(release) })
+	defer releaseUpstream() // 先于 upstream.Close 执行，否则 Close 会一直等这个卡住的请求
+
+	env := newStreamTestEnvWaiting(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil }, 300*time.Millisecond)
+	id := uniqueID("11")
+	key := model.StreamKey{ID: id, Netease: true}
+	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(key) })
+
+	for _, attempt := range []string{"触发处理的请求", "处理进行中的请求"} {
+		start := time.Now()
+		resp, body := env.get(t, "/streams/netease/"+id+"/playlist.m3u8")
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+			t.Fatalf("%s：%d Retry-After=%q %q，want 503 且带 Retry-After", attempt, resp.StatusCode, resp.Header.Get("Retry-After"), body)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("%s：耗时 %v，应在 playlistWait（300ms）后返回", attempt, elapsed)
+		}
+	}
+
+	releaseUpstream()
+	env.waitIdle(t, key)
 }
