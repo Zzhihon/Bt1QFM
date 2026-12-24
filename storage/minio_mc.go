@@ -3,9 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -33,76 +31,10 @@ func NewMinioClient(endpoint, accessKey, secretKey, bucketName string, useSSL bo
 	}, nil
 }
 
-// ListObjects 列出存储桶中的所有对象
-func (m *MinioClient) ListObjects() error {
+// Objects 列出 prefix 下的全部对象，子目录里的也在内，按键的字典序；prefix 为空时是整个桶。
+// 原来命令行的列表与统计不带前缀、也不递归，只看得到桶顶层，-p 不起作用，统计也就不对
+func (m *MinioClient) Objects(prefix string) ([]minio.ObjectInfo, error) {
 	ctx := context.Background()
-
-	// 检查存储桶是否存在
-	exists, err := m.client.BucketExists(ctx, m.bucketName)
-	if err != nil {
-		return fmt.Errorf("检查存储桶是否存在失败: %v", err)
-	}
-	if !exists {
-		return fmt.Errorf("存储桶 %s 不存在", m.bucketName)
-	}
-
-	// 获取存储桶统计信息
-	var totalSize int64
-	var objectCount int64
-	var lastModified time.Time
-
-	// 列出所有对象
-	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
-	for object := range objectCh {
-		if object.Err != nil {
-			return fmt.Errorf("列出对象失败: %w", object.Err)
-		}
-		totalSize += object.Size
-		objectCount++
-		if object.LastModified.After(lastModified) {
-			lastModified = object.LastModified
-		}
-	}
-
-	fmt.Printf("存储桶信息:\n")
-	fmt.Printf("名称: %s\n", m.bucketName)
-	fmt.Printf("总大小: %.2f MB\n", float64(totalSize)/1024/1024)
-	fmt.Printf("对象数量: %d\n", objectCount)
-	fmt.Printf("最后修改时间: %s\n", lastModified.Format(time.RFC3339))
-	fmt.Println("\n文件列表:")
-
-	// 重新列出所有对象以显示详细信息
-	objectCh = m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
-	for object := range objectCh {
-		if object.Err != nil {
-			return fmt.Errorf("列出对象失败: %w", object.Err)
-		}
-		fmt.Printf("文件名: %s, 大小: %.2f MB, 最后修改时间: %s\n",
-			object.Key,
-			float64(object.Size)/1024/1024,
-			object.LastModified.Format(time.RFC3339))
-	}
-
-	return nil
-}
-
-// getFileExtension 获取文件扩展名
-func getFileExtension(filename string) string {
-	for i := len(filename) - 1; i >= 0; i-- {
-		if filename[i] == '.' {
-			return filename[i+1:]
-		}
-	}
-	return "unknown"
-}
-
-// GetBucketStats 获取存储桶的统计信息
-func (m *MinioClient) GetBucketStats() (map[string]interface{}, error) {
-	ctx := context.Background()
-
-	stats := make(map[string]interface{})
-
-	// 检查存储桶是否存在
 	exists, err := m.client.BucketExists(ctx, m.bucketName)
 	if err != nil {
 		return nil, fmt.Errorf("检查存储桶是否存在失败: %v", err)
@@ -111,221 +43,41 @@ func (m *MinioClient) GetBucketStats() (map[string]interface{}, error) {
 		return nil, fmt.Errorf("存储桶 %s 不存在", m.bucketName)
 	}
 
-	stats["bucketName"] = m.bucketName
-
-	// 计算文件类型统计
-	typeStats := make(map[string]int64)
-	var totalSize int64
-	var objectCount int64
-	var lastModified time.Time
-
-	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{})
-	for object := range objectCh {
+	var objects []minio.ObjectInfo
+	for object := range m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
 		if object.Err != nil {
 			return nil, fmt.Errorf("列出对象失败: %w", object.Err)
 		}
-		// 获取文件扩展名
-		ext := getFileExtension(object.Key)
-		typeStats[ext]++
-		totalSize += object.Size
-		objectCount++
-		if object.LastModified.After(lastModified) {
-			lastModified = object.LastModified
-		}
-	}
-
-	stats["totalSize"] = totalSize
-	stats["objects"] = objectCount
-	stats["lastModified"] = lastModified
-	stats["typeStats"] = typeStats
-
-	return stats, nil
-}
-
-// PrintBucketStats 打印存储桶统计信息
-func (m *MinioClient) PrintBucketStats() error {
-	stats, err := m.GetBucketStats()
-	if err != nil {
-		return err
-	}
-
-	fmt.Printf("\n=== 存储桶统计信息 ===\n")
-	fmt.Printf("存储桶名称: %s\n", stats["bucketName"])
-	fmt.Printf("总大小: %.2f MB\n", float64(stats["totalSize"].(int64))/1024/1024)
-	fmt.Printf("对象总数: %d\n", stats["objects"])
-	fmt.Printf("最后修改时间: %s\n", stats["lastModified"].(time.Time).Format(time.RFC3339))
-
-	fmt.Printf("\n文件类型统计:\n")
-	typeStats := stats["typeStats"].(map[string]int64)
-	for ext, count := range typeStats {
-		fmt.Printf("%s: %d 个文件\n", ext, count)
-	}
-
-	return nil
-}
-
-// ListObjectsRecursive 递归列出存储桶中的所有对象
-func (m *MinioClient) ListObjectsRecursive(prefix string) error {
-	ctx := context.Background()
-
-	// 检查存储桶是否存在
-	exists, err := m.client.BucketExists(ctx, m.bucketName)
-	if err != nil {
-		return fmt.Errorf("检查存储桶是否存在失败: %v", err)
-	}
-	if !exists {
-		return fmt.Errorf("存储桶 %s 不存在", m.bucketName)
-	}
-
-	// 获取存储桶统计信息
-	var totalSize int64
-	var objectCount int64
-	var lastModified time.Time
-
-	// 列出所有对象
-	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{
-		Prefix:    prefix,
-		Recursive: true,
-	})
-
-	// 用于存储目录结构
-	dirs := make(map[string]bool)
-	var objects []minio.ObjectInfo
-
-	// 第一次遍历，收集所有对象和目录
-	for object := range objectCh {
-		if object.Err != nil {
-			return fmt.Errorf("列出对象失败: %w", object.Err)
-		}
-
-		// 更新统计信息
-		totalSize += object.Size
-		objectCount++
-		if object.LastModified.After(lastModified) {
-			lastModified = object.LastModified
-		}
-
-		// 收集目录信息
-		parts := strings.Split(object.Key, "/")
-		if len(parts) > 1 {
-			currentPath := ""
-			for i := 0; i < len(parts)-1; i++ {
-				if currentPath == "" {
-					currentPath = parts[i]
-				} else {
-					currentPath = currentPath + "/" + parts[i]
-				}
-				dirs[currentPath] = true
-			}
-		}
-
 		objects = append(objects, object)
 	}
-
-	// 打印存储桶信息
-	fmt.Printf("\n存储桶信息:\n")
-	fmt.Printf("名称: %s\n", m.bucketName)
-	fmt.Printf("总大小: %.2f MB\n", float64(totalSize)/1024/1024)
-	fmt.Printf("对象数量: %d\n", objectCount)
-	fmt.Printf("最后修改时间: %s\n", lastModified.Format(time.RFC3339))
-
-	// 打印目录结构
-	fmt.Printf("\n目录结构:\n")
-	printDirectoryStructure(prefix, dirs, objects)
-
-	return nil
+	return objects, nil
 }
 
-// printDirectoryStructure 打印目录结构
-func printDirectoryStructure(prefix string, dirs map[string]bool, objects []minio.ObjectInfo) {
-	// 获取所有目录并排序
-	var sortedDirs []string
-	for dir := range dirs {
-		if strings.HasPrefix(dir, prefix) {
-			sortedDirs = append(sortedDirs, dir)
-		}
-	}
-	sort.Strings(sortedDirs)
-
-	// 打印目录和文件
-	for _, dir := range sortedDirs {
-		// 计算缩进级别
-		level := strings.Count(dir, "/")
-		indent := strings.Repeat("  ", level)
-		fmt.Printf("%s📁 %s/\n", indent, dir)
-
-		// 打印该目录下的文件
-		for _, obj := range objects {
-			if strings.HasPrefix(obj.Key, dir+"/") && !strings.Contains(strings.TrimPrefix(obj.Key, dir+"/"), "/") {
-				fmt.Printf("%s  📄 %s (%.2f MB)\n", indent,
-					strings.TrimPrefix(obj.Key, dir+"/"),
-					float64(obj.Size)/1024/1024)
-			}
-		}
-	}
-
-	// 打印根目录下的文件
-	for _, obj := range objects {
-		if !strings.Contains(obj.Key, "/") {
-			fmt.Printf("📄 %s (%.2f MB)\n", obj.Key, float64(obj.Size)/1024/1024)
-		}
-	}
-}
-
-// DeleteDirectory 删除目录 dir 下的全部对象。dir 按目录理解：streams/1 只删 streams/1/ 下的，
+// DeleteDirectory 删除目录 dir 下的全部对象，返回删了几个。dir 按目录理解：streams/1 只删 streams/1/ 下的，
 // 不碰 streams/10、streams/123。原来把它原样当前缀，连同号开头的其他流一起删掉，最后还报“成功删除目录”
-func (m *MinioClient) DeleteDirectory(dir string) error {
+func (m *MinioClient) DeleteDirectory(dir string) (int, error) {
 	prefix := strings.TrimSuffix(dir, "/") + "/"
 	if prefix == "/" {
-		return fmt.Errorf("要删除的目录不能为空")
+		return 0, fmt.Errorf("要删除的目录不能为空")
 	}
-	ctx := context.Background()
-
-	// 检查存储桶是否存在
-	exists, err := m.client.BucketExists(ctx, m.bucketName)
+	objects, err := m.Objects(prefix)
 	if err != nil {
-		return fmt.Errorf("检查存储桶是否存在失败: %v", err)
+		return 0, err
 	}
-	if !exists {
-		return fmt.Errorf("存储桶 %s 不存在", m.bucketName)
-	}
-
-	// 列出要删除的所有对象
-	objectCh := m.client.ListObjects(ctx, m.bucketName, minio.ListObjectsOptions{
-		Prefix:    prefix,
-		Recursive: true,
-	})
-
-	// 收集要删除的对象
-	var objectsToDelete []minio.ObjectInfo
-	for object := range objectCh {
-		if object.Err != nil {
-			return fmt.Errorf("列出对象失败: %w", object.Err)
-		}
-		objectsToDelete = append(objectsToDelete, object)
+	if len(objects) == 0 {
+		return 0, fmt.Errorf("目录 %s 为空或不存在", prefix)
 	}
 
-	if len(objectsToDelete) == 0 {
-		return fmt.Errorf("目录 %s 为空或不存在", prefix)
+	objectsCh := make(chan minio.ObjectInfo, len(objects))
+	for _, obj := range objects {
+		objectsCh <- obj
 	}
+	close(objectsCh)
 
-	// 创建对象通道
-	objectsCh := make(chan minio.ObjectInfo, len(objectsToDelete))
-	go func() {
-		defer close(objectsCh)
-		for _, obj := range objectsToDelete {
-			objectsCh <- obj
-		}
-	}()
-
-	// 删除所有对象
-	errorsCh := m.client.RemoveObjects(ctx, m.bucketName, objectsCh, minio.RemoveObjectsOptions{})
-	for err := range errorsCh {
+	for err := range m.client.RemoveObjects(context.Background(), m.bucketName, objectsCh, minio.RemoveObjectsOptions{}) {
 		if err.Err != nil {
-			return fmt.Errorf("删除对象 %s 失败: %v", err.ObjectName, err.Err)
+			return 0, fmt.Errorf("删除对象 %s 失败: %v", err.ObjectName, err.Err)
 		}
 	}
-
-	fmt.Printf("成功删除目录 %s 及其下的 %d 个文件\n", prefix, len(objectsToDelete))
-	return nil
+	return len(objects), nil
 }

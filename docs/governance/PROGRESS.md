@@ -5426,3 +5426,35 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 只把提交按钮改回不禁用：失败在“专辑请求进行中提交按钮应禁用”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 108/108。
+
+## 批次 175：运维命令行 `minio` 的列表、统计、目录树按 `-p` 递归列出；`netease` 接上 `-l`/`-o`（T-TOOL-09，2026-12-25）
+
+**问题**（扫描子代理的发现 #9，已在真实 MinIO 上对照确认）：
+- `1qfm_server minio -p music/`：前缀不起作用，只列得到桶顶层，把 `music/`、`streams/` 当成 0 字节的文件列出。
+- `-s` 同样不递归：5 个对象、3.75 MB 的桶报成 3 个对象、1.25 MB，扩展名统计是“txt 1、unknown 2”。
+- `-r -p music/`：`printDirectoryStructure` 用“目录名以前缀开头”过滤，`music` 不以 `music/` 开头，被跳过，直接放在 `music/` 下的 `a.mp3` 一个也没打印。
+- 示例里的组合 `-p music/ -s -r` 走 else-if，只执行 `-r`。
+- `netease` 的 `-l`/`-o` 声明了但没用，搜索固定取 5 条、偏移 0。`fmt.Scan` 的错误被忽略。
+
+**改动**：
+- `storage/minio_mc.go`：
+  - 删掉 `ListObjects`、`GetBucketStats`（返回 `map[string]interface{}`）、`PrintBucketStats`、`ListObjectsRecursive`、`printDirectoryStructure`、`getFileExtension`；
+  - 只留 `Objects(prefix)`：递归、带前缀，列出一次；
+  - `DeleteDirectory` 复用 `Objects`，返回删了几个，不再自己往标准输出打印。
+- `cmd/minio.go`：
+  - 概况总是打印，`-s` 加上扩展名统计，`-r` 加上目录树，两者都没给时逐个列出文件；
+  - 渲染函数写到 `cmd.OutOrStdout()`；
+  - 扩展名改用 `path.Ext`，目录名里的点不再算进扩展名；统计多的在前，输出稳定；
+  - 目录树按键排序后逐级比较上一项的目录，每级目录只打印一次。
+- `cmd/netease.go`：
+  - 搜索用 `-l`/`-o`，默认 10/0，即 flag 原本声明的默认值；
+  - 输入不是有效编号时返回错误（退出码 1），原来打印后退出码 0；
+  - 合并两段拼歌手名的代码为 `artistNames`。
+
+**测试**：
+- `storage`：新增 `TestObjectsListsNestedObjectsUnderPrefix`（真实 MinIO）。键放在以测试名开头的目录下，共用 MinIO 时不受别的测试影响。`TestDeleteDirectoryKeepsSiblingsWithSamePrefix` 增加断言删除个数为 2。
+- `cmd`：新增 `TestWriteTreeShowsEveryObjectUnderItsDirectory`、`TestWriteTypeStatsCountsFileExtensions`。
+- **新旧对照**：新旧两个二进制，对同一个临时 MinIO（5 个对象，带子目录）分别跑 `-p music/`、`-s`、`-r -p music/`、`-p music/ -s -r`，结果见上面的“问题”。新版四种都正确，`-d -p streams/1` 删 2 个，重复删报“为空或不存在”。
+- `netease` 用本地替身服务记录请求：`-l 7 -o 14` 发出 `limit=7&offset=14`，不给时是 `limit=10&offset=0`。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。

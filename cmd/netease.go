@@ -7,6 +7,7 @@ import (
 
 	"Bt1QFM/config"
 	"Bt1QFM/core/netease"
+	"Bt1QFM/model"
 
 	"github.com/spf13/cobra"
 )
@@ -31,7 +32,7 @@ var neteaseCmd = &cobra.Command{
 
 		// 搜索歌曲
 		fmt.Printf("正在搜索: %s\n", searchKeyword)
-		result, err := client.SearchSongs(searchKeyword, 5, 0)
+		result, err := client.SearchSongs(searchKeyword, limit, offset)
 		if err != nil {
 			return fmt.Errorf("搜索失败: %w", err)
 		}
@@ -44,25 +45,14 @@ var neteaseCmd = &cobra.Command{
 		// 显示搜索结果
 		fmt.Printf("\n找到 %d 首歌曲:\n", len(result.Songs))
 		for i, song := range result.Songs {
-			artistNames := make([]string, len(song.Artists))
-			for j, artist := range song.Artists {
-				artistNames[j] = artist.Name
-			}
-			fmt.Printf("%d. %s - %s [%s]\n",
-				i+1,
-				song.Name,
-				strings.Join(artistNames, ", "),
-				song.Album.Name)
+			fmt.Printf("%d. %s - %s [%s]\n", i+1, song.Name, artistNames(song), song.Album.Name)
 		}
 
 		// 获取用户选择
 		var choice int
 		fmt.Print("\n请选择要获取播放地址的歌曲编号: ")
-		fmt.Scan(&choice)
-
-		if choice < 1 || choice > len(result.Songs) {
-			fmt.Println("无效的选择")
-			return nil
+		if _, err := fmt.Scan(&choice); err != nil || choice < 1 || choice > len(result.Songs) {
+			return fmt.Errorf("无效的选择：请输入 1 到 %d 之间的编号", len(result.Songs))
 		}
 
 		// 获取选中歌曲的播放地址
@@ -72,18 +62,20 @@ var neteaseCmd = &cobra.Command{
 			return fmt.Errorf("获取播放地址失败: %w", err)
 		}
 
-		// 获取选中歌曲的艺术家名称
-		selectedArtistNames := make([]string, len(selectedSong.Artists))
-		for i, artist := range selectedSong.Artists {
-			selectedArtistNames[i] = artist.Name
-		}
-
 		fmt.Printf("\n歌曲: %s\n", selectedSong.Name)
-		fmt.Printf("艺术家: %s\n", strings.Join(selectedArtistNames, ", "))
+		fmt.Printf("艺术家: %s\n", artistNames(selectedSong))
 		fmt.Printf("专辑: %s\n", selectedSong.Album.Name)
 		fmt.Printf("播放地址: %s\n", url)
 		return nil
 	},
+}
+
+func artistNames(song model.NeteaseSong) string {
+	names := make([]string, len(song.Artists))
+	for i, artist := range song.Artists {
+		names[i] = artist.Name
+	}
+	return strings.Join(names, ", ")
 }
 
 func init() {
