@@ -32,11 +32,9 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
-  const [streamingContent, setStreamingContent] = useState('');
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingContent, setStreamingContent] = useState(''); // 这条回复已经收到的正文；收到第一段之前一直显示等待提示
   const [slowHint, setSlowHint] = useState('');      // 慢响应提示
   const [showRetry, setShowRetry] = useState(false); // 显示重试按钮
-  const [lastMessage, setLastMessage] = useState(''); // 保存最后发送的消息用于重试
   // 待附加到这条回复的歌曲卡片：只在 end 时读一次、不参与渲染，与 streamingContentRef 一样放在 ref 里。
   // 原来是一个没人读的 state，在它的更新函数里调用 setMessages：StrictMode 会调用两次更新函数，开发时每条回复出现两遍
   const pendingSongsRef = useRef<SongCardData[]>([]);
@@ -84,7 +82,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     streamingContentRef.current = '';
     pendingSongsRef.current = [];
     setStreamingContent('');
-    setIsStreaming(false);
     setIsLoading(false);
     setSlowHint('');
     setShowRetry(false);
@@ -119,7 +116,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
 
         switch (msg.type) {
           case 'start':
-            setIsStreaming(true);
             setStreamingContent('');
             streamingContentRef.current = '';
             setSlowHint('');      // 清除慢响应提示
@@ -232,7 +228,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     setInputValue('');
     setIsLoading(true);
     awaitingReplyRef.current = true;
-    setLastMessage(content); // 保存消息用于重试
     setSlowHint('');
     setShowRetry(false);
 
@@ -259,9 +254,9 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     }
   }, [inputValue, isLoading, addToast, finishReply]);
 
-  // 重试发送
+  // 重试：服务端取消还没回完的那次，重新回答刚才那条消息（不再存一份）；那次已经回完时什么也不做
   const handleRetry = useCallback(() => {
-    if (!lastMessage || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       addToast({
         type: 'error',
         message: '无法重试，请重新发送消息',
@@ -270,16 +265,15 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       return;
     }
 
+    // 只清掉这次等待的提示，不改等待状态：重试按钮只在等回复时显示；若原来那次恰好刚回完，服务端什么也不做，
+    // 这里再置成等待的话输入框就一直禁用
     setSlowHint('');
     setShowRetry(false);
-    setIsLoading(true);
-    awaitingReplyRef.current = true;
     setStreamingContent('');
     streamingContentRef.current = '';
 
-    // 重新发送最后的消息
-    wsRef.current.send(JSON.stringify({ content: lastMessage }));
-  }, [lastMessage, addToast]);
+    wsRef.current.send(JSON.stringify({ retry: true }));
+  }, [addToast]);
 
   // 清除聊天历史
   const handleClearHistory = async () => {
@@ -328,7 +322,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
         <div className="absolute inset-0 overflow-y-auto messages-scroll-area">
           <div className="p-2 md:p-4 space-y-3 md:space-y-4">
             {/* 欢迎消息 */}
-            {messages.length === 0 && !isStreaming && (
+            {messages.length === 0 && (
               <div className="flex justify-center items-center h-full min-h-[200px]">
                 <div className="text-center p-6 rounded-2xl bg-cyber-bg-darker/30 border border-cyber-secondary/20">
                   <MessageSquare className="w-12 h-12 text-cyber-primary mx-auto mb-4" />
@@ -384,7 +378,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
             ))}
 
             {/* 流式输出显示 */}
-            {isStreaming && streamingContent && (
+            {streamingContent && (
               <div className="flex justify-start items-start space-x-2 md:space-x-3 animate-fade-in">
                 <div className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-cyber-primary/20 flex items-center justify-center flex-shrink-0">
                   <Bot className="w-4 h-4 md:w-6 md:h-6 text-cyber-primary" />
@@ -396,8 +390,8 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
               </div>
             )}
 
-            {/* 加载中指示器 - 包含慢响应提示和重试按钮 */}
-            {isLoading && !isStreaming && (
+            {/* 等第一段回复：慢响应提示与重试按钮在这里。服务端开始回复时先发 start，原来按 start 藏起来，提示与重试从来显示不出 */}
+            {isLoading && !streamingContent && (
               <div className="flex justify-start items-start space-x-2 md:space-x-3">
                 <div className="w-8 h-8 md:w-10 md:h-10 rounded-full bg-cyber-primary/20 flex items-center justify-center flex-shrink-0">
                   <Bot className="w-4 h-4 md:w-6 md:h-6 text-cyber-primary" />

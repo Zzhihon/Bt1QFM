@@ -33,9 +33,12 @@ const ChatMessageMaxLength = 2000
 // 原来房间是 4 KB：约 1360 个汉字就断开，消息悄悄丢掉，前端当成异常断线重连
 const ChatFrameMaxBytes = ChatMessageMaxLength*6 + 4<<10
 
-// ChatMessageRequest represents the request body for sending a message.
+// ChatMessageRequest 是用户经 /ws/chat 发来的一条请求：一条新消息，或者重试。
 type ChatMessageRequest struct {
 	Content string `json:"content"`
+	// Retry 为 true 时重新回答上一条用户消息：取消还没回完的那次回复，不再存一份用户消息，content 不用填。
+	// 那次回复已经结束（end 或 error 已经发出）时什么也不做
+	Retry bool `json:"retry,omitempty"`
 }
 
 // ChatHistoryResponse represents the response for chat history.

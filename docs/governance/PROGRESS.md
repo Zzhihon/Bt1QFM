@@ -5159,3 +5159,48 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 新增 e2e“房间成员切换模式（member_mode）：成员列表里那一行的模式图标跟着变”：打开左栏“成员”标签，先看到房主一起听、我聊天；推一条房主切到聊天的 `member_mode` 后，两行都是聊天。换回旧的 `RoomContext.tsx`（保留新的图标 title）复跑失败：等待超时，房主那一行没变。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 103/103。
+
+## 批次 164：AI 聊天的重试取消原来那次回复，重新回答同一条消息；等待提示与重试按钮显示得出来（T-REL-40）（2026-12-25）
+
+**问题**（批次 152 之后的前端扫描，追代码时又发现前端那一半）：
+- 服务端：读连接与回复在同一个循环里，回复期间不读。用户点了重试，要等原来那次在 2 分钟上限内回完才被读到；之后再存一份同样的用户消息，再回一遍。聊天记录与发给模型的上下文里这句话都出现两次。
+- 前端：服务端开始回复时先发 `start`，前端一收到就把等待指示器（含慢响应提示与重试按钮）藏起来，而第一段正文还没到，流式气泡也不显示。真实环境里从 `start` 到第一段之间界面上什么都没有，`slow`、`timeout` 提示与重试按钮从来显示不出来。
+
+**改动**：
+- `ChatMessageRequest` 新增 `retry`：重新回答上一条用户消息，`content` 不用填。
+- `WebSocketChatHandler` 把读请求（`readChatRequests`）与回复分开，每次回复是一个 `chatTurn`，在自己的协程里进行，同一条连接上同一时刻只有一次。新请求到达时，`nextTurn` 以 `errSuperseded` 取消还在进行的那次并等它退出，再开始下一次：
+  - 被取代的那次不存档、不发 `end` 或 `error`。
+  - 重试沿用它已经存下的用户消息，不再存一份。
+  - 那次已经结束（用户已经收到 `end` 或 `error`，例如重试与 `end` 擦肩而过）时，重试什么也不做。
+- 首段超时提示的协程随回复一起退出，不会晚于下一次的 `start`。
+- 历史里按 id 去掉本轮的用户消息，原来只看最后一条。
+- 回复期间照样读连接，pong 随时处理，去掉“处理完一条消息后重设读超时”的补丁。
+- 连接断开时不取消正在进行的回复，照旧回完、存档，与原来一样。
+- 前端 `ChatChannel`：
+  - 等待指示器显示到收到第一段正文为止（`isLoading && !streamingContent`）；
+  - 重试只发 `{retry:true}`，不改等待状态：若原来那次恰好刚回完，服务端什么也不做，再置成等待的话输入框会一直禁用；
+  - 删掉 `isStreaming` 与 `lastMessage`，前者与“已有正文”重复，后者不再需要。
+- 兼容：还没刷新的旧页面收到 `start` 后不显示重试按钮，不会发旧式的重试，没有兼容问题。
+
+**测试**：
+- 新增 `server/chat_handler_test.go`：
+  - `TestChatRetryReplacesTheStalledReply`：模型替身的第一个流式请求一直不回；收到 `timeout` 后发重试。只收到一份新回复，之后 300ms 内没有别的消息。聊天记录是“用户:来首稻香、助手:重试后的回复”，发给模型的上下文里这句只出现一次。
+  - `TestChatRetryAfterReplyEndedDoesNothing`：回完后再发重试，没有任何消息，模型只被请求一次，聊天记录不变。
+- `chatOnce` 拆成 `dialChat` 与 `readChatUntil`，模型替身新增 `stallFirst`、流式请求计数，并记下最近一次请求发给模型的消息。
+- 换回旧的 `chat_handler.go` 复跑（保留新的 `Retry` 字段）：
+  - 前一条等满 2 分钟上限才失败（120s）；
+  - 后一条收到 “Message content is required”。
+- e2e：
+  - 三个聊天助手用例的打开步骤收进 `openChat`。
+  - 新增“聊天助手的重试：收到 start 后仍显示等待提示……”：收到 `start`、`slow`、`timeout` 后看得到重试按钮，点了只发 `{"retry":true}`，用户消息与重试后的回复各出现一次，输入框恢复可用。
+  - 换回旧的 `ChatChannel.tsx` 复跑失败：等待超时，看不到重试按钮。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 104/104。
+
+**批次 151–162 的独立审查**（后台子代理，已读结论）：没有高严重度问题，新测试在没有修复时都会失败（两条 MySQL 测试子代理本机跑不了，批次 151、153 在 mac-air 上复现过）。登记 4 条：
+- T-WEB-84：批次 159 的回归，“播放”按钮点当前歌会暂停；
+- T-DB-07：公告 id 是 UUID，`id DESC` 只保证顺序固定；
+- T-TOOL-08：`TestSQLOrderEndsWithID` 的漏报与潜在误报；
+- T-WEB-85：房间聊天存不下时草稿丢失。
+
+另有一处注释错误（`core/room/manager.go` 说 ctx 随连接结束，实际传的是 `context.Background()`），下一批顺手改。

@@ -188,6 +188,23 @@ async function enterRoom(chrome, app, { asOwner = true, saved, roomPlaylist, res
   return page;
 }
 
+const isChat = (path) => path.startsWith('/ws/chat');
+
+// 打开 Bot 页的聊天助手（聊天记录为空），等连上聊天 WebSocket
+async function openChat(chrome, app, openSockets) {
+  const page = await chrome.newPage({
+    blockedUrls,
+    responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
+    initScript: loggedIn(),
+  });
+  await page.goto(`${app}${BASE}/bot`);
+  const toggle = `document.querySelector('button[title="聊天助手"]')`;
+  await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
+  await page.evaluate(`${toggle}.click()`);
+  await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+  return page;
+}
+
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点模式按钮（title 为“切换到一起听模式”）。
 // 切换只走 HTTP（批次 59 起不再另发 WebSocket 的 mode_sync）；等到服务端确认、按钮的 title 变成“切换到聊天模式”为止
 // saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
@@ -313,17 +330,7 @@ const tests = [
   {
     name: '聊天助手回复途中断线：提示这条回复没收完，输入框恢复可用，半截回复不留在界面上',
     async run({ chrome, app, wsSend, openSockets, closeSockets }) {
-      const isChat = (path) => path.startsWith('/ws/chat');
-      const page = await chrome.newPage({
-        blockedUrls,
-        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-        initScript: loggedIn(),
-      });
-      await page.goto(`${app}${BASE}/bot`);
-      const toggle = `document.querySelector('button[title="聊天助手"]')`;
-      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
-      await page.evaluate(`${toggle}.click()`);
-      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+      const page = await openChat(chrome, app, openSockets);
       const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
       await page.waitFor(`!!${input}`, '输入框渲染');
       await page.evaluate(`${input}.focus()`);
@@ -2439,17 +2446,7 @@ const tests = [
   {
     name: '聊天助手：回复与随后的歌曲卡片合成一条消息，各出现一次',
     async run({ chrome, app, wsSend, openSockets }) {
-      const isChat = (path) => path.startsWith('/ws/chat');
-      const page = await chrome.newPage({
-        blockedUrls,
-        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-        initScript: loggedIn(),
-      });
-      await page.goto(`${app}${BASE}/bot`);
-      const toggle = `document.querySelector('button[title="聊天助手"]')`;
-      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
-      await page.evaluate(`${toggle}.click()`);
-      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+      const page = await openChat(chrome, app, openSockets);
 
       // 与后端 ChatHandler 的顺序相同：start、content…、songs、end
       const card = { id: '186016', name: '晴天-e2e', artists: ['周杰伦'], album: '叶惠美', duration: 269000, coverUrl: '', hlsUrl: '', source: 'netease' };
@@ -2466,20 +2463,44 @@ const tests = [
     },
   },
   {
+    name: '聊天助手的重试：收到 start 后仍显示等待提示，超时后点重试只发 {retry:true}，用户消息不多出一条',
+    async run({ chrome, app, wsSend, wsMessages, openSockets }) {
+      const since = wsMessages.length;
+      const sent = () => wsMessages.slice(since).filter((m) => isChat(m.path)).map(({ path, ...m }) => JSON.stringify(m));
+      const page = await openChat(chrome, app, openSockets);
+      const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
+      await page.waitFor(`!!${input}`, '输入框渲染');
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: '来首稻香-e2e' });
+      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+      await until(() => sent().length === 1, '发出这条消息');
+
+      // 与后端 ChatHandler 相同：开始回复时先发 start，首段迟迟不到时依次发 slow、timeout
+      wsSend({ type: 'start' });
+      wsSend({ type: 'slow', content: 'AI正在思考中-e2e' });
+      wsSend({ type: 'timeout', content: '响应时间较长-e2e' });
+      const retry = `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '重试')`;
+      await page.waitFor(`!!${retry} && document.body.innerText.includes('响应时间较长-e2e')`, '收到 start 之后仍显示等待提示与重试按钮');
+      await page.evaluate(`${retry}.click()`);
+      await until(() => sent().length === 2, '点重试发出一条请求');
+      assert(sent()[1] === '{"retry":true}', `重试应只发 {"retry":true}，实际 ${sent()[1]}`);
+
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '重试后的回复-e2e' });
+      wsSend({ type: 'end' });
+      await page.waitFor(`document.body.innerText.includes('重试后的回复-e2e') && !${input}.disabled`, '显示重试后的回复，输入框恢复可用');
+      const count = (text) => page.evaluate(`document.body.innerText.split(${JSON.stringify(text)}).length - 1`);
+      assert(await count('来首稻香-e2e') === 1 && await count('重试后的回复-e2e') === 1,
+        `用户消息与回复应各出现一次，实际 ${await count('来首稻香-e2e')}、${await count('重试后的回复-e2e')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '离开聊天助手后不再连回聊天 WebSocket',
     async run({ chrome, app, wsOpened, openSockets }) {
-      const isChat = (path) => path.startsWith('/ws/chat');
       const before = wsOpened.filter(isChat).length;
-      const page = await chrome.newPage({
-        blockedUrls,
-        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-        initScript: loggedIn(),
-      });
-      await page.goto(`${app}${BASE}/bot`);
-      const toggle = `document.querySelector('button[title="聊天助手"]')`;
-      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
-      await page.evaluate(`${toggle}.click()`);
-      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+      const page = await openChat(chrome, app, openSockets);
 
       await openLibraryInApp(page); // 聊天助手随 Bot 页卸载
       await until(() => !openSockets().some(isChat), '断开聊天 WebSocket', 5000);

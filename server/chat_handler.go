@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -173,7 +175,23 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 	go h.pingLoop(conn, done)
 	defer close(done)
 
-	// Handle messages
+	// 读请求与回复分开：回复期间照样读连接，重试或下一条消息到达时才能取消还没回完的那次。
+	// 原来回复期间不读，重试要等前一次回完才被读到，再存一份同样的用户消息、再回一遍
+	requests := make(chan model.ChatMessageRequest)
+	go readChatRequests(conn, out, userID, requests)
+
+	var turn *chatTurn
+	for req := range requests {
+		turn = h.nextTurn(out, session, userID, req, turn)
+	}
+	if turn != nil {
+		<-turn.done // 连接断了：最后那次回复照旧回完、存进聊天记录
+	}
+}
+
+// readChatRequests 把用户发来的请求依次交给 requests，连接断开时关闭它；格式不对的请求直接回一条错误
+func readChatRequests(conn *websocket.Conn, out *chatConn, userID int64, requests chan<- model.ChatMessageRequest) {
+	defer close(requests)
 	for {
 		_, message, err := conn.ReadMessage()
 		if err != nil {
@@ -182,26 +200,58 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 					logger.Int64("userID", userID),
 					logger.ErrorField(err))
 			}
-			break
+			return
 		}
 
-		// Parse message
-		var msgReq model.ChatMessageRequest
-		if err := json.Unmarshal(message, &msgReq); err != nil {
+		var req model.ChatMessageRequest
+		if err := json.Unmarshal(message, &req); err != nil {
 			out.sendError("Invalid message format")
 			continue
 		}
-
-		if msgReq.Content == "" {
+		if req.Content == "" && !req.Retry {
 			out.sendError("Message content is required")
 			continue
 		}
-
-		// Process the message
-		h.handleChatMessage(out, session, userID, msgReq.Content)
-		// 读超时从处理完这条消息算起：处理期间（模型回复加搜歌，可能超过 pongWait）不读连接，pong 也就得不到处理
-		conn.SetReadDeadline(time.Now().Add(pongWait))
+		requests <- req
 	}
+}
+
+// errSuperseded 是一次回复被同一连接上更新的请求（重试或下一条消息）取代时的取消原因
+var errSuperseded = errors.New("回复被更新的请求取代")
+
+// chatTurn 是对一条用户消息的一次回复，在自己的协程里进行。同一条连接上同一时刻只有一次：
+// 下一次开始前，前一次的消息（连同首段超时提示）都已经发完
+type chatTurn struct {
+	content   string
+	userMsgID int64 // 存进聊天记录的那条用户消息；重试时沿用，不再存一份
+	cancel    context.CancelCauseFunc
+	done      chan struct{}
+	cutOff    bool // 被更新的请求取代，没有告诉用户这次回复结束（没发 end 或 error）；done 关闭后才能读
+}
+
+// nextTurn 取消还在进行的 prev 并等它退出，再按 req 开始下一次回复。
+// 重试时沿用 prev 的用户消息；prev 不存在或已经结束（用户已经收到 end 或 error）时重试什么也不做，返回 prev
+func (h *ChatHandler) nextTurn(conn *chatConn, session *model.ChatSession, userID int64, req model.ChatMessageRequest, prev *chatTurn) *chatTurn {
+	if prev != nil {
+		prev.cancel(errSuperseded)
+		<-prev.done
+	}
+	next := &chatTurn{content: req.Content}
+	if req.Retry {
+		if prev == nil || !prev.cutOff {
+			return prev
+		}
+		next.content, next.userMsgID = prev.content, prev.userMsgID
+	}
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	next.cancel, next.done = cancel, make(chan struct{})
+	go func() {
+		defer close(next.done)
+		defer cancel(nil)
+		next.cutOff = h.handleChatMessage(ctx, conn, session, userID, next)
+	}()
+	return next
 }
 
 // chatConn 串行化同一条连接上的写入：gorilla/websocket 同一时刻只允许一个写者（并发写会 panic），
@@ -243,23 +293,27 @@ func (h *ChatHandler) pingLoop(conn *websocket.Conn, done chan struct{}) {
 	}
 }
 
-// handleChatMessage 处理一条用户消息，按 start、content（若干段）、songs（有搜歌结果时）、end 的顺序回复。
+// handleChatMessage 回答 turn 的用户消息，按 start、content（若干段）、songs（有搜歌结果时）、end 的顺序回复。
 // 搜歌标签不发给用户；搜歌在回复结束后进行（标签按约定在回复末尾），歌曲卡片在 end 之前发出并随回复存进聊天记录。
-func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSession, userID int64, content string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+// 被更新的请求取代（ctx 以 errSuperseded 取消）时不存档、不收尾，返回 true
+func (h *ChatHandler) handleChatMessage(ctx context.Context, conn *chatConn, session *model.ChatSession, userID int64, turn *chatTurn) (cutOff bool) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 
-	userMsgID, err := h.chatRepo.CreateMessage(&model.ChatMessage{
-		SessionID: session.ID,
-		Role:      "user",
-		Content:   content,
-	})
-	if err != nil {
-		logger.Error("Failed to save user message",
-			logger.Int64("userID", userID),
-			logger.ErrorField(err))
-		conn.sendError("Failed to save message")
-		return
+	if turn.userMsgID == 0 {
+		id, err := h.chatRepo.CreateMessage(&model.ChatMessage{
+			SessionID: session.ID,
+			Role:      "user",
+			Content:   turn.content,
+		})
+		if err != nil {
+			logger.Error("Failed to save user message",
+				logger.Int64("userID", userID),
+				logger.ErrorField(err))
+			conn.sendError("Failed to save message")
+			return false
+		}
+		turn.userMsgID = id
 	}
 
 	// Get history for context
@@ -269,28 +323,34 @@ func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSessi
 			logger.Int64("sessionID", session.ID),
 			logger.ErrorField(err))
 		conn.sendError("Failed to load chat history")
-		return
+		return false
 	}
-
-	// Remove the current message from history (it's already in content)
-	if len(history) > 0 && history[len(history)-1].ID == userMsgID {
-		history = history[:len(history)-1]
-	}
+	// 这条用户消息另外作为本轮的提问发给模型
+	history = slices.DeleteFunc(history, func(m *model.ChatMessage) bool { return m.ID == turn.userMsgID })
 
 	conn.sendText("start", "")
 
 	firstChunkReceived := make(chan struct{})
 	var firstChunkOnce sync.Once
-	go h.timeoutWatcher(ctx, conn, firstChunkReceived)
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		h.timeoutWatcher(ctx, conn, firstChunkReceived)
+	}()
+	defer func() { cancel(); <-watcherDone }() // 超时提示不会晚于下一次回复的 start
 
 	var reply agent.Reply
-	err = h.musicAgent.ChatStream(ctx, history, content, func(chunk string) error {
+	err = h.musicAgent.ChatStream(ctx, history, turn.content, func(chunk string) error {
 		firstChunkOnce.Do(func() { close(firstChunkReceived) })
 		if visible := reply.Add(chunk); visible != "" {
 			return conn.sendText("content", visible)
 		}
 		return nil
 	})
+	if err != nil && errors.Is(context.Cause(ctx), errSuperseded) {
+		// 用户点了重试或发了下一条：这次回复作废，界面上已经换成下一次的了
+		return true
+	}
 	if err != nil {
 		logger.Error("Failed to get AI response",
 			logger.Int64("userID", userID),
@@ -301,7 +361,7 @@ func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSessi
 			conn.sendText("end", "")
 		}
 		conn.sendError("Failed to get AI response") // 原文带着 AI 接口地址与上游响应体，只记日志
-		return
+		return false
 	}
 
 	rest, query := reply.Finish()
@@ -320,6 +380,7 @@ func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSessi
 		logger.Int64("userID", userID),
 		logger.String("musicQuery", query),
 		logger.Int("songsCount", len(songs)))
+	return false
 }
 
 // saveReply 把助手的回复存进聊天记录；失败只记日志（用户已经收到了回复）

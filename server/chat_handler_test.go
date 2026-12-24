@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,17 @@ func (m *memoryChatRepo) last() model.ChatMessage {
 	return *m.messages[len(m.messages)-1]
 }
 
+// saved 按存入顺序列出聊天记录，每条写成 “角色:正文”
+func (m *memoryChatRepo) saved() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, msg := range m.messages {
+		out = append(out, msg.Role+":"+msg.Content)
+	}
+	return out
+}
+
 type recordingSearch struct {
 	mu      sync.Mutex
 	queries []string
@@ -82,9 +94,20 @@ type fakeModel struct {
 	chunks     []string      // 流式请求按段推送；为 nil 时流式请求返回 500
 	firstDelay time.Duration // 第一段之前等待多久
 	abort      bool          // 推完 chunks 后不发 [DONE]，直接断开（流中途失败）
+	stallFirst bool          // 第一个流式请求一直不回，直到调用方取消
 	whole      string        // 非流式请求的回复
 
 	nonStream atomic.Int32 // 收到的非流式请求数
+	streams   atomic.Int32 // 收到的流式请求数
+
+	mu         sync.Mutex
+	lastPrompt []model.OpenAIChatMessage // 最近一个请求发给模型的全部消息
+}
+
+func (f *fakeModel) prompt() []model.OpenAIChatMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastPrompt
 }
 
 func (f *fakeModel) serve(t *testing.T) string {
@@ -94,6 +117,9 @@ func (f *fakeModel) serve(t *testing.T) string {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		f.mu.Lock()
+		f.lastPrompt = req.Messages
+		f.mu.Unlock()
 		if !req.Stream {
 			f.nonStream.Add(1)
 			content, _ := json.Marshal(f.whole)
@@ -102,6 +128,10 @@ func (f *fakeModel) serve(t *testing.T) string {
 		}
 		if f.chunks == nil {
 			http.Error(w, "stream not supported", http.StatusInternalServerError)
+			return
+		}
+		if f.streams.Add(1) == 1 && f.stallFirst {
+			<-r.Context().Done()
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -132,6 +162,16 @@ type chatReceived struct {
 // chatOnce 连上 /ws/chat 发一条消息，收集回复直到收到类型为 until 的消息
 func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingSearch, tune func(*ChatHandler), until string) chatReceived {
 	t.Helper()
+	conn := dialChat(t, llm, repo, music, tune)
+	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "来首稻香"}); err != nil {
+		t.Fatal(err)
+	}
+	return readChatUntil(t, conn, until)
+}
+
+// dialChat 起一个 ChatHandler 并连上它的 /ws/chat，连接随测试结束关闭
+func dialChat(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingSearch, tune func(*ChatHandler)) *websocket.Conn {
+	t.Helper()
 	tokens := auth.NewTokens("test-secret")
 	token, err := tokens.Issue(7, "erin")
 	if err != nil {
@@ -149,11 +189,13 @@ func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordi
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "来首稻香"}); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
 
+// readChatUntil 收集连接上的回复，直到收到类型为 until 的消息
+func readChatUntil(t *testing.T, conn *websocket.Conn, until string) chatReceived {
+	t.Helper()
 	var got chatReceived
 	var text strings.Builder
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -271,5 +313,72 @@ func TestChatSlowHintSharesTheConnection(t *testing.T) {
 
 	if len(got.types) < 2 || got.types[1] != "slow" || got.text != "终于想好了" {
 		t.Fatalf("应先收到 slow 提示再收到回复，实际消息 %v、正文 %q", got.types, got.text)
+	}
+}
+
+// 首段回复迟迟不到、用户点了重试：服务端取消原来那次，重新回答同一条用户消息。
+// 用户只收到一份回复，聊天记录里这条用户消息只有一份，发给模型的上下文里它也只出现一次
+func TestChatRetryReplacesTheStalledReply(t *testing.T) {
+	llm := &fakeModel{chunks: []string{"重试后的回复"}, stallFirst: true}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
+	conn := dialChat(t, llm, repo, music, func(h *ChatHandler) { h.hardTimeout = 20 * time.Millisecond })
+
+	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "来首稻香"}); err != nil {
+		t.Fatal(err)
+	}
+	readChatUntil(t, conn, "timeout")
+	if err := conn.WriteJSON(model.ChatMessageRequest{Retry: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := readChatUntil(t, conn, "end")
+
+	if got.text != "重试后的回复" || got.types[0] != "start" {
+		t.Fatalf("重试后应收到 start 开头的新回复，实际消息 %v、正文 %q", got.types, got.text)
+	}
+	assertNoMoreChat(t, conn)
+	if want := []string{"user:来首稻香", "assistant:重试后的回复"}; !slices.Equal(repo.saved(), want) {
+		t.Fatalf("聊天记录应为 %q，实际 %q", want, repo.saved())
+	}
+	asked := 0
+	for _, m := range llm.prompt() {
+		if m.Content == "来首稻香" {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Fatalf("重试发给模型的上下文里这条用户消息应只出现一次，实际 %d 次：%+v", asked, llm.prompt())
+	}
+}
+
+// 回复已经收完再发重试（与 end 擦肩而过）：什么也不做，不再回一遍、不再存
+func TestChatRetryAfterReplyEndedDoesNothing(t *testing.T) {
+	llm := &fakeModel{chunks: []string{"已经回完了"}}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
+	conn := dialChat(t, llm, repo, music, nil)
+
+	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "来首稻香"}); err != nil {
+		t.Fatal(err)
+	}
+	readChatUntil(t, conn, "end")
+	if err := conn.WriteJSON(model.ChatMessageRequest{Retry: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertNoMoreChat(t, conn)
+	if n := llm.streams.Load(); n != 1 {
+		t.Fatalf("回复结束后的重试不应再请求模型，实际流式请求 %d 次", n)
+	}
+	if want := []string{"user:来首稻香", "assistant:已经回完了"}; !slices.Equal(repo.saved(), want) {
+		t.Fatalf("聊天记录应为 %q，实际 %q", want, repo.saved())
+	}
+}
+
+// assertNoMoreChat 检查连接上 300ms 内没有再来消息
+func assertNoMoreChat(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	var msg map[string]any
+	if err := conn.ReadJSON(&msg); err == nil {
+		t.Fatalf("不应再收到消息，实际收到 %v", msg)
 	}
 }
