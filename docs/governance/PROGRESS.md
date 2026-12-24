@@ -4673,3 +4673,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 重试中途换歌的路径没有单独写 e2e。它走现有的 `superseded` 判断：等待被中止后抛错，`catch` 里看到已被取代就直接返回。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 86/86。本批不改 Go。
+
+## 批次 136：往房间加歌只走 HTTP，按服务端结果提示（2026-12-25）
+
+**问题**（新发现，看 T-WEB-69 时复核）：`RoomContext` 有两条往房间歌单加歌的路：
+- `addSong(track)`：经 WebSocket 发 `song_add`，发出就算完，没有结果。
+  - 用在房间聊天的搜歌卡片与房间歌单的搜索框；
+  - 两处都在发出后立刻提示“已添加…”。服务端加不进去时（如 Redis 出错），`HandleMessage` 只写日志，前端照样说已添加。
+- `addSongToRoom(roomId, track)`：经 `POST /api/rooms/{id}/playlist`，返回是否成功，曲库页与收藏页的“加到房间”用它。
+- 房间聊天卡片的加号 `title` 写的是“添加到播放列表”，实际加进的是房间歌单。
+
+**改动**：
+- 删掉 `RoomContext.addSong`，加歌只剩 `addSongToRoom`，注释说明原因。
+- `RoomChat`：卡片的加号改调 `handleAddToRoom`，用 `addSongToRoom(currentRoom.id, …)`。成功提示“已添加《歌名》到房间歌单”，失败提示“添加《歌名》失败，请重试”。`title` 改为“添加到房间歌单”。
+- `RoomPlaylist`：搜索框里加歌同样等服务端的结果。失败时提示，并留在搜索框里可以重试；成功时与原来一样关闭搜索框。
+- 服务端的 WebSocket `song_add` 分支暂时保留，给批次 136 之前打开的页面用。登记 T-ROOM-12，等旧页面刷新后删掉。
+- T-WEB-69（两份歌曲卡片）补记：行为已经一致，都是等结果再提示，剩下的只是样式取舍。
+
+**测试**：
+- “房间歌单的时长是秒…”改为检查 `POST /api/rooms/123456/playlist` 的请求体：时长 240 秒，`songId` 带 `netease_` 前缀。另外检查两点：
+  - 出现“已添加《four-minutes》到房间歌单”；
+  - 没有再发 WebSocket 的 `song_add`。
+- 新 e2e “房间聊天里的搜歌卡片加进房间歌单失败…”：加歌接口 POST 回 500，应提示“添加《cannot-add》失败，请重试”，不出现“已添加”。
+- 换回旧的 `RoomChat`、`RoomPlaylist`、`RoomContext` 复跑，按钮选择器临时换回旧的 `title`，两条都失败：
+  - 前者：“等待超时（10000ms）：加进房间歌单”，旧代码不发 HTTP；
+  - 后者：“等待超时（10000ms）：服务端拒绝后提示失败”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 87/87。本批不改 Go。

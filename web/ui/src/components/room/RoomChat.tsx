@@ -20,7 +20,7 @@ interface ChatMessage {
 
 const RoomChat: React.FC = () => {
   const { currentUser, authToken } = useAuth();
-  const { sendMessage, isConnected, currentRoom, addSong } = useRoom();
+  const { sendMessage, isConnected, currentRoom, addSongToRoom } = useRoom();
   const { playTrack } = usePlayer();
   const { addToast } = useToast();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -134,10 +134,13 @@ const RoomChat: React.FC = () => {
     }
   };
 
-  // 添加到房间歌单（经 WebSocket，服务端随后把新歌单发给所有人），不影响个人播放列表
-  const handleAddToPlaylist = (song: SongCardData) => {
-    addSong(songCardToTrack(song));
-    addToast({ type: 'success', message: '已添加到房间歌单', duration: 2000 });
+  // 添加到房间歌单（服务端随后把新歌单发给所有人），不影响个人播放列表；按服务端的结果提示
+  const handleAddToRoom = async (song: SongCardData) => {
+    if (!currentRoom) return;
+    const added = await addSongToRoom(currentRoom.id, songCardToTrack(song));
+    addToast(added
+      ? { type: 'success', message: `已添加《${song.name}》到房间歌单`, duration: 2000 }
+      : { type: 'error', message: `添加《${song.name}》失败，请重试`, duration: 3000 });
   };
 
   // 处理回车发送
@@ -197,9 +200,9 @@ const RoomChat: React.FC = () => {
             <PlayCircle className="h-3 w-3 text-cyber-bg" />
           </button>
           <button
-            onClick={() => handleAddToPlaylist(song)}
+            onClick={() => handleAddToRoom(song)}
             className="p-1.5 rounded-full bg-cyber-primary/20 hover:bg-cyber-primary/40 transition-all"
-            title="添加到播放列表"
+            title="添加到房间歌单"
           >
             <Plus className="h-3 w-3 text-cyber-primary" />
           </button>

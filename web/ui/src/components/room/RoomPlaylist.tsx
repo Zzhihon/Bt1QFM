@@ -20,7 +20,7 @@ import { formatDuration } from '../../utils/duration';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
-  const { playlist, myMember, isOwner, addSong, removeSong, reorderPlaylist } = useRoom();
+  const { currentRoom, playlist, myMember, isOwner, addSongToRoom, removeSong, reorderPlaylist } = useRoom();
   const { playRoomItem, playerState } = usePlayer();
   const [showAddModal, setShowAddModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -96,10 +96,11 @@ const RoomPlaylist: React.FC = () => {
     }
   };
 
-  // 添加歌曲到歌单
-  const handleAddSong = (song: any) => {
+  // 添加歌曲到歌单：按服务端的结果提示，失败时留在搜索框里可以重试
+  const handleAddSong = async (song: any) => {
+    if (!currentRoom) return;
     // 搜索结果：artists 是字符串数组，时长是毫秒，封面已补查过
-    addSong({
+    const added = await addSongToRoom(currentRoom.id, {
       id: song.id,
       source: 'netease',
       position: 0,
@@ -108,6 +109,10 @@ const RoomPlaylist: React.FC = () => {
       coverArtPath: song.picUrl || '',
       duration: (song.duration || 0) / 1000,
     });
+    if (!added) {
+      addToast({ type: 'error', message: `添加 "${song.name}" 失败，请重试`, duration: 3000 });
+      return;
+    }
     addToast({ type: 'success', message: `已添加 "${song.name}"`, duration: 2000 });
     setShowAddModal(false);
     setSearchQuery('');

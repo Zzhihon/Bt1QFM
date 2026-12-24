@@ -1723,24 +1723,47 @@ const tests = [
     },
   },
   {
-    name: '房间歌单的时长是秒：聊天里的搜歌卡片（毫秒）加进房间时换算成秒，歌单与卡片都显示 4:00',
+    name: '房间歌单的时长是秒：聊天里的搜歌卡片（毫秒）经 HTTP 加进房间时换算成秒，按结果提示，歌单与卡片都显示 4:00',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
       const since = wsMessages.length;
       const fourMinutes = { id: '186016', name: 'four-minutes', artists: ['e2e'], album: '', duration: 240000, coverUrl: '', hlsUrl: '', source: 'netease' };
       wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'four', songs: [fourMinutes] } });
       await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '搜歌卡片按毫秒显示成 4:00');
-      await page.evaluate(`document.querySelector('button[title="添加到播放列表"]').click()`);
-      await until(() => sentOfType(wsMessages.slice(since), 'song_add').length > 0, '加进房间歌单');
-      const [added] = sentOfType(wsMessages.slice(since), 'song_add');
-      assert(added.data.duration === 240, `加进房间歌单的时长应为 240 秒，实际 ${added.data.duration}`);
-      assert(added.data.songId === 'netease_186016', `加进房间歌单的 songId 应带来源前缀，实际 ${added.data.songId}`);
+      await page.evaluate(`document.querySelector('button[title="添加到房间歌单"]').click()`);
+      const isAdd = (r) => r.method === 'POST' && new URL(r.url).pathname === `/api/rooms/${ROOM_ID}/playlist`;
+      await until(() => page.requests.some(isAdd), '加进房间歌单');
+      const added = JSON.parse(page.requests.find(isAdd).postData);
+      assert(added.duration === 240, `加进房间歌单的时长应为 240 秒，实际 ${added.duration}`);
+      assert(added.songId === 'netease_186016', `加进房间歌单的 songId 应带来源前缀，实际 ${added.songId}`);
+      await page.waitFor(`document.body.innerText.includes('已添加《four-minutes》到房间歌单')`, '服务端加入成功后提示');
+      assert(sentOfType(wsMessages.slice(since), 'song_add').length === 0, '加歌只走 HTTP，不应再经 WebSocket 发 song_add');
 
-      wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, { ...added.data, position: ROOM_PLAYLIST.length, addedBy: 2, addedAt: Date.now() }] });
+      wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, { ...added, position: ROOM_PLAYLIST.length, addedBy: 2, addedAt: Date.now() }] });
       // 窄屏下聊天与歌单是两个标签页：切到歌单
       await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
       await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '房间歌单里这首歌显示 4:00');
       assert(!(await page.evaluate(`document.body.innerText.includes('4000:00')`)), '不应把毫秒当秒显示');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间聊天里的搜歌卡片加进房间歌单失败：提示失败，不提示已添加',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        responses: [{
+          urlPattern: `*/api/rooms/${ROOM_ID}/playlist`,
+          status: (_, method) => (method === 'POST' ? 500 : 200),
+          body: (_, method) => (method === 'POST' ? { error: '添加歌曲失败' } : ROOM_PLAYLIST),
+        }],
+      });
+      const card = { id: '186017', name: 'cannot-add', artists: ['e2e'], album: '', duration: 30000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'x', songs: [card] } });
+      await page.waitFor(`document.body.innerText.includes('cannot-add')`, '聊天里显示搜歌卡片');
+      await page.evaluate(`document.querySelector('button[title="添加到房间歌单"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('添加《cannot-add》失败，请重试')`, '服务端拒绝后提示失败');
+      assert(!(await page.evaluate(`document.body.innerText.includes('已添加')`)), '加入失败时不应提示已添加');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

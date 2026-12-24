@@ -51,8 +51,8 @@ interface RoomContextType {
   switchMode: (mode: 'chat' | 'listen') => Promise<boolean>;
 
   // 歌单操作
-  // 把一首歌加进房间歌单（转换见 trackToRoomSong）：addSong 经 WebSocket 加进当前房间，addSongToRoom 经 HTTP 加进指定房间
-  addSong: (track: Track) => void;
+  // 把一首歌加进房间歌单（转换见 trackToRoomSong），返回服务端是否加入成功；服务端随后把新歌单广播给全房间。
+  // 只走 HTTP：原来当前房间经 WebSocket 的 song_add 发出就算成功，加不进去也提示“已添加”（批次 136）
   addSongToRoom: (roomId: string, track: Track) => Promise<boolean>;
   removeSong: (item: RoomPlaylistItem) => void;
   reorderPlaylist: (fromIndex: number, toIndex: number) => void; // 拖拽排序歌单
@@ -763,15 +763,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [authToken, currentRoom, resetRoom]);
 
   // 歌单操作
-  const addSong = useCallback((track: Track) => {
-    const song = trackToRoomSong(track);
-    if (!song) {
-      console.error('[RoomContext] addSong: 这首歌没有 ID', track);
-      return;
-    }
-    sendWSMessage('song_add', song);
-  }, [sendWSMessage]);
-
   // 删歌与拖拽排序都带上这首歌的 songId：发出时看到的歌单若已被别人改过、这个位置上已是另一首，服务端不动
   const removeSong = useCallback((item: RoomPlaylistItem) => {
     sendWSMessage('song_del', { position: item.position, songId: item.songId });
@@ -968,7 +959,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     leaveRoom,
     disbandRoom,
     switchMode,
-    addSong,
     addSongToRoom,
     removeSong,
     reorderPlaylist,
