@@ -3715,3 +3715,36 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 把旧的 `chat_handler.go` 放回，检查报出 3 处（91、113、131 行）后失败；换回新文件后通过。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 73/73。
+
+## 批次 97：上传的音频在回应前交给流处理器，不再整份复制进内存；表单解析去掉竞速（2026-12-24）
+
+**问题**（T-REL-21，P3，批次 79 之后的后端扫描发现，本批核实）：
+- `UploadTrackHandler` 在 goroutine 里调用 `r.ParseMultipartForm`，用 `select` 与 5 分钟的 `parseCtx` 赛跑：
+  - 服务端 `ReadTimeout` 也是 300 秒，而且更早开始计时，超时总是先以 i/o timeout 从解析返回；
+  - 客户端断开时 `parseCtx` 先结束，handler 返回，goroutine 却还在读请求体（net/http 不允许 handler 返回后再用 Request）。
+- `ParseMultipartForm` 的内存上限设成 `MaxFileSize`（100 MB），注释写着“设置较大的内存限制来处理大文件”，其实是让整个文件留在内存。回应后又整份复制进 `bytes.Buffer`，再起 goroutine 调用 `startTrackStream`，后者再写一次临时文件。单个上传最多同时占约 200 MB 内存，5 个并发约 1 GB。
+- 先回 201 再处理：临时文件写不进去之类的失败，客户端早已收到“上传成功”。
+- `UploadTracksToAlbumHandler` 是同一套“复制进缓冲区 + goroutine + 写状态”的另一份拷贝，还算出一个 `fileExt` 不用。
+- `UploadConfig.UploadTimeout` 只给那段赛跑用。
+
+**改动**：
+- 直接 `r.ParseMultipartForm(uploadFormMemory)`。新常量 `uploadFormMemory = 32 << 20`，专辑上传原来就是这个值，两处共用；文件超出的部分由 net/http 写进临时文件。
+- 原来的三类错误判断（网络、过大、其他）保留。删除 `UploadTimeout`。
+- `startTrackStream` 一并按结果把曲目状态写成 `completed` / `failed`。原来的逻辑移进 `streamTrack`，两个上传入口不再各写一份状态。
+- 两个入口都在回应之前同步调用它：写临时文件是本机拷贝，转码仍在流处理器的后台进行。
+  - 曲库上传失败时回 500。
+  - 专辑上传里处理失败的那首不加进专辑。原来是加进去、状态为 failed、放不出来。
+- 删除 `bytes.Buffer` 二次缓冲、两个 goroutine 与专辑上传里没用的 `fileExt`。
+- 状态的含义（交给流处理器即写 `completed`，并不等转码完成）没有变，仍归 T-REL-08。
+
+**测试**（`server/track_stream_test.go`）：
+- `TestUploadedTrackIsHandedToStreamBeforeResponse`：经 `UploadTrackHandler` 上传，回 201 时播放列表地址与 `completed` 状态都已写好。
+- `TestUploadReportsAudioProcessingFailure`：临时目录不存在时回 500，曲目记为 `failed`。
+- `TestUploadedTrackStreamIsAddressedByTrackID` 增加状态断言。测试替身 `recordingTrackRepo` 增加 `CreateTrack` 与 `UpdateTrackStatus`。
+
+**验证**（本机 macOS）：
+- 旧代码回放：三条用例放到旧的 `track_handlers.go`、`album_handler.go` 上都失败：
+  - 状态为空；
+  - 回应时地址与状态都没写；
+  - 处理失败仍回 201。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（含 `go test -race`），e2e 73/73。

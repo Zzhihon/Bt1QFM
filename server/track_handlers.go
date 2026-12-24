@@ -95,7 +95,6 @@ type UploadConfig struct {
 	MaxFileSize   int64
 	AllowedTypes  []string
 	MaxConcurrent int
-	UploadTimeout time.Duration
 }
 
 // DefaultUploadConfig 返回默认的上传配置
@@ -110,9 +109,12 @@ func DefaultUploadConfig() *UploadConfig {
 			"audio/mp4", // M4A
 		},
 		MaxConcurrent: 5,
-		UploadTimeout: 5 * time.Minute,
 	}
 }
+
+// uploadFormMemory 是解析上传表单时留在内存里的上限，文件超出的部分写进临时文件。
+// 曲目原来按 MaxFileSize（100 MB）整份留在内存，再复制一份进 bytes.Buffer：5 个并发上传最多占 1 GB 内存
+const uploadFormMemory = 32 << 20
 
 // uploadSemaphore 用于控制并发上传
 var uploadSemaphore = make(chan struct{}, DefaultUploadConfig().MaxConcurrent)
@@ -162,67 +164,45 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	userID := caller.UserID
 	logger.Info("获取用户信息成功", logger.Int64("userId", userID))
 
-	// 解析表单 - 增加超时和错误处理
+	// 解析表单
 	parseStart := time.Now()
 	logger.Info("开始解析表单",
 		logger.Int64("contentLength", r.ContentLength),
 		logger.String("contentType", r.Header.Get("Content-Type")))
 
-	// 创建带超时的上下文
-	parseCtx, cancel := context.WithTimeout(r.Context(), config.UploadTimeout)
-	defer cancel()
-
-	// 使用通道来处理解析操作，以便能够应用超时
-	parseResult := make(chan error, 1)
-	go func() {
-		// 设置较大的内存限制来处理大文件
-		err := r.ParseMultipartForm(config.MaxFileSize)
-		parseResult <- err
-	}()
-
-	// 等待解析完成或超时
-	select {
-	case err := <-parseResult:
-		if err != nil {
-			// 检查是否是网络相关错误
-			if strings.Contains(err.Error(), "i/o timeout") ||
-				strings.Contains(err.Error(), "read tcp") ||
-				strings.Contains(err.Error(), "connection reset") {
-				logger.Error("网络连接问题导致表单解析失败",
-					logger.ErrorField(err),
-					logger.String("remoteAddr", r.RemoteAddr),
-					logger.Int64("contentLength", r.ContentLength),
-					logger.Duration("parseTime", time.Since(parseStart)))
-				http.Error(w, "Network connection issue. Please check your connection and try again.", http.StatusRequestTimeout)
-				return
-			}
-
-			// 检查是否是请求体过大的问题
-			if strings.Contains(err.Error(), "request body too large") ||
-				strings.Contains(err.Error(), "multipart message too large") {
-				logger.Error("请求体过大导致表单解析失败",
-					logger.ErrorField(err),
-					logger.Int64("contentLength", r.ContentLength),
-					logger.Int64("maxSize", config.MaxFileSize))
-				http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", config.MaxFileSize>>20), http.StatusRequestEntityTooLarge)
-				return
-			}
-
-			logger.Error("解析表单失败",
+	// 文件超过 uploadFormMemory 的部分由 net/http 写进临时文件，handler 返回后自动删除。
+	// 读请求体受服务端 ReadTimeout（300 秒）约束，超时以 i/o timeout 错误返回
+	if err := r.ParseMultipartForm(uploadFormMemory); err != nil {
+		// 检查是否是网络相关错误
+		if strings.Contains(err.Error(), "i/o timeout") ||
+			strings.Contains(err.Error(), "read tcp") ||
+			strings.Contains(err.Error(), "connection reset") {
+			logger.Error("网络连接问题导致表单解析失败",
 				logger.ErrorField(err),
 				logger.String("remoteAddr", r.RemoteAddr),
 				logger.Int64("contentLength", r.ContentLength),
 				logger.Duration("parseTime", time.Since(parseStart)))
-			http.Error(w, "Failed to parse upload form. Please check your file and try again.", http.StatusBadRequest)
+			http.Error(w, "Network connection issue. Please check your connection and try again.", http.StatusRequestTimeout)
 			return
 		}
-	case <-parseCtx.Done():
-		logger.Error("表单解析超时",
+
+		// 检查是否是请求体过大的问题
+		if strings.Contains(err.Error(), "request body too large") ||
+			strings.Contains(err.Error(), "multipart message too large") {
+			logger.Error("请求体过大导致表单解析失败",
+				logger.ErrorField(err),
+				logger.Int64("contentLength", r.ContentLength),
+				logger.Int64("maxSize", config.MaxFileSize))
+			http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", config.MaxFileSize>>20), http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		logger.Error("解析表单失败",
+			logger.ErrorField(err),
 			logger.String("remoteAddr", r.RemoteAddr),
 			logger.Int64("contentLength", r.ContentLength),
-			logger.Duration("timeout", config.UploadTimeout),
-			logger.Duration("elapsed", time.Since(parseStart)))
-		http.Error(w, "Upload timeout. Please try with a smaller file or check your connection.", http.StatusRequestTimeout)
+			logger.Duration("parseTime", time.Since(parseStart)))
+		http.Error(w, "Failed to parse upload form. Please check your file and try again.", http.StatusBadRequest)
 		return
 	}
 
@@ -379,43 +359,36 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Int64("trackId", trackID),
 		logger.Duration("耗时", time.Since(dbStart)))
 
-	// 立即返回响应
+	// 先交给流处理器再回应：multipart 的文件在 handler 返回后由 net/http 删除。
+	// 写临时文件是本机拷贝，转码在流处理器的后台进行，不拖慢回应
+	if err := h.startTrackStream(trackID, trackFile); err != nil {
+		logger.Error("处理上传的音频失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+		http.Error(w, "Failed to process audio file", http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"message": "Track upload started",
 		"trackId": trackID,
 		"track":   newTrack,
 	})
-
-	// 将文件内容读取到缓冲区，避免文件关闭后无法读取
-	fileBuffer := &bytes.Buffer{}
-	if _, err := io.Copy(fileBuffer, trackFile); err != nil {
-		logger.Error("读取文件到缓冲区失败",
-			logger.ErrorField(err),
-			logger.Int64("trackId", trackID))
-		h.trackRepo.UpdateTrackStatus(trackID, "failed")
-		return
-	}
-
-	// 启动异步处理
-	go func() {
-		// 处理音频文件上传
-		if err := h.startTrackStream(trackID, fileBuffer); err != nil {
-			logger.Error("异步处理音频文件失败",
-				logger.ErrorField(err),
-				logger.Int64("trackId", trackID))
-			// 更新track状态为失败
-			h.trackRepo.UpdateTrackStatus(trackID, "failed")
-			return
-		}
-		// 更新track状态为完成
-		h.trackRepo.UpdateTrackStatus(trackID, "completed")
-	}()
 }
 
 // startTrackStream 把上传的音频写入临时文件，交给流处理器在后台转码（它在转码结束后删除临时文件），
-// 并记下曲目的播放列表地址。流按曲目 ID 存放，地址只由 model.LocalStream 派生；
-// 曲库上传与专辑上传共用这一处。
+// 记下曲目的播放列表地址，并按结果把曲目状态写成 completed 或 failed（状态的含义见 T-REL-08）。
+// 流按曲目 ID 存放，地址只由 model.LocalStream 派生；曲库上传与专辑上传共用这一处，都在 handler 返回前调用
 func (h *APIHandler) startTrackStream(trackID int64, audio io.Reader) error {
+	err := h.streamTrack(trackID, audio)
+	status := "completed"
+	if err != nil {
+		status = "failed"
+	}
+	if statusErr := h.trackRepo.UpdateTrackStatus(trackID, status); statusErr != nil {
+		logger.Error("更新曲目状态失败", logger.ErrorField(statusErr), logger.Int64("trackId", trackID), logger.String("status", status))
+	}
+	return err
+}
+
+func (h *APIHandler) streamTrack(trackID int64, audio io.Reader) error {
 	tempFile, err := os.CreateTemp("", "upload-*")
 	if err != nil {
 		return fmt.Errorf("创建临时文件失败: %w", err)

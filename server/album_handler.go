@@ -1,9 +1,7 @@
 package server
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -66,7 +64,7 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	userID := caller.UserID
 
 	// 解析multipart表单
-	err := r.ParseMultipartForm(32 << 20) // 32MB
+	err := r.ParseMultipartForm(uploadFormMemory)
 	if err != nil {
 		http.Error(w, "Failed to parse form", http.StatusBadRequest)
 		return
@@ -108,12 +106,6 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 			Source: "album",      // 标记来源为专辑
 		}
 
-		// 生成安全的文件名（与UploadTrackHandler保持完全一致）
-		fileExt := filepath.Ext(fileHeader.Filename)
-		if fileExt == "" {
-			fileExt = ".mp3" // 默认扩展名
-		}
-
 		// 保存track到数据库
 		trackID, err := h.trackRepo.CreateTrack(track)
 		if err != nil {
@@ -121,31 +113,11 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 			return
 		}
 
-		// 将文件内容读取到缓冲区，避免文件关闭后无法读取
-		fileBuffer := &bytes.Buffer{}
-		if _, err := io.Copy(fileBuffer, file); err != nil {
-			logger.Error("读取文件到缓冲区失败",
-				logger.ErrorField(err),
-				logger.Int64("trackId", trackID))
-			h.trackRepo.UpdateTrackStatus(trackID, "failed")
+		// 在 handler 返回前交给流处理器（multipart 的文件随后被删除），处理失败的曲目不加进专辑
+		if err := h.startTrackStream(trackID, file); err != nil {
+			logger.Error("处理上传的音频失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 			continue
 		}
-
-		// 启动异步处理
-		go func(trackID int64, fileBuffer *bytes.Buffer) {
-			// 处理音频文件流处理
-			if err := h.startTrackStream(trackID, fileBuffer); err != nil {
-				logger.Error("异步流处理失败",
-					logger.ErrorField(err),
-					logger.Int64("trackId", trackID))
-				// 更新track状态为失败
-				h.trackRepo.UpdateTrackStatus(trackID, "failed")
-				return
-			}
-			// 更新track状态为完成
-			h.trackRepo.UpdateTrackStatus(trackID, "completed")
-		}(trackID, fileBuffer)
-
 		trackIDs = append(trackIDs, trackID)
 	}
 
