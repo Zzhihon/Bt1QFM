@@ -1,26 +1,9 @@
 package plugin
 
-// PluginSong 插件统一的歌曲结构
-// 用于跨模块传递歌曲信息
-type PluginSong struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Artists  []string `json:"artists"`
-	Album    string   `json:"album"`
-	Duration int      `json:"duration"` // 毫秒
-	CoverURL string   `json:"coverUrl"`
-	HLSURL   string   `json:"hlsUrl,omitempty"`
-	Source   string   `json:"source"` // "netease", "qq", "spotify" 等
-}
+import "Bt1QFM/model"
 
-// MusicPlugin 音乐插件接口
-// 定义音乐搜索、播放等统一操作
+// MusicPlugin 是 AI 推荐用的音乐来源：按搜索词返回歌曲卡片
 type MusicPlugin interface {
-	// Search 搜索歌曲
-	// query: 搜索关键词
-	// limit: 返回数量限制
-	Search(query string, limit int) ([]PluginSong, error)
-
-	// GetDetail 获取歌曲详情
-	GetDetail(songID string) (*PluginSong, error)
+	// Search 按 query 搜索，最多返回 limit 张歌曲卡片
+	Search(query string, limit int) ([]model.SongCard, error)
 }

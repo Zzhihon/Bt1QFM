@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
@@ -193,6 +194,53 @@ func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseS
 		}
 	}
 	return searchResult, nil
+}
+
+// SearchSongCards 搜索歌曲，返回最多 limit 张歌曲卡片（房间里的 /netease 搜歌与 AI 推荐共用）。
+// 搜索结果里的专辑封面不总是准确，用一次批量详情查询换成详情里的封面；详情查询失败时沿用搜索结果的封面。
+func (c *Client) SearchSongCards(keyword string, limit int) ([]model.SongCard, error) {
+	result, err := c.SearchSongs(keyword, limit, 0)
+	if err != nil || len(result.Songs) == 0 {
+		return nil, err
+	}
+
+	ids := make([]int64, len(result.Songs))
+	for i, song := range result.Songs {
+		ids[i] = song.ID
+	}
+	covers := make(map[int64]string, len(ids))
+	details, err := c.GetSongDetails(ids)
+	if err != nil {
+		logger.Warn("批量查询歌曲详情失败，使用搜索结果里的封面", logger.String("keyword", keyword), logger.ErrorField(err))
+	}
+	for _, detail := range details {
+		if detail.Album.PicURL != "" {
+			covers[detail.ID] = detail.Album.PicURL
+		}
+	}
+
+	cards := make([]model.SongCard, len(result.Songs))
+	for i, song := range result.Songs {
+		artists := make([]string, len(song.Artists))
+		for j, artist := range song.Artists {
+			artists[j] = artist.Name
+		}
+		cover, ok := covers[song.ID]
+		if !ok {
+			cover = song.Album.PicURL
+		}
+		cards[i] = model.SongCard{
+			ID:       strconv.FormatInt(song.ID, 10),
+			Name:     song.Name,
+			Artists:  artists,
+			Album:    song.Album.Name,
+			Duration: song.Duration,
+			CoverURL: cover,
+			HLSURL:   model.NeteaseStream(song.ID).PlaylistURL(),
+			Source:   "netease",
+		}
+	}
+	return cards, nil
 }
 
 // GetDynamicCover 获取歌曲动态封面的视频地址；歌曲没有动态封面时返回空串

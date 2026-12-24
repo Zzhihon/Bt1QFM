@@ -2702,3 +2702,56 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 两条 archtest 规则用改动前的测试文件重跑，仍报出 6 处。
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。审查前也跑过一次，同样退出码 0，e2e 61/61。
+
+## 批次 66：搜歌生成歌曲卡片只剩一份实现，封面一次批量查齐（2026-12-24）
+
+**问题**（T-NET-04，P2）："搜歌 → 转成歌曲卡片 → 逐首查详情换封面"写了两份：
+- 房间的 `/netease` 命令：`core/room/manager.go` 的 `handleNeteaseSearch` 直接调 `netease.Client`。搜 3 首时上游请求 1 + 3 = 4 次。
+- AI 推荐：`server/chat_handler.go` 的 `convertToSongCardsWithDetail` 经 `plugin.MusicPlugin` 调。中间多一层 `plugin.PluginSong`，它与 `model.SongCard` 字段完全相同，先转成它再转回卡片。查封面用的 `MusicPlugin.GetDetail` 与 `MusicAgent.GetMusicPlugin` 只为这一处存在。
+- 批量接口 `GetSongDetails` 已经存在，两处都没用。
+
+**改动**：
+- `core/netease`：新增 `SearchSongCards(keyword, limit)`，是唯一的实现。
+  - 先搜索一次，再用一次 `GetSongDetails` 查齐封面。
+  - 详情里有封面就用详情的；详情里没有这首、没有封面，或详情查询失败，都沿用搜索结果的封面。
+  - 详情查询失败时新增一条 `Warn`，原来两处都是悄悄忽略。
+- 房间：`handleNeteaseSearch` 改用 `SearchSongCards(keyword, 3)`，上游请求从 4 次降到 2 次。
+- AI 推荐：
+  - `MusicPlugin.Search` 直接返回 `[]model.SongCard`，`NeteasePlugin.Search` 只是转调 `SearchSongCards`；
+  - `searchSongCards` 取第一张卡片；
+  - 删除 `PluginSong`、`MusicPlugin.GetDetail`、`NeteasePlugin.GetDetail`、`MusicAgent.GetMusicPlugin`、`convertToSongCardsWithDetail`；
+  - 上游请求仍是 2 次（只搜 1 首）。
+- 对外不变：
+  - 房间 `song_search` 消息的 `SongCardData`，仍是数字 `id`；
+  - 存库的 `SongCardList`；
+  - 聊天的 `songs` 消息；
+  - `/api/netease/*` 接口。
+- archtest 新规则 `TestSongCardsBuiltOnlyBySearch`：`model.SongCard` 字面量只许出现在 `core/netease/song.go`。用改动前的代码跑，报出 `core/room/manager.go` 与 `server/chat_handler.go` 两处。
+
+**测试**：
+- 新用例 `TestSearchSongCardsLooksUpCoversInOneBatch`：上游替身的 `/song/detail` 打乱顺序，缺一首，另有一首没有封面。用例检查以下几点：
+  - 上游只请求搜索 1 次、详情 1 次，详情的 `ids=1,2,3`；
+  - 卡片的 ID、歌手、专辑、时长、封面、流地址、来源逐字段相等；
+  - 详情返回 502 时搜索仍成功，所有封面沿用搜索结果。
+- 聊天的替身插件改为直接返回带封面的卡片。封面规则改由上面的用例负责。
+
+**变异**（4 个全部抓住）：
+- 逐首查详情：报"详情 3 次"；
+- 搜索封面优先于详情封面；
+- 详情查询失败就整体失败；
+- 详情的空封面覆盖搜索封面。
+
+**独立审查**：没有阻塞合入的问题。
+- **应修，已在本批修复**：archtest 规则只看字面量最外层的类型名，漏掉了 `[]model.SongCard{{…}}`、`model.SongCardList{{…}}`、`map[string]model.SongCard{…}`。内层元素省略了类型，`Type` 为 nil。
+  - 处理：字面量的类型里任何位置出现 `SongCard` 或 `SongCardList`，且字面量非空，就报告。
+  - 验证：在副本里放这 3 种写法，3 处全部报出；空的 `[]model.SongCard{}` 不报。
+- **用例缺口，已补上**：
+  - 搜索要带上 `limit`。聊天靠 `limit=1` 让详情只查一首；把 limit 写死为 30 时，现在会报"limit=30"。
+  - 没搜到时返回 nil、nil，且不再查详情。变异"空结果仍查详情"被抓住。
+  - 详情返回业务码 400 的 JSON 时，封面沿用搜索结果。去掉业务码检查的变异存活：业务码 400 的响应里本来就没有 `songs`，结果相同，按等价变异处理。
+- **测试文件的导入分组**：已改正。
+- **没改的两点**：
+  - 聊天入口少了插件里那两条 Info 日志（"[NeteasePlugin] 搜索歌曲 / 搜索完成"）。`[MusicAgent] 执行音乐搜索` 仍在，失败和没搜到时也照旧记日志。
+  - 审查者回忆真实代理的 `/search` 在 `album` 里只有 `picId`、没有 `picUrl`。若属实，线上"搜索结果的封面"多半是 `SearchSongs` 退回的歌手图，这也正是要批量查详情的原因。本机没有可用的网易云代理，**未验证**；本批没有改变这条退回规则。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。审查前也跑过一次，同样是退出码 0、e2e 61/61。

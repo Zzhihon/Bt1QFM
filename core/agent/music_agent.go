@@ -283,7 +283,7 @@ func NewMusicAgent(config *MusicAgentConfig, musicPlugin plugin.MusicPlugin) *Mu
 }
 
 // SearchMusic 执行音乐搜索
-func (a *MusicAgent) SearchMusic(query string, limit int) ([]plugin.PluginSong, error) {
+func (a *MusicAgent) SearchMusic(query string, limit int) ([]model.SongCard, error) {
 	if a.musicPlugin == nil {
 		return nil, fmt.Errorf("music plugin not initialized")
 	}
@@ -297,11 +297,6 @@ func (a *MusicAgent) SearchMusic(query string, limit int) ([]plugin.PluginSong, 
 		logger.Int("limit", limit))
 
 	return a.musicPlugin.Search(query, limit)
-}
-
-// GetMusicPlugin 获取音乐插件实例
-func (a *MusicAgent) GetMusicPlugin() plugin.MusicPlugin {
-	return a.musicPlugin
 }
 
 // buildMessages constructs the message array for the API call.

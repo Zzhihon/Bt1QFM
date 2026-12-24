@@ -579,8 +579,7 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		logger.Int64("userId", userID),
 		logger.String("keyword", keyword))
 
-	// 搜索歌曲，限制返回 3 首
-	result, err := m.neteaseClient.SearchSongs(keyword, 3, 0)
+	songs, err := m.neteaseClient.SearchSongCards(keyword, 3)
 	if err != nil {
 		logger.Warn("网易云搜索失败",
 			logger.String("keyword", keyword),
@@ -590,44 +589,10 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		return
 	}
 
-	if len(result.Songs) == 0 {
+	if len(songs) == 0 {
 		m.SendMessage(ctx, roomID, userID, username, "没有找到相关歌曲: "+keyword)
 		return
 	}
-
-	// 转换搜索结果为 SongCard 格式，并获取详细封面
-	songs := make(model.SongCardList, 0, len(result.Songs))
-	for _, song := range result.Songs {
-		// 提取艺术家名称
-		artistNames := make([]string, 0, len(song.Artists))
-		for _, artist := range song.Artists {
-			artistNames = append(artistNames, artist.Name)
-		}
-
-		// 默认使用搜索结果中的封面
-		coverURL := song.Album.PicURL
-
-		// 尝试通过详情接口获取更准确的封面
-		songIDStr := strconv.FormatInt(song.ID, 10)
-		if detail, err := m.neteaseClient.GetSongDetail(songIDStr); err == nil && detail != nil {
-			if detail.Album.PicURL != "" {
-				coverURL = detail.Album.PicURL
-			}
-		}
-
-		songs = append(songs, model.SongCard{
-			ID:       songIDStr,
-			Name:     song.Name,
-			Artists:  artistNames,
-			Album:    song.Album.Name,
-			Duration: song.Duration,
-			CoverURL: coverURL,
-			HLSURL:   model.NeteaseStream(song.ID).PlaylistURL(),
-			Source:   "netease",
-		})
-	}
-
-	// 发送歌曲搜索结果消息
 	m.SendSongSearchMessage(ctx, roomID, userID, username, keyword, songs)
 }
 

@@ -514,3 +514,34 @@ func TestTestHelpersNotCopiedAcrossPackages(t *testing.T) {
 		t.Errorf("test helper %s is defined in several packages: %s; move it into an internal/test* package", name, strings.Join(places, ", "))
 	}
 }
+
+// TestSongCardsBuiltOnlyBySearch：歌曲卡片（model.SongCard）只由 core/netease 的 SearchSongCards 生成。
+// 房间的 /netease 搜歌与 AI 推荐曾各写一份"搜歌、转卡片、逐首查封面"（T-NET-04，批次 66），两份的封面规则与请求次数都不一样。
+// 新的音乐来源要生成卡片时，把它加进 songCardBuilders 并在这里写明理由。
+func TestSongCardsBuiltOnlyBySearch(t *testing.T) {
+	songCardBuilders := map[string]bool{"core/netease/song.go": true}
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if songCardBuilders[rel] || isTestCode(rel) {
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.CompositeLit)
+			if !ok || lit.Type == nil || len(lit.Elts) == 0 {
+				return true // 空的 []model.SongCard{} 不算生成卡片；省略类型的内层元素由外层字面量报告
+			}
+			// 类型里任何位置出现 SongCard / SongCardList 都算：model.SongCard{…}、[]model.SongCard{{…}}、
+			// model.SongCardList{{…}}、map[string]model.SongCard{…}
+			builds := false
+			ast.Inspect(lit.Type, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && (id.Name == "SongCard" || id.Name == "SongCardList") {
+					builds = true
+				}
+				return !builds
+			})
+			if builds {
+				t.Errorf("%s: model.SongCard literal; get song cards from netease.Client.SearchSongCards", fset.Position(lit.Pos()))
+			}
+			return true
+		})
+	})
+}

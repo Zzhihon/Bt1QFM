@@ -1,10 +1,7 @@
 package plugin
 
 import (
-	"fmt"
-
 	"Bt1QFM/core/netease"
-	"Bt1QFM/logger"
 	"Bt1QFM/model"
 )
 
@@ -19,78 +16,6 @@ func NewNeteasePlugin(client *netease.Client) *NeteasePlugin {
 }
 
 // Search 搜索歌曲
-func (p *NeteasePlugin) Search(query string, limit int) ([]PluginSong, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-
-	logger.Info("[NeteasePlugin] 搜索歌曲",
-		logger.String("query", query),
-		logger.Int("limit", limit))
-
-	// 调用网易云客户端搜索
-	result, err := p.client.SearchSongs(query, limit, 0)
-	if err != nil {
-		logger.Error("[NeteasePlugin] 搜索失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("搜索失败: %w", err)
-	}
-
-	// 转换为插件统一格式
-	songs := make([]PluginSong, 0, len(result.Songs))
-	for _, song := range result.Songs {
-		// 提取艺术家名称
-		artists := make([]string, len(song.Artists))
-		for i, artist := range song.Artists {
-			artists[i] = artist.Name
-		}
-
-		hlsURL := model.NeteaseStream(song.ID).PlaylistURL()
-
-		songs = append(songs, PluginSong{
-			ID:       fmt.Sprintf("%d", song.ID),
-			Name:     song.Name,
-			Artists:  artists,
-			Album:    song.Album.Name,
-			Duration: song.Duration,
-			CoverURL: song.Album.PicURL,
-			HLSURL:   hlsURL,
-			Source:   "netease",
-		})
-	}
-
-	logger.Info("[NeteasePlugin] 搜索完成",
-		logger.String("query", query),
-		logger.Int("count", len(songs)))
-
-	return songs, nil
-}
-
-// GetDetail 获取歌曲详情
-func (p *NeteasePlugin) GetDetail(songID string) (*PluginSong, error) {
-	logger.Info("[NeteasePlugin] 获取歌曲详情", logger.String("songID", songID))
-
-	detail, err := p.client.GetSongDetail(songID)
-	if err != nil {
-		logger.Error("[NeteasePlugin] 获取详情失败", logger.ErrorField(err))
-		return nil, fmt.Errorf("获取详情失败: %w", err)
-	}
-
-	// 提取艺术家名称
-	artists := make([]string, len(detail.Artists))
-	for i, artist := range detail.Artists {
-		artists[i] = artist.Name
-	}
-
-	hlsURL := model.NeteaseStream(detail.ID).PlaylistURL()
-
-	return &PluginSong{
-		ID:       fmt.Sprintf("%d", detail.ID),
-		Name:     detail.Name,
-		Artists:  artists,
-		Album:    detail.Album.Name,
-		Duration: detail.Duration,
-		CoverURL: detail.Album.PicURL,
-		HLSURL:   hlsURL,
-		Source:   "netease",
-	}, nil
+func (p *NeteasePlugin) Search(query string, limit int) ([]model.SongCard, error) {
+	return p.client.SearchSongCards(query, limit)
 }

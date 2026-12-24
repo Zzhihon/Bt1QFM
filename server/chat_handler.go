@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"Bt1QFM/core/agent"
-	"Bt1QFM/core/plugin"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
@@ -367,7 +366,7 @@ func (h *ChatHandler) timeoutWatcher(ctx context.Context, conn *chatConn, firstC
 	}
 }
 
-// searchSongCards 按模型给出的搜索词搜一首歌，生成歌曲卡片；没有搜索词、搜索失败或没搜到时返回 nil
+// searchSongCards 按模型给出的搜索词搜一首歌，返回它的歌曲卡片；没有搜索词、搜索失败或没搜到时返回 nil
 func (h *ChatHandler) searchSongCards(userID int64, query string) []model.SongCard {
 	if query == "" {
 		return nil
@@ -386,32 +385,5 @@ func (h *ChatHandler) searchSongCards(userID int64, query string) []model.SongCa
 			logger.String("query", query))
 		return nil
 	}
-	return h.convertToSongCardsWithDetail(songs[:1])
-}
-
-// convertToSongCardsWithDetail 将 PluginSong 转换为 SongCard，并获取详细封面
-func (h *ChatHandler) convertToSongCardsWithDetail(songs []plugin.PluginSong) []model.SongCard {
-	cards := make([]model.SongCard, len(songs))
-	for i, song := range songs {
-		coverURL := song.CoverURL
-
-		// 尝试获取更详细的封面（通过歌曲详情接口）
-		if detail, err := h.musicAgent.GetMusicPlugin().GetDetail(song.ID); err == nil && detail != nil {
-			if detail.CoverURL != "" {
-				coverURL = detail.CoverURL
-			}
-		}
-
-		cards[i] = model.SongCard{
-			ID:       song.ID,
-			Name:     song.Name,
-			Artists:  song.Artists,
-			Album:    song.Album,
-			Duration: song.Duration,
-			CoverURL: coverURL,
-			HLSURL:   song.HLSURL,
-			Source:   song.Source,
-		}
-	}
-	return cards
+	return songs[:1]
 }

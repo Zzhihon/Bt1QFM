@@ -13,7 +13,6 @@ import (
 
 	"Bt1QFM/core/agent"
 	"Bt1QFM/core/auth"
-	"Bt1QFM/core/plugin"
 	"Bt1QFM/model"
 
 	"github.com/gorilla/websocket"
@@ -64,16 +63,12 @@ type recordingPlugin struct {
 	queries []string
 }
 
-func (p *recordingPlugin) Search(query string, limit int) ([]plugin.PluginSong, error) {
+func (p *recordingPlugin) Search(query string, limit int) ([]model.SongCard, error) {
 	p.mu.Lock()
 	p.queries = append(p.queries, query)
 	p.mu.Unlock()
 	time.Sleep(50 * time.Millisecond) // 真实搜索要走网络
-	return []plugin.PluginSong{{ID: "2", Name: "稻香", Artists: []string{"周杰伦"}, Duration: 223000, Source: "netease"}}, nil
-}
-
-func (p *recordingPlugin) GetDetail(songID string) (*plugin.PluginSong, error) {
-	return &plugin.PluginSong{ID: songID, CoverURL: "http://cover/" + songID}, nil
+	return []model.SongCard{{ID: "2", Name: "稻香", Artists: []string{"周杰伦"}, Duration: 223000, CoverURL: "http://cover/2", Source: "netease"}}, nil
 }
 
 func (p *recordingPlugin) searched() []string {
@@ -195,7 +190,7 @@ func assertSongsBeforeEnd(t *testing.T, got chatReceived) {
 		t.Fatalf("消息顺序应为 start、content…、songs、end，实际 %v", got.types)
 	}
 	if len(got.songs) != 1 || got.songs[0].ID != "2" || got.songs[0].CoverURL != "http://cover/2" {
-		t.Fatalf("应收到一张网易云歌曲 2 的卡片（带详情里的封面），实际 %+v", got.songs)
+		t.Fatalf("应收到搜索给出的网易云歌曲 2 的卡片，实际 %+v", got.songs)
 	}
 }
 
