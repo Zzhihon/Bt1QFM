@@ -1,7 +1,6 @@
 // 网易云歌曲的元数据（歌手、专辑、封面、时长）只从这里取：按 ID 去重并缓存，一次请求至多 100 首
 // （GET /api/netease/song/details）。播放列表、房间歌单、搜索结果与 Bot 推荐共用这一份缓存。
 import { Track } from '../types';
-import { getBackendUrl } from './backend';
 import { neteaseSongId } from './stream';
 
 export interface SongMeta {
@@ -33,7 +32,7 @@ const toMeta = (detail: SongDetail): SongMeta => ({
 });
 
 async function requestBatch(ids: string[]): Promise<Map<string, SongMeta>> {
-  const response = await fetch(`${getBackendUrl()}/api/netease/song/details?ids=${ids.join(',')}`);
+  const response = await fetch(`/api/netease/song/details?ids=${ids.join(',')}`);
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }

@@ -3,7 +3,6 @@ import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions
 import { useAuth } from './AuthContext';
 import { type ToastInput, useToast } from './ToastContext';
 import { fromSavedTrack, neteaseSongId, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
-import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
 import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
@@ -76,7 +75,7 @@ async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Prom
     : track;
   const stream = trackStream(playlistTrack);
   if (!stream) throw new Error(`《${track.title}》没有歌曲 ID，无法添加`);
-  const response = await fetch(`${getBackendUrl()}/api/playlist`, {
+  const response = await fetch('/api/playlist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -211,8 +210,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       : null);
   }, []);
 
-  // 获取后端 URL - 移动到组件顶部
-  const backendUrl = getBackendUrl();
   
   // localStorage 里的快照：播放器状态与进度平铺在一个对象里（刷新后恢复，格式不变）
   const [saved] = useState(loadSavedPlayer);
@@ -285,7 +282,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setIsLoadingPlaylist(true);
     try {
       console.log('开始获取播放列表...');
-      const response = await fetch(`${backendUrl}/api/playlist`);
+      const response = await fetch('/api/playlist');
 
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
@@ -667,7 +664,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const removedIndex = playerState.playlist.findIndex(item => sameStream(item, track));
     const remaining = playerState.playlist.filter(item => !sameStream(item, track));
     try {
-      const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}`, {
+      const response = await fetch(`/api/playlist?${playlistStreamQuery(stream)}`, {
         method: 'DELETE',
       });
 
@@ -701,7 +698,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!currentUser) return;
     
     try {
-      const response = await fetch(`${backendUrl}/api/playlist?clear=true`, {
+      const response = await fetch('/api/playlist?clear=true', {
         method: 'DELETE',
       });
       
@@ -727,7 +724,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!currentUser || isInRoomMode()) return;
 
     try {
-      const response = await fetch(`${backendUrl}/api/playlist?shuffle=true`, {
+      const response = await fetch('/api/playlist?shuffle=true', {
         method: 'PUT',
       });
       if (!response.ok) {
@@ -751,7 +748,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!currentUser) return;
     
     try {
-      const response = await fetch(`${backendUrl}/api/playlist/all`, {
+      const response = await fetch('/api/playlist/all', {
         method: 'POST',
       });
       
@@ -902,7 +899,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!currentUser || !stream) return;
     queuePlaylistMove(async () => {
       try {
-        const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}&position=${to}`, {
+        const response = await fetch(`/api/playlist?${playlistStreamQuery(stream)}&position=${to}`, {
           method: 'PUT',
         });
 

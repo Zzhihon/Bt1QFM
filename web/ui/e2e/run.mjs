@@ -341,12 +341,12 @@ const tests = [
     },
   },
   {
-    name: '令牌只发给本站与后端，调用方的请求头不丢',
-    async run({ chrome, app, fixtures, backendLog, thirdParty, thirdPartyLog }) {
-      const page = await openAsBackend(chrome, app, fixtures);
+    name: '令牌只发给本站（后端与页面同源），调用方的请求头不丢',
+    async run({ chrome, app, backendLog, thirdParty, thirdPartyLog }) {
+      const page = await openLoggedIn(chrome, app);
       await page.evaluate(`(async () => {
-        await fetch('${fixtures}/a/playlist.m3u8?probe=plain', { method: 'HEAD' });
-        await fetch('${fixtures}/a/playlist.m3u8?probe=headers', { method: 'HEAD', headers: new Headers({ 'Content-Type': 'application/json' }) });
+        await fetch('/streams/1/playlist.m3u8?probe=plain', { method: 'HEAD' });
+        await fetch('/streams/1/playlist.m3u8?probe=headers', { method: 'HEAD', headers: new Headers({ 'Content-Type': 'application/json' }) });
         await fetch('${thirdParty}/a/playlist.m3u8?probe=third', { method: 'HEAD' });
       })()`);
       const probe = (log, name) => log.find((r) => r.method === 'HEAD' && r.query.probe === name)?.headers;
@@ -774,11 +774,11 @@ const tests = [
   },
   {
     name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
-    async run({ chrome, app, fixtures, backendLog }) {
-      const page = await openAsBackend(chrome, app, fixtures);
+    async run({ chrome, app, backendLog }) {
+      const page = await openLoggedIn(chrome, app);
       // localStorage 由所有标签页共用：另一个标签页登录别的账号时改写的就是它（同一页里改写不会触发 storage 事件，与别的标签页改写一样）
       await page.evaluate(`localStorage.setItem('authToken', 'other-tab-token')`);
-      await page.evaluate(`fetch('${fixtures}/a/playlist.m3u8?probe=after-other-tab', { method: 'HEAD' }).then(() => {})`);
+      await page.evaluate(`fetch('/streams/1/playlist.m3u8?probe=after-other-tab', { method: 'HEAD' }).then(() => {})`);
       const probe = backendLog.find((r) => r.method === 'HEAD' && r.query.probe === 'after-other-tab');
       assert(probe?.headers.authorization === 'Bearer e2e-token', `应带本页登录时的令牌，实际 ${probe?.headers.authorization}`);
       await page.close();
@@ -786,9 +786,9 @@ const tests = [
   },
   {
     name: '401 跳到带部署前缀的登录页并清除登录态',
-    async run({ chrome, app, fixtures }) {
-      const page = await openAsBackend(chrome, app, fixtures);
-      await page.evaluate(`void fetch('${fixtures}/whatever?status=401')`); // 跳转登录页时这次请求不会结束
+    async run({ chrome, app }) {
+      const page = await openLoggedIn(chrome, app);
+      await page.evaluate(`void fetch('/streams/whatever?status=401')`); // 跳转登录页时这次请求不会结束
       await page.waitFor(`location.pathname === '${BASE}/login' && localStorage.getItem('authToken') === null`, '跳到登录页');
       await page.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
       await page.close();
@@ -796,18 +796,18 @@ const tests = [
   },
   {
     name: '401 要跳登录页时不把响应交还给调用方（调用方不必自己处理 401）；已经在登录页时照常返回',
-    async run({ chrome, app, fixtures }) {
+    async run({ chrome, app }) {
       // pending 时顺带看登录态清了没有：清了说明 401 已经到了，只是没交还给调用方
       const race = (init = '{}') => `Promise.race([
-        fetch('${fixtures}/whatever?status=401', ${init}).then((r) => 'returned ' + r.status, (e) => 'rejected ' + e.name),
+        fetch('/streams/whatever?status=401', ${init}).then((r) => 'returned ' + r.status, (e) => 'rejected ' + e.name),
         new Promise((resolve) => setTimeout(() => resolve('pending, token ' + (localStorage.getItem('authToken') ? 'kept' : 'cleared')), 500)),
       ])`;
       // 登录页晚 1.5 秒才返回：这期间旧页面还在，看得到这次请求有没有交还给调用方
       const raceOnLibrary = async (init) => {
         const page = await chrome.newPage({
-          blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+          blockedUrls,
           responses: [{ urlPattern: `*${BASE}/login`, delay: 1500, body: '' }],
-          initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+          initScript: loggedIn(),
         });
         await page.goto(`${app}${BASE}/music-library`);
         await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '曲库页渲染');
@@ -823,10 +823,7 @@ const tests = [
       const aborted = await raceOnLibrary('{ signal: AbortSignal.timeout(200) }');
       assert(aborted === 'rejected TimeoutError', `中止的请求应以中止原因结束，实际 ${aborted}`);
 
-      const loginPage = await chrome.newPage({
-        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
-        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };`,
-      });
+      const loginPage = await chrome.newPage({ blockedUrls });
       await loginPage.goto(`${app}${BASE}/login`);
       await loginPage.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
       const onLogin = await loginPage.evaluate(race());
@@ -1830,15 +1827,13 @@ const tests = [
   },
   {
     name: '旧版本保存的歌：刷新后按它的 hlsPlaylistUrl 恢复（旧版房间听众把本地歌标成了网易云）',
-    async run({ chrome, app, fixtures, backendLog }) {
+    async run({ chrome, app, backendLog }) {
       const legacy = { id: '3', neteaseId: 3, title: 'legacy-room-local', artist: 'e2e', album: '', coverArtPath: '', hlsPlaylistUrl: '/streams/3/playlist.m3u8', position: 0, source: 'netease' };
       const saved = { currentTrack: legacy, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [] };
       const since = backendLog.length;
-      // 后端地址指向夹具服务：旧版恢复时在相对地址前拼后端地址，新版用同源地址，两者都由夹具服务应答
       const page = await chrome.newPage({
-        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
-        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };`
-          + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+        blockedUrls,
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
       });
       await page.goto(`${app}${BASE}/music-library`);
       await page.waitFor(`${storedPlayer}?.duration > 19`, '恢复本地歌 3（20 秒）');
@@ -1964,12 +1959,12 @@ const tests = [
   },
   {
     name: '聊天助手：回复与随后的歌曲卡片合成一条消息，各出现一次',
-    async run({ chrome, app, fixtures, wsSend, openSockets }) {
+    async run({ chrome, app, wsSend, openSockets }) {
       const isChat = (path) => path.startsWith('/ws/chat');
       const page = await chrome.newPage({
-        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+        blockedUrls,
         responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+        initScript: loggedIn(),
       });
       await page.goto(`${app}${BASE}/bot`);
       const toggle = `document.querySelector('button[title="聊天助手"]')`;
@@ -1993,13 +1988,13 @@ const tests = [
   },
   {
     name: '离开聊天助手后不再连回聊天 WebSocket',
-    async run({ chrome, app, fixtures, wsOpened, openSockets }) {
+    async run({ chrome, app, wsOpened, openSockets }) {
       const isChat = (path) => path.startsWith('/ws/chat');
       const before = wsOpened.filter(isChat).length;
       const page = await chrome.newPage({
-        blockedUrls: [...blockedUrls, '*/config/env-config.js'], // 否则它会把 __ENV__ 覆盖回默认值
+        blockedUrls,
         responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+        initScript: loggedIn(),
       });
       await page.goto(`${app}${BASE}/bot`);
       const toggle = `document.querySelector('button[title="聊天助手"]')`;
@@ -2597,12 +2592,9 @@ const tests = [
 const selected = tests.filter((test) => test.name.includes(process.env.E2E_ONLY ?? ''));
 if (selected.length === 0) throw new Error(`E2E_ONLY=${process.env.E2E_ONLY} 没有匹配任何用例`);
 
-// 已登录，后端地址（运行时 window.__ENV__.BACKEND_URL）指向夹具服务；停在曲库页。
-async function openAsBackend(chrome, app, backend) {
-  const page = await chrome.newPage({
-    blockedUrls: [...blockedUrls, '*/config/env-config.js'], // 否则它会把 __ENV__ 覆盖回默认值
-    initScript: `window.__ENV__ = { BACKEND_URL: '${backend}' };` + loggedIn(),
-  });
+// 已登录，停在曲库页。本站的 /streams 经 preview 代理到夹具服务，记在 backendLog 里。
+async function openLoggedIn(chrome, app) {
+  const page = await chrome.newPage({ blockedUrls, initScript: loggedIn() });
   await page.goto(`${app}${BASE}/music-library`);
   await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '曲库页渲染');
   return page;

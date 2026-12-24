@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import { closeQuietly } from '../utils/socket';
+import { closeQuietly, wsUrl } from '../utils/socket';
 import { trackToRoomSong } from '../utils/stream';
 import { useListenSync } from './roomListenSync';
 import type { SongCardData } from '../components/common/SongCard';
@@ -549,12 +549,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setConnectionStatus('connecting');
     setReconnectCountdown(null);
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws/room/${roomId}?userId=${currentUser.id}&username=${encodeURIComponent(currentUser.username)}&token=${authToken}`;
-
     console.log('正在连接 WebSocket...', reconnectAttemptsRef.current > 0 ? `(重连 #${reconnectAttemptsRef.current})` : '');
 
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl(`/ws/room/${roomId}?userId=${currentUser.id}&username=${encodeURIComponent(currentUser.username)}&token=${authToken}`));
     wsRef.current = ws;
 
     // 这条连接断开后的处理：onclose 与心跳超时共用

@@ -1,8 +1,6 @@
 // 认证拦截器：应用里所有 fetch 都经过它（main.tsx 在渲染前安装一次）。
-// - 给发往本站与后端的请求附上本标签页的令牌，调用方不用自己写 Authorization 头；
+// - 给发往本站（后端与页面同源，见 utils/socket.ts 的 wsUrl）的请求附上本标签页的令牌，调用方不用自己写 Authorization 头；
 // - 收到 401 时清除登录态并整页跳到登录页，调用方不用自己处理 401。
-import { getBackendUrl } from './backend';
-
 // 本标签页的登录令牌，由 AuthContext 在加载、登录、登出时设置。localStorage 由所有标签页共用：
 // 另一个标签页换了账号，本页仍按本页登录的账号发请求，与本页显示的用户、房间与聊天的 WebSocket 一致；刷新后才换成最新的
 let sessionToken: string | null = null;
@@ -17,11 +15,8 @@ let leftForLogin = false;
 const requestUrl = (input: RequestInfo | URL): string =>
   typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
-// 令牌只发给本站与后端：第三方源（外部资源、上游接口）不能拿到 JWT
-const carriesToken = (url: string): boolean => {
-  const origin = new URL(url, window.location.href).origin;
-  return origin === window.location.origin || origin === new URL(getBackendUrl(), window.location.href).origin;
-};
+// 令牌只发给本站：第三方源（外部资源、上游接口）不能拿到 JWT
+const carriesToken = (url: string): boolean => new URL(url, window.location.href).origin === window.location.origin;
 
 // 登录、注册接口的 401 是“用户名或密码错误”，交给调用方显示
 const ownsUnauthorized = (url: string): boolean =>

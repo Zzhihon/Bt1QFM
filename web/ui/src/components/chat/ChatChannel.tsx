@@ -3,8 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Bot, User, Send, Trash2, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import SongCard, { SongCardData } from '../common/SongCard';
-import { getBackendUrl } from '../../utils/backend';
-import { closeQuietly } from '../../utils/socket';
+import { closeQuietly, wsUrl } from '../../utils/socket';
 
 interface ChatMessage {
   id: number;
@@ -20,14 +19,6 @@ interface WebSocketMessage {
   content: string;
   songs?: SongCardData[];
 }
-
-// 获取WebSocket URL
-const getWebSocketUrl = () => {
-  const backendUrl = getBackendUrl();
-  const wsProtocol = backendUrl.startsWith('https') ? 'wss' : 'ws';
-  const wsHost = backendUrl.replace(/^https?:\/\//, '');
-  return `${wsProtocol}://${wsHost}`;
-};
 
 interface ChatChannelProps {
   className?: string;
@@ -69,7 +60,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     if (!authToken) return;
 
     try {
-      const response = await fetch(`${getBackendUrl()}/api/chat/history`);
+      const response = await fetch('/api/chat/history');
 
       if (response.ok) {
         const data = await response.json();
@@ -94,10 +85,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     if (isConnectingRef.current) return;
 
     isConnectingRef.current = true;
-    const wsUrl = `${getWebSocketUrl()}/ws/chat?token=${authToken}`;
-    console.log('Connecting to WebSocket:', wsUrl);
-
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(wsUrl(`/ws/chat?token=${authToken}`));
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -285,7 +273,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     if (!authToken) return;
 
     try {
-      const response = await fetch(`${getBackendUrl()}/api/chat/clear`, {
+      const response = await fetch('/api/chat/clear', {
         method: 'DELETE',
       });
 

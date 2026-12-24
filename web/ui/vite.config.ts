@@ -1,28 +1,14 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
-import fs from 'fs'
-import path from 'path'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
-  // 加载环境变量
-  const env = loadEnv(mode, process.cwd(), '')
-  
+  // 前端只用同源的相对地址（见 src/utils/socket.ts 的 wsUrl）：生产由 nginx 反代，开发时由这里代理到后端
+  const backend = { target: loadEnv(mode, process.cwd(), '').VITE_BACKEND_URL || 'http://localhost:8080', changeOrigin: true }
+
   return {
     base: '/1qfm/',
-    plugins: [
-      react(),
-      {
-        name: 'remove-config-folder-after-build',
-        closeBundle() {
-          const configPath = path.resolve(__dirname, 'dist/config')
-          if (fs.existsSync(configPath)) {
-            fs.rmSync(configPath, { recursive: true, force: true })
-            console.log('[vite] 已移除 dist/config 文件夹')
-          }
-        }
-      }
-    ],
+    plugins: [react()],
     build: {
       rollupOptions: {
         output: {
@@ -35,18 +21,10 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       proxy: {
-        '/api': {
-          target: env.VITE_BACKEND_URL || 'http://localhost:8080',
-          changeOrigin: true,
-        },
-        '/streams': {
-          target: env.VITE_BACKEND_URL || 'http://localhost:8080',
-          changeOrigin: true,
-        },
-        '/static': {
-          target: env.VITE_BACKEND_URL || 'http://localhost:8080',
-          changeOrigin: true,
-        }
+        '/api': backend,
+        '/streams': backend,
+        '/static': backend,
+        '/ws': { ...backend, ws: true },
       }
     }
   }

@@ -17,7 +17,6 @@ import { useToast } from '../../contexts/ToastContext';
 import { LyricResponse, ParsedLyricLine, LyricMetadata } from '../../types';
 import { parseLyrics } from '../../utils/lyrics';
 import VinylRecord from '../ui/VinylRecord';
-import { getBackendUrl } from '../../utils/backend';
 import { neteaseSongId } from '../../utils/stream';
 
 const LyricView: React.FC = () => {
@@ -136,7 +135,7 @@ const LyricView: React.FC = () => {
     setError(null);
     (async () => {
       try {
-        const response = await fetch(`${getBackendUrl()}/api/netease/lyric/new?id=${id}`);
+        const response = await fetch(`/api/netease/lyric/new?id=${id}`);
         if (!response.ok) {
           throw new Error(`获取歌词失败: ${response.status}`);
         }

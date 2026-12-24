@@ -364,19 +364,13 @@ npx vite build --mode production
 
 ## ⚙️ 配置
 
-### 环境变量
+### 后端地址
+前端只用同源的相对地址（`/api`、`/streams`、`/static`、`/ws`），不配置后端地址：
+- 生产：nginx 在前端所在的域名下把这四个前缀反代到后端（`/ws` 要转发 `Upgrade` 头）；
+- 开发：`vite` 把它们代理到 `VITE_BACKEND_URL`（默认 `http://localhost:8080`）。
+
 ```bash
-VITE_BACKEND_URL=http://localhost:8080  # 后端API地址
-```
-
-### 运行时配置
-项目支持通过 `window.__ENV__` 进行运行时动态注入配置：
-
-```javascript
-// public/config/env-config.js
-window.__ENV__ = {
-  BACKEND_URL: 'http://localhost:8080'
-};
+VITE_BACKEND_URL=http://localhost:8080  # 仅开发服务器的代理目标
 ```
 
 ## 🎯 核心功能

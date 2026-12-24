@@ -13,6 +13,8 @@
 //    import * as、export *、import() 按整个模块算已用。只被 root 之外（如 e2e 页面）导入的导出会误报。
 // 6. createContext<T> 的 T 里每个字段都要有读取方（属性访问或解构）。没人读的字段照样随 value 下发，
 //    还会让人以为有调用方；value 里多带一个变化的值（如 toasts），所有消费方都会跟着重渲染。
+// 7. 后端与页面同源：new WebSocket 的地址只能是 utils/socket.ts 的 wsUrl(...)。原来聊天按配置的后端地址、
+//    房间按页面地址各拼一份，两条连接可能连到不同的源（T-WEB-64）；接口与流用相对地址，规则 2 已管流。
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -116,6 +118,14 @@ for (const file of files(root)) {
     }
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && isHlsModule(node.arguments[0]) && !isFile(hlsOwner)) {
       report(node, '动态导入 hls.js 只能在 utils/hls.ts');
+    }
+
+    // 规则 7：WebSocket 地址
+    if (ts.isNewExpression(node) && node.expression.getText() === 'WebSocket') {
+      const arg = node.arguments?.[0];
+      if (!(arg && ts.isCallExpression(arg) && arg.expression.getText() === 'wsUrl')) {
+        report(node, 'new WebSocket 的地址要用 utils/socket.ts 的 wsUrl(路径)：后端与页面同源');
+      }
     }
 
     // 规则 1：凭据不进控制台

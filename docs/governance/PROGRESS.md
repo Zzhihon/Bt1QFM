@@ -4567,3 +4567,47 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 收藏页与曲库页走同一个钩子与 `addTracksToPlaylist`。收藏页的 e2e 要替身网易云账号与歌单接口，没有单独写。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 85/85。本批不改 Go。
+
+## 批次 133：前端只用同源地址，两条 WebSocket 由 wsUrl 统一构造，vite 开发服务器补上 /ws 代理（2026-12-25）
+
+**问题**（T-WEB-64，已复核）：
+- 后端地址有两套规则：
+  - 5 个文件 15 处拼 `getBackendUrl()`（个人播放列表、歌词、收藏页、元数据批量补全、聊天助手）；
+  - 13 个文件 26 处用相对地址（登录资料、房间、上传、专辑、公告），流地址也一直是相对的 `/streams/…`。
+- 聊天助手的 WebSocket 按 `BACKEND_URL` 拼，房间的按页面地址拼。
+- `getBackendUrl` 没有配置时回落到 `http://localhost:8080`。生产靠部署目录里单独放的 `config/env-config.js` 注入地址；`poll-config.js` 每个标签页每 30 秒取一次这个文件，内容变了就整页刷新。
+- `vite.config.ts` 只代理了 `/api`、`/streams`、`/static`，没有 `/ws`。用 `vite` 开发时，房间与聊天的 WebSocket 都连不上。
+
+**判断**：相对地址早已覆盖登录、房间、上传与全部流，生产能用，说明前端所在的源已经反代了后端。所以统一成同源：
+- 生产行为只有一处变化：聊天助手的 WebSocket 改连页面所在的源；
+- 少掉一个运行时配置文件和一个轮询；
+- 改成全部走 `BACKEND_URL` 的话，原本能用的 26 处都要改，还要靠后端的 CORS。
+
+**改动**：
+- 15 处 `getBackendUrl()` 前缀去掉，改用相对地址。删掉 `utils/backend.ts`、`types/env.d.ts`（`window.__ENV__` 类型）、`public/config/env-config.js` 与 `poll-config.js`，以及 `index.html` 里加载它们的两个 `<script>`。
+- `utils/socket.ts` 新增 `wsUrl(路径)`，按页面的协议与 host 拼出 WebSocket 地址。房间与聊天助手都用它，聊天助手原来的 `getWebSocketUrl` 删掉。
+- 聊天助手连接前那条 `console.log('Connecting to WebSocket:', wsUrl)` 删掉：地址里带着令牌，规则 1 只认直接引用令牌变量，没查出这条。
+- `authInterceptor` 的 `carriesToken` 只认本站：后端与页面同源，第二个源不存在了。
+- `vite.config.ts`：
+  - 四个前缀共用一份代理配置，新增 `'/ws': { ws: true }`；
+  - 删掉 `remove-config-folder-after-build` 插件（`public/config` 没有了，构建产物里不会再有 `config/`），以及它用到的 `fs`、`path`。
+- 前端约定检查新增规则 7：`new WebSocket` 的参数只能是 `wsUrl(...)` 调用。
+- README 的“环境变量 / 运行时配置”一节改为“后端地址”：生产要求 nginx 在前端域名下反代四个前缀，`/ws` 要转发 `Upgrade` 头；`VITE_BACKEND_URL` 只用作开发服务器的代理目标。
+- 登记 T-WEB-70（部署核对）：生产 nginx 的 WebSocket 反代要覆盖整个 `/ws/` 前缀，不能只写 `/ws/room`。
+
+**测试**：
+- e2e 不再给页面注入 `window.__ENV__`。下面这些用例改为经 preview 代理发往同源的 `/streams/…`，夹具服务器照样记录请求头：
+  - “令牌只发给本站…”；
+  - “另一个标签页换了账号…”；
+  - 两条 401 用例；
+  - 旧版本保存的歌；
+  - 两条聊天助手用例。
+  - `openAsBackend` 改名为 `openLoggedIn`。
+- 换回旧的前端代码复跑：两条聊天助手用例失败，“等待超时（5000ms）：连上聊天 WebSocket”。旧代码在没有配置时连 `localhost:8080`。
+- 开发服务器：
+  - 用 `e2e/harness.mjs` 的 `serveStatic` 充当后端，`VITE_BACKEND_URL` 指向它，经 `vite` 开发服务器连 `/ws/room/1` 与 `/ws/chat`；
+  - 新配置两条都连上，后端也收到了；
+  - 旧配置两条都超时（3 秒），后端没有收到。
+- 规则 7：在临时目录里的模板字符串与变量参数被报出，`wsUrl(...)` 不报。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 85/85。本批不改 Go。

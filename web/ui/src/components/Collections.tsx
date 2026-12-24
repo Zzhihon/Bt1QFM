@@ -8,7 +8,6 @@ import { useSelectAndAdd } from '../hooks/useSelectAndAdd';
 import { useAuth } from '../contexts/AuthContext';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
-import { getBackendUrl } from '../utils/backend';
 import { formatDuration } from '../utils/duration';
 import { nullableText } from '../utils/nullableText';
 
@@ -107,7 +106,7 @@ const Collections: React.FC = () => {
   // 通过用户名获取UID
   const getUserIdByNickname = useCallback(async (nickname: string): Promise<string | null> => {
     try {
-      const response = await fetch(`${getBackendUrl()}/api/netease/get/userids?nicknames=${encodeURIComponent(nickname)}`);
+      const response = await fetch(`/api/netease/get/userids?nicknames=${encodeURIComponent(nickname)}`);
       const data = await response.json();
       
       if (data.success && data.data && data.data[nickname]) {
@@ -144,7 +143,7 @@ const Collections: React.FC = () => {
         }
       }
 
-      const response = await fetch(`${getBackendUrl()}/api/netease/user/playlist?uid=${uid}`);
+      const response = await fetch(`/api/netease/user/playlist?uid=${uid}`);
 
       const data = await response.json();
 
@@ -168,7 +167,7 @@ const Collections: React.FC = () => {
 
     try {
       console.log('正在获取歌单详情，ID:', playlistId);
-      const response = await fetch(`${getBackendUrl()}/api/netease/playlist/detail?id=${playlistId}`);
+      const response = await fetch(`/api/netease/playlist/detail?id=${playlistId}`);
 
       const data = await response.json();
       console.log('歌单详情API响应:', data);
