@@ -3256,3 +3256,27 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 注册后被带到 `/1qfm/login`。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。
+
+## 批次 81：上传的封面不再互相覆盖（2026-12-24）
+
+**问题**（T-REL-17，P1，批次 79 之后的后端扫描发现，本批核实）：
+- 两条上传路径都按元数据给封面取 MinIO 对象名：
+  - `POST /api/upload` 的 `coverFile` 用 `generateSafeFilenamePrefix(title, artist, album)`；
+  - `POST /api/upload/cover` 用 `generateSafeFilenamePrefix(artist, album, "") + "_cover"`。
+- `generateSafeFilenamePrefix` 滤掉 `[a-zA-Z0-9_\-\.]` 以外的全部字符。中文元数据只剩分隔符，例如周杰伦的《叶惠美》《七里香》两张专辑封面都叫 `covers/_-__cover.png`。
+- 后传的覆盖先传的。之前存了这个地址的曲目、专辑都变成显示别人的封面，专辑的封面还会复制给它的曲目。元数据相同的两个用户也互相覆盖。
+- 即便没撞名，原地覆盖也看不到：`/static/` 回 `Cache-Control: max-age=31536000`，浏览器一年内都用旧图。
+
+**改动**：
+- `server/track_handlers.go`：新增 `newCoverObject(uploadName)`，每次上传取 `uuid.NewString()` 加上传文件的扩展名（没有时 `.jpg`），返回 MinIO 对象路径与 `/static/` 地址，两条上传路径共用。
+- 已存的封面地址不变，照常能读；已被覆盖的旧封面找不回来。
+- 重新上传封面时旧对象留在 MinIO 里不删：哪些行还引用它要查库才知道，留给以后需要时清理。
+- 曲目的 `FilePath` 仍由 `generateSafeFilenamePrefix` 算出，那一列归 T-REL-15。
+- `internal/testminio`（新）：`core/audio` 测试里连真实 MinIO 的 `useMinIO`、`readObject` 移过来，成为 `testminio.Use`、`testminio.Read`，`server` 的测试也要用。archtest 不许同一个测试辅助在多个包里各定义一份。
+
+**测试**：`server/cover_upload_test.go` 的 `TestCoversWithNonASCIIMetadataDoNotOverwriteEachOther`（真实 MinIO）：按 AlbumsView 的表单形状上传两张中文元数据的封面，两个地址不同，各自读回自己的内容。
+
+**验证**（本机 macOS，`/opt/homebrew/bin/minio`）：
+- 旧代码回放：新测试放到旧的 `track_handlers.go` 上失败（两张封面得到同一个地址 `/static/covers/_-__cover.png`）。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。

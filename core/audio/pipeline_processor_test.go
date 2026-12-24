@@ -2,116 +2,27 @@ package audio
 
 import (
 	"context"
-	"io"
-	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"Bt1QFM/cache"
-	"Bt1QFM/config"
-	"Bt1QFM/internal/testenv"
 	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testminio"
 	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
-	"Bt1QFM/storage"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/minio/minio-go/v7"
 )
-
-const testBucket = "bt1qfm-test"
-
-// useMinIO 连接真实的 MinIO：优先用 TEST_MINIO_ENDPOINT，否则用本机 minio 二进制在临时目录起一个；都没有就跳过。
-func useMinIO(t *testing.T) *config.Config {
-	t.Helper()
-	endpoint := os.Getenv("TEST_MINIO_ENDPOINT")
-	user, pass := os.Getenv("TEST_MINIO_ACCESS_KEY"), os.Getenv("TEST_MINIO_SECRET_KEY")
-	if endpoint == "" {
-		endpoint, user, pass = startMinIO(t)
-	}
-
-	cfg := &config.Config{
-		MinioEndpoint:  endpoint,
-		MinioAccessKey: user,
-		MinioSecretKey: pass,
-		MinioBucket:    testBucket,
-		MinioRegion:    "us-east-1",
-	}
-	if err := storage.InitMinio(cfg); err != nil {
-		t.Fatalf("连接 MinIO 失败: %v", err)
-	}
-	return cfg
-}
-
-func startMinIO(t *testing.T) (endpoint, user, pass string) {
-	t.Helper()
-	bin, err := exec.LookPath("minio")
-	if err != nil {
-		testenv.SkipUnlessCI(t, "未设置 TEST_MINIO_ENDPOINT，且未安装 minio")
-	}
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	endpoint = l.Addr().String()
-	l.Close()
-
-	user, pass = "bt1qfmtest", "bt1qfmtest-secret"
-	cmd := exec.Command(bin, "server", t.TempDir(), "--address", endpoint, "--console-address", "127.0.0.1:0", "--quiet")
-	cmd.Env = append(os.Environ(), "MINIO_ROOT_USER="+user, "MINIO_ROOT_PASSWORD="+pass)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("启动 minio 失败: %v", err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		resp, err := http.Get("http://" + endpoint + "/minio/health/live")
-		if err == nil {
-			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return endpoint, user, pass
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("minio 未在 15 秒内就绪: %v", err)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-func readObject(t *testing.T, key string) ([]byte, bool) {
-	t.Helper()
-	obj, err := storage.GetMinioClient().GetObject(context.Background(), testBucket, key, minio.GetObjectOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer obj.Close()
-	data, err := io.ReadAll(obj)
-	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
-		return nil, false
-	}
-	if err != nil {
-		t.Fatalf("读取 %s: %v", key, err)
-	}
-	return data, true
-}
 
 // 真实 ffmpeg + 真实 MinIO 跑完整流水线：30 秒正弦波 → 4 秒分片，8 个 worker 并发。
 // 锁定：每个分片都被登记且连续；全部分片与最终播放列表都持久化到 MinIO，播放列表引用的分片都存在且字节完整。
 func TestPipelinePersistsCompleteStream(t *testing.T) {
 	ffmpegPath := testffmpeg.Require(t)
 	testredis.Use(t, &cache.RedisClient)
-	cfg := useMinIO(t)
+	cfg := testminio.Use(t)
 
 	key := model.StreamKey{ID: "pipeline-test", Netease: true}
 	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(key) })
@@ -139,7 +50,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		t.Fatalf("连续可播放分片 %d != 磁盘分片数 %d", got, len(files))
 	}
 
-	playlist, ok := readObject(t, "streams/netease/pipeline-test/"+model.StreamPlaylistName)
+	playlist, ok := testminio.Read(t, "streams/netease/pipeline-test/"+model.StreamPlaylistName)
 	if !ok {
 		t.Fatal("最终播放列表未持久化到 MinIO")
 	}
@@ -150,7 +61,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		}
 		listed++
 		name := filepath.Base(line)
-		stored, ok := readObject(t, "streams/netease/pipeline-test/"+name)
+		stored, ok := testminio.Read(t, "streams/netease/pipeline-test/"+name)
 		if !ok {
 			t.Fatalf("播放列表引用的 %s 不在 MinIO 中", name)
 		}
@@ -170,7 +81,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 // 有分片没进 MinIO 时不能保存播放列表：缺播放列表会触发重新处理自愈，指向缺失分片的播放列表只会播放失败。
 func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 	testredis.Use(t, &cache.RedisClient)
-	cfg := useMinIO(t)
+	cfg := testminio.Use(t)
 
 	tempDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tempDir, model.StreamPlaylistName), []byte("#EXTM3U\n"), 0o644); err != nil {
@@ -186,12 +97,12 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 	failedRun := newRun("incomplete")
 	failedRun.failed = 1
 	failedRun.persistPlaylist(context.Background())
-	if _, ok := readObject(t, "streams/incomplete/"+model.StreamPlaylistName); ok {
+	if _, ok := testminio.Read(t, "streams/incomplete/"+model.StreamPlaylistName); ok {
 		t.Fatal("有分片失败时不应保存播放列表")
 	}
 
 	newRun("complete").persistPlaylist(context.Background())
-	if _, ok := readObject(t, "streams/complete/"+model.StreamPlaylistName); !ok {
+	if _, ok := testminio.Read(t, "streams/complete/"+model.StreamPlaylistName); !ok {
 		t.Fatal("分片齐全时应保存播放列表")
 	}
 }

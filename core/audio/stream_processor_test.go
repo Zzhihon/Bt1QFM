@@ -15,6 +15,7 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testminio"
 	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
 )
@@ -41,7 +42,7 @@ func newTestStreamProcessor(t *testing.T, songURL SongURLProvider) *StreamProces
 	t.Helper()
 	ffmpegPath := testffmpeg.Require(t)
 	testredis.Use(t, &cache.RedisClient)
-	cfg := useMinIO(t)
+	cfg := testminio.Use(t)
 	cfg.FFmpegPath = ffmpegPath
 	cfg.StaticDir = t.TempDir()
 	return NewStreamProcessor(cfg, songURL)
@@ -98,7 +99,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	close(cdn.gate)
 	waitUntilIdle(t, sp, key)
 
-	if _, ok := readObject(t, "streams/netease/"+songID+"/"+model.StreamPlaylistName); !ok {
+	if _, ok := testminio.Read(t, "streams/netease/"+songID+"/"+model.StreamPlaylistName); !ok {
 		t.Fatal("处理结束后播放列表应已持久化到 MinIO")
 	}
 	if GetProgressiveHLSManager().GetState(key) != nil {
