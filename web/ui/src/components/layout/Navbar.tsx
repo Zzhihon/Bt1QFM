@@ -48,7 +48,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/music-library')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/music-library' 
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -58,7 +58,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/albums')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/albums' 
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -68,7 +68,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/collections')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/collections' 
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -78,7 +78,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/bot')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/bot'
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow'
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary'
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -88,7 +88,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/room')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/room'
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow'
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary'
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -103,7 +103,7 @@ const Navbar: React.FC = () => {
           onMouseLeave={() => setShowProfile(false)}
           className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
             location.pathname === '/settings' 
-              ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+              ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
               : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
           }`}
         >
@@ -159,7 +159,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/login')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/login' 
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >
@@ -169,7 +169,7 @@ const Navbar: React.FC = () => {
         onClick={() => handleNavigate('/register')}
         className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-300 flex items-center border-2 ${
           location.pathname === '/register' 
-            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary shadow-glow' 
+            ? 'bg-cyber-primary text-cyber-bg-darker border-cyber-primary' 
             : 'text-cyber-text hover:text-cyber-primary hover:bg-cyber-primary/10 border-transparent hover:border-cyber-primary/50'
         }`}
       >

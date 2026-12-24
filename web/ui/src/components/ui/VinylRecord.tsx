@@ -234,7 +234,7 @@ const VinylRecord: React.FC<VinylRecordProps> = ({
         </div>
 
         {/* 增强的光泽效果 */}
-        <div className="absolute inset-0 rounded-full bg-gradient-to-tr from-white/8 via-transparent to-transparent opacity-60 group-hover:opacity-85 transition-opacity duration-500"></div>
+        <div className="absolute inset-0 rounded-full bg-gradient-to-tr from-white/[0.08] via-transparent to-transparent opacity-60 group-hover:opacity-85 transition-opacity duration-500"></div>
         
         {/* 旋转时的额外光效 - 增强效果 */}
         <div className={`absolute inset-0 rounded-full transition-opacity duration-500 ${isPlaying ? 'opacity-40' : 'opacity-0'}`}

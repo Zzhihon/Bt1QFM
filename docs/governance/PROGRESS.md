@@ -3825,3 +3825,40 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 旧代码回放：用例放到旧的 `announcement.ts` 上失败（等不到“需要管理员权限”）。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 75/75。
+
+## 批次 101：带透明度的主题色类生成样式，源码里的 Tailwind 类必须在产物 CSS 里有规则（2026-12-24）
+
+**问题**（T-WEB-53 的一部分，P3。扫描估计约 30 处，本批按构建产物核实，实际多得多）：
+- `tailwind.config.js` 把 cyber 主题色定义成 `'var(--cyber-x)'`。Tailwind 3 不能给这种颜色加透明度，`border-cyber-secondary/20`、`bg-cyber-bg-darker/50`、`text-cyber-secondary/70` 这类写法一律不生成样式，也不报错（Context7 的 Tailwind v3 文档：CSS 变量颜色要写成色值通道或带 `<alpha-value>`，透明度修饰才可用）。
+- 另有几种从未定义的类：
+  - `text-cyber-muted` / `placeholder-cyber-muted`：二十多处；
+  - `shadow-glow`：Navbar 8 处；
+  - `text-shadow-lg`：Tailwind 3 没有；
+  - `scrollbar-*`：没装插件；
+  - `from-white/8`：透明度档位里没有 8。
+- 按 TypeScript AST 统计，旧配置下共 375 处类没有效果，房间、聊天、个人资料、Bot 各页都有。深色主题下最明显：输入框是浏览器默认的白底，边框也是白色。
+
+**改动**：
+- `tailwind.config.js`：主题色改为 `color-mix(in srgb, var(--cyber-x) calc(<alpha-value> * 100%), transparent)`。Tailwind 把 `<alpha-value>` 换成透明度，不带透明度时为 1，与原来的颜色相同。
+  - CSS 变量仍是十六进制，`utils/theme.ts`、`index.css` 都不用改。
+  - 浏览器要求 Chrome 111、Safari 16.2、Firefox 113 起。
+  - 实测 Tailwind 3.4 生成 `.border-cyber-secondary\/20 { border-color: color-mix(... calc(0.2 * 100%), transparent) }`。
+- 新增别名 `cyber-muted`，取次要文字色 `cyber-secondary`，与已有的 `cyber-accent` 别名同一做法。
+- 没有任何定义说明应该长什么样的，直接删掉，外观与原来相同：
+  - `shadow-glow` 8 处；
+  - `text-shadow-lg` 1 处；
+  - `scrollbar-*` 共 5 个类（`index.css` 已有全局滚动条样式）。
+- `from-white/8` 改为 `from-white/[0.08]`。
+- 新增 `web/ui/scripts/check-tailwind-classes.mjs`，由 `make web-check` 在 `yarn build` 之后运行（CI 的 `ci.yml` 与 `frontend-deploy.yml` 都跑 `make web-check`）：
+  - 取 `.ts/.tsx` 里全部字符串字面量（含模板字符串各段），只看以颜色、阴影等工具类前缀开头的词；
+  - 产物 CSS 里没有对应选择器就报错；
+  - 布局类（`flex`、`p-4`…）不检查。
+
+**外观变化，请确认**：改动前后的截图（极简与暗夜两种主题，登录、房间入口、曲库、个人资料四页）放在 `~/bt1qfm-review/2026-12-24-tailwind-opacity/`。
+- 极简主题：次要文字变灰，按钮与输入框有了浅底色。
+- 暗夜主题：输入框从白底白边变成深色底、淡边框。
+- 这些都是源码里早已写好的样式，所以直接实施了。不想要时回退 `tailwind.config.js` 一个文件即可。
+
+**验证**（本机 macOS）：
+- 新检查放到旧配置的构建产物上报出 375 处；新配置下为 0。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 75/75。

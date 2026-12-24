@@ -675,7 +675,7 @@ const LyricView: React.FC = () => {
                   ref={lyricContainerRef}
                   onWheel={pauseAutoScroll}
                   onTouchMove={pauseAutoScroll}
-                  className="h-[50vh] lg:h-[80vh] overflow-y-auto scrollbar-thin scrollbar-track-cyber-bg scrollbar-thumb-cyber-secondary/50"
+                  className="h-[50vh] lg:h-[80vh] overflow-y-auto"
                   style={{ fontSize: `${fontSize}px` }}
                 >
                   {/* 顶部间距，确保第一行歌词可以滚动到中心 */}
@@ -699,7 +699,7 @@ const LyricView: React.FC = () => {
                           <div
                             className={`leading-relaxed transition-all duration-300 ${
                               isActive
-                                ? 'text-cyber-primary font-bold text-shadow-lg'
+                                ? 'text-cyber-primary font-bold'
                                 : 'text-cyber-text/80 hover:text-cyber-primary'
                             }`}
                           >

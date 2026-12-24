@@ -84,7 +84,7 @@ const MyRoomList: React.FC = () => {
           <Loader2 className="w-5 h-5 text-cyber-primary animate-spin" />
         </div>
       ) : (
-        <div className="space-y-2 max-h-48 overflow-y-auto scrollbar-thin scrollbar-thumb-cyber-secondary/20">
+        <div className="space-y-2 max-h-48 overflow-y-auto">
           {rooms.map((room) => (
             <button
               key={room.id}
