@@ -20,10 +20,8 @@ const (
 	// 系统消息
 	MsgTypeJoin            MessageType = "join"             // 加入房间
 	MsgTypeLeave           MessageType = "leave"            // 离开房间
-	MsgTypeError           MessageType = "error"            // 错误消息
 	MsgTypePing            MessageType = "ping"             // 心跳
 	MsgTypePong            MessageType = "pong"             // 心跳响应
-	MsgTypeSync            MessageType = "sync"             // 状态同步
 	MsgTypeConnectionState MessageType = "connection_state" // 连接状态通知
 
 	// 聊天消息

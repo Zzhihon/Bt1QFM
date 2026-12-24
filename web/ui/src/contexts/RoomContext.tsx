@@ -79,7 +79,7 @@ const RoomContext = createContext<RoomContextType | undefined>(undefined);
 // applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化）应用到成员列表上；不是成员增量时原样返回。
 // 纯函数：重连后取成员快照期间收到的增量，要按收到的顺序在快照上重放一遍
 function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): RoomMemberOnline[] {
-  const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
+  const data = message.data;
   switch (message.type) {
     case 'join': {
       // 有人上线（他在这个房间的第一条连接接入）：服务端带上他的成员信息；旧版后端只带用户名，按普通成员显示
@@ -225,188 +225,187 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return response.ok ? response.json() : null;
   }, []);
 
-  // 处理 WebSocket 消息
-  const handleWSMessage = useCallback((event: MessageEvent) => {
+  // 把我在房间里的模式告诉服务端（只走 HTTP：失败时调用方能撤销），服务端确认后才更新 myMember；
+  // 播放器的切换由 useListenSync 的 switchMode 负责
+  const postMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
+    if (!authToken || !currentRoom) return false;
+
     try {
-      const message: RoomWSMessage = JSON.parse(event.data);
-
-      switch (message.type) {
-        case 'join':
-        case 'leave':
-        case 'role_update':
-        case 'grant_control':
-          memberEventsSinceSnapshotRef.current?.push(message);
-          setMembers(prev => applyMemberEvent(prev, message));
-          break;
-
-        case 'chat':
-          // 聊天消息 - 通过自定义事件分发给 RoomChat 组件
-          if (message.userId && message.username && message.data) {
-            const chatData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const chatMessage = {
-              id: message.timestamp,
-              userId: message.userId,
-              username: message.username,
-              content: chatData.content,
-              timestamp: message.timestamp,
-              type: 'chat' as const,
-            };
-            window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
-          }
-          break;
-
-        case 'playlist':
-          // 歌单每次增删、排序后，服务端发来写入的完整歌单（位置从 0 连续编号），以它为准
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            setPlaylist(data as RoomPlaylistItem[]);
-          }
-          break;
-
-        case 'song_add':
-        case 'song_del':
-        case 'playlist_reorder':
-          // 旧版后端只广播这三种增量消息、不发完整歌单（前端先于后端上线的这段时间）：按服务端歌单重新取一次。
-          // 新版后端不再发送它们，后端上线后可删除（T-ROOM-04）
-          if (message.roomId) {
-            refreshRoomPlaylist(message.roomId);
-          }
-          break;
-
-        case 'song_search':
-          // 歌曲搜索结果 - 通过自定义事件分发给 RoomChat 组件
-          if (message.userId && message.username && message.data) {
-            const searchData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const chatMessage = {
-              id: message.timestamp || Date.now(),
-              userId: message.userId,
-              username: message.username,
-              content: `搜索「${searchData.query}」的结果：`,
-              timestamp: message.timestamp || Date.now(),
-              type: 'song_search' as const,
-              songs: searchData.songs?.map((song: { id: number; name: string; artists: string[]; album: string; duration: number; coverUrl: string; hlsUrl: string; source: string }) => ({
-                id: song.id,
-                name: song.name,
-                artists: song.artists,
-                album: song.album,
-                duration: song.duration,
-                coverUrl: song.coverUrl,
-                hlsUrl: song.hlsUrl,
-                source: song.source,
-              })),
-            };
-            window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
-          }
-          break;
-
-        case 'pong':
-          // 心跳响应 - 记录最后收到 pong 的时间
-          lastPongTimeRef.current = Date.now();
-          setLastHeartbeat(Date.now());
-          // 清除 pong 超时定时器
-          if (pongTimeoutRef.current) {
-            clearTimeout(pongTimeoutRef.current);
-            pongTimeoutRef.current = null;
-          }
-          break;
-
-        case 'connection_state':
-          // 服务器发送的连接状态通知
-          if (message.data) {
-            const stateData = typeof message.data === 'string'
-              ? JSON.parse(message.data) as ConnectionStateData
-              : message.data as ConnectionStateData;
-
-            if (stateData.state === 'connected') {
-              // 服务端把这条连接注册进房间之后才算连上：之前切模式、上报，服务端找不到这条连接，模式会丢
-              setIsConnected(true);
-              setConnectionStatus('connected');
-              setDisconnectReason(null);
-              setError(null);
-              // 服务端注册好这条连接后，在线成员里才有自己；断线期间错过的成员与歌单变化也在这里补上
-              // 取快照期间收到的上线、离开不能被快照盖掉：记下来，快照到了在它上面重放
-              const roomId = currentRoomIdRef.current;
-              if (roomId) {
-                const events: RoomWSMessage[] = [];
-                memberEventsSinceSnapshotRef.current = events;
-                fetchRoomInfo(roomId)
-                  .then((info) => {
-                    if (info && memberEventsSinceSnapshotRef.current === events && currentRoomIdRef.current === roomId) {
-                      setMembers(events.reduce(applyMemberEvent, info.members || []));
-                    }
-                  })
-                  .catch((err) => console.error('刷新房间成员失败:', err))
-                  .finally(() => {
-                    if (memberEventsSinceSnapshotRef.current === events) memberEventsSinceSnapshotRef.current = null;
-                  });
-                refreshRoomPlaylist(roomId);
-              }
-            } else if (stateData.state === 'disconnected') {
-              // 服务器主动断开连接
-              const reason = stateData.reason as DisconnectReason || 'unknown';
-              closeReasonRef.current = reason;
-              setDisconnectReason(reason);
-
-              // 根据断线原因设置错误消息
-              const reasonMessages: Record<string, string> = {
-                'heartbeat_timeout': '心跳超时，连接已断开',
-                'replaced_by_new_connection': '您在其他地方登录，连接已断开',
-                'server_error': '服务器错误',
-              };
-              setError(reasonMessages[reason] || '连接已断开');
-            }
-          }
-          break;
-
-        case 'error':
-          // 错误消息
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            setError((data as { message: string }).message || '发生错误');
-          }
-          break;
-
-        case 'master_sync':
-          // 房主播放同步 - 通过自定义事件分发给播放器同步
-          if (message.data) {
-            const syncData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            window.dispatchEvent(new CustomEvent('room-master-sync', { detail: syncData }));
-          }
-          break;
-
-        case 'master_request':
-          // 收到请求房主播放状态的消息 - 通过自定义事件通知房主立即上报
-          window.dispatchEvent(new CustomEvent('room-master-request'));
-          break;
-
-        case 'master_mode':
-          // 房主模式变更通知 - 通过自定义事件通知
-          if (message.data) {
-            const modeData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            window.dispatchEvent(new CustomEvent('room-master-mode-change', { detail: modeData }));
-          }
-          break;
-
-        case 'song_change':
-          // 有权限用户切歌后的同步消息：听歌模式的成员与房主在 useListenSync 里跟着切歌
-          if (message.data) {
-            const songChangeData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            window.dispatchEvent(new CustomEvent('room-song-change', { detail: songChangeData }));
-          }
-          break;
-
-        case 'room_disband': {
-          // 房间被解散：自己解散时 disbandRoom 已标记手动断开，不再提示
-          const disbandedByMe = isManualDisconnectRef.current;
-          resetRoom();
-          if (!disbandedByMe) addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
-          break;
-        }
+      const response = await fetch('/api/rooms/mode', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ roomId: currentRoom.id, mode }),
+      });
+      if (!response.ok) {
+        console.error('切换模式失败:', response.status);
+        return false;
       }
+      setMyMember(prev => prev ? { ...prev, mode } : null);
+      return true;
+    } catch (err) {
+      console.error('切换模式失败:', err);
+      return false;
+    }
+  }, [authToken, currentRoom]);
+
+  // 房主同步上报
+  const reportMasterPlayback = useCallback((data: Omit<MasterSyncData, 'serverTime' | 'masterId' | 'masterName'>) => {
+    sendWSMessage('master_report', data);
+  }, [sendWSMessage]);
+
+  // 计算是否是房主（不在房间里时不是：未登录时 currentRoom?.ownerId 与 currentUser?.id 都是 undefined）
+  const isOwner = !!currentRoom && currentRoom.ownerId === currentUser?.id;
+
+  // 一起听的同步挂在这里而不是房间页：听歌模式跨页面保留，同步也要跨页面进行
+  const { isSyncing, switchMode, handleMessage: handleListenMessage } = useListenSync({ currentRoom, myMember, isConnected, isOwner, postMode, reportMasterPlayback });
+
+  // 处理 WebSocket 消息
+  // 只有解析放在 try 里：处理中的异常照常抛出，不被记成解析失败（e2e 也靠未捕获的异常发现处理出错）
+  const handleWSMessage = useCallback((event: MessageEvent) => {
+    let message: RoomWSMessage;
+    try {
+      message = JSON.parse(event.data);
     } catch (err) {
       console.error('解析 WebSocket 消息失败:', err);
+      return;
     }
-  }, [resetRoom, addToast, fetchRoomInfo, refreshRoomPlaylist]);
+
+    switch (message.type) {
+      case 'join':
+      case 'leave':
+      case 'role_update':
+      case 'grant_control':
+        memberEventsSinceSnapshotRef.current?.push(message);
+        setMembers(prev => applyMemberEvent(prev, message));
+        break;
+
+      case 'chat':
+        // 聊天消息 - 通过自定义事件分发给 RoomChat 组件
+        if (message.userId && message.username && message.data) {
+          const chatData = message.data as { content: string };
+          const chatMessage = {
+            id: message.timestamp,
+            userId: message.userId,
+            username: message.username,
+            content: chatData.content,
+            timestamp: message.timestamp,
+            type: 'chat' as const,
+          };
+          window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
+        }
+        break;
+
+      case 'playlist':
+        // 歌单每次增删、排序后，服务端发来写入的完整歌单（位置从 0 连续编号），以它为准
+        if (message.data) {
+          setPlaylist(message.data as RoomPlaylistItem[]);
+        }
+        break;
+
+      case 'song_add':
+      case 'song_del':
+      case 'playlist_reorder':
+        // 旧版后端只广播这三种增量消息、不发完整歌单（前端先于后端上线的这段时间）：按服务端歌单重新取一次。
+        // 新版后端不再发送它们，后端上线后可删除（T-ROOM-04）
+        if (message.roomId) {
+          refreshRoomPlaylist(message.roomId);
+        }
+        break;
+
+      case 'song_search':
+        // 歌曲搜索结果 - 通过自定义事件分发给 RoomChat 组件
+        if (message.userId && message.username && message.data) {
+          // 歌曲卡片原样交给 RoomChat（形状见 RoomChat 的 SongCard，与服务端的 SongCardData 一致）
+          const searchData = message.data as { query: string; songs?: unknown[] };
+          const chatMessage = {
+            id: message.timestamp || Date.now(),
+            userId: message.userId,
+            username: message.username,
+            content: `搜索「${searchData.query}」的结果：`,
+            timestamp: message.timestamp || Date.now(),
+            type: 'song_search' as const,
+            songs: searchData.songs,
+          };
+          window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
+        }
+        break;
+
+      case 'pong':
+        // 心跳响应 - 记录最后收到 pong 的时间
+        lastPongTimeRef.current = Date.now();
+        setLastHeartbeat(Date.now());
+        // 清除 pong 超时定时器
+        if (pongTimeoutRef.current) {
+          clearTimeout(pongTimeoutRef.current);
+          pongTimeoutRef.current = null;
+        }
+        break;
+
+      case 'connection_state':
+        // 服务器发送的连接状态通知
+        if (message.data) {
+          const stateData = message.data as ConnectionStateData;
+
+          if (stateData.state === 'connected') {
+            // 服务端把这条连接注册进房间之后才算连上：之前切模式、上报，服务端找不到这条连接，模式会丢
+            setIsConnected(true);
+            setConnectionStatus('connected');
+            setDisconnectReason(null);
+            setError(null);
+            // 服务端注册好这条连接后，在线成员里才有自己；断线期间错过的成员与歌单变化也在这里补上
+            // 取快照期间收到的上线、离开不能被快照盖掉：记下来，快照到了在它上面重放
+            const roomId = currentRoomIdRef.current;
+            if (roomId) {
+              const events: RoomWSMessage[] = [];
+              memberEventsSinceSnapshotRef.current = events;
+              fetchRoomInfo(roomId)
+                .then((info) => {
+                  if (info && memberEventsSinceSnapshotRef.current === events && currentRoomIdRef.current === roomId) {
+                    setMembers(events.reduce(applyMemberEvent, info.members || []));
+                  }
+                })
+                .catch((err) => console.error('刷新房间成员失败:', err))
+                .finally(() => {
+                  if (memberEventsSinceSnapshotRef.current === events) memberEventsSinceSnapshotRef.current = null;
+                });
+              refreshRoomPlaylist(roomId);
+            }
+          } else if (stateData.state === 'disconnected') {
+            // 服务器主动断开连接
+            const reason = stateData.reason as DisconnectReason || 'unknown';
+            closeReasonRef.current = reason;
+            setDisconnectReason(reason);
+
+            // 根据断线原因设置错误消息
+            const reasonMessages: Record<string, string> = {
+              'heartbeat_timeout': '心跳超时，连接已断开',
+              'replaced_by_new_connection': '您在其他地方登录，连接已断开',
+              'server_error': '服务器错误',
+            };
+            setError(reasonMessages[reason] || '连接已断开');
+          }
+        }
+        break;
+
+      case 'master_sync':
+      case 'master_request':
+      case 'master_mode':
+      case 'song_change':
+        // 一起听的同步：房主的播放状态、状态请求、模式变更与有权限成员的切歌，交给 useListenSync
+        handleListenMessage(message);
+        break;
+
+      case 'room_disband': {
+        // 房间被解散：自己解散时 disbandRoom 已标记手动断开，不再提示
+        const disbandedByMe = isManualDisconnectRef.current;
+        resetRoom();
+        if (!disbandedByMe) addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
+        break;
+      }
+    }
+  }, [resetRoom, addToast, fetchRoomInfo, refreshRoomPlaylist, handleListenMessage]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {
@@ -730,31 +729,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [authToken, currentRoom, resetRoom]);
 
-  // 把我在房间里的模式告诉服务端（只走 HTTP：失败时调用方能撤销），服务端确认后才更新 myMember；
-  // 播放器的切换由 useListenSync 的 switchMode 负责
-  const postMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
-    if (!authToken || !currentRoom) return false;
-
-    try {
-      const response = await fetch('/api/rooms/mode', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ roomId: currentRoom.id, mode }),
-      });
-      if (!response.ok) {
-        console.error('切换模式失败:', response.status);
-        return false;
-      }
-      setMyMember(prev => prev ? { ...prev, mode } : null);
-      return true;
-    } catch (err) {
-      console.error('切换模式失败:', err);
-      return false;
-    }
-  }, [authToken, currentRoom]);
-
   // 歌单操作
   const addSong = useCallback((song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => {
     sendWSMessage('song_add', song);
@@ -822,11 +796,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     sendWSMessage('grant_control', { targetUserId, canControl });
   }, [sendWSMessage]);
 
-  // 房主同步上报
-  const reportMasterPlayback = useCallback((data: Omit<MasterSyncData, 'serverTime' | 'masterId' | 'masterName'>) => {
-    sendWSMessage('master_report', data);
-  }, [sendWSMessage]);
-
   // 请求房主播放状态
   const requestMasterPlayback = useCallback(() => {
     sendWSMessage('master_request');
@@ -836,12 +805,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const sendSongChange = useCallback((data: Omit<SongChangeData, 'changedBy' | 'changedByName' | 'timestamp'>) => {
     sendWSMessage('song_change', data);
   }, [sendWSMessage]);
-
-  // 计算是否是房主（不在房间里时不是：未登录时 currentRoom?.ownerId 与 currentUser?.id 都是 undefined）
-  const isOwner = !!currentRoom && currentRoom.ownerId === currentUser?.id;
-
-  // 一起听的同步挂在这里而不是房间页：听歌模式跨页面保留，同步也要跨页面进行
-  const { isSyncing, switchMode } = useListenSync({ currentRoom, myMember, isConnected, isOwner, postMode, reportMasterPlayback });
 
   // 房间、歌单、我的模式或权限变化时通知 PlayerContext（不在房间页时也要按房间歌单切歌）；
   // 不在房间时同样派发，PlayerContext 据此退出听歌模式

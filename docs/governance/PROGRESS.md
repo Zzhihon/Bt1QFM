@@ -2942,3 +2942,49 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 变异：给 `model.Track` 加一个没人调用的导出方法 `Close`（别处有别的 `Close` 被调用），被报出。
 - 本批只改测试代码，靠上面的旧代码回放与变异验证，没有另起审查代理。
 - 本机 macOS：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。
+
+## 批次 72：一起听的四种消息直接交给 useListenSync；房间消息的 data 不再按字符串解析；删除没有来源的消息类型与常量（2026-12-24）
+
+**问题**：
+- T-WEB-41（P3）：RoomContext 收到 `master_sync`、`master_request`、`master_mode`、`song_change` 后，经 window 自定义事件转给 `useListenSync`。两者在同一个 Provider 里，事件总线只有一个发送方和一个接收方，类型靠 `CustomEvent<T>` 断言。
+- T-WEB-42（P3）：RoomContext 里 10 处 `typeof message.data === 'string' ? JSON.parse(message.data) : message.data`。
+- 服务端从没发送过 `error` 消息：`MsgTypeError` 自 `b4753ec` 起只有声明，前端却有处理分支。
+- archtest 的引用检查只管类型与方法，没人用的导出常量、变量一直留着。
+
+**核实**：服务端发给房间连接的每种消息，`Data` 都是对结构体或 map 做 `json.Marshal` 的结果，没有一处转发客户端的原始 `data`。核对范围是 `core/room` 里全部 `WSMessage{` 构造与发送路径：`announce`、`BroadcastWSMessage`、`SendToUser`、`replyPong`、`connection_state`。字符串形式的 `data` 只出现在反方向：前端 `sendWSMessage` 序列化两次，服务端 `HandleMessage` 开头解开，记为 T-WEB-44。
+
+**改动**：
+- `useListenSync`：
+  - 原来四个挂、摘 window 监听的 effect，改为四个处理函数，在调用时按身份、模式判断要不要处理。
+  - 返回一个不变的 `handleMessage`，经 ref 调到最近一次渲染的处理函数。连接的 `onmessage` 在建连时绑定一次，所以不能直接用每次渲染新建的函数。
+- RoomContext：
+  - `postMode`、`reportMasterPlayback`、`isOwner` 与 `useListenSync` 的调用移到 `handleWSMessage` 之前。
+  - 四种消息直接交给 `handleListenMessage`，四个事件名删除。
+  - 其余消息直接使用 `message.data`。
+  - `song_search` 去掉逐字段照抄的 `.map`：字段与服务端的 `SongCardData` 一一对应。
+- 删除：
+  - 前端的 `'error'` 消息类型与处理分支；
+  - `core/room/hub.go` 的 `MsgTypeError`、`MsgTypeSync`；
+  - `model/room.go` 的 `RoomRoleAdmin`、`RoomMsgTypeSystem`、`RoomMsgTypeSongAdd`。这三个值从没有代码写入过，对应的列是 `varchar(20)`，字段注释改为实际写入的取值。
+- 防回归：archtest 的引用检查扩展到导出的包级常量与变量，改名为 `TestExportedDeclarationsAreReferenced`。
+
+**新记录的任务**：
+- T-WEB-44：前端发送时两次序列化 `data`。
+- T-ROOM-10：聊天搜歌卡片在广播与历史消息里是两种形状（`id` 一个是数字一个是字符串），RoomChat 还处理服务端从没写过的消息类型。
+- T-ROOM-D2 补充：`transfer_owner` 的 WebSocket 处理自批次 69 起没有发送方。
+
+**审查**（独立审查代理，只给代码与要核实的问题）：未发现正确性问题，确认了服务端不发字符串 `data`、删掉的常量没有依赖方、hook 顺序与 effect 执行顺序不变。两处低严重度的行为变化已修：
+- 四种消息原来有 `if (message.data)`，去掉后缺 `data` 的消息会让处理函数抛错（现在的服务端一定带 `data`）。已在 `handleMessage` 里补回判断。
+- 处理函数原来挂在 window 事件上，抛出的异常是未捕获异常，e2e 的"页面没有异常"断言能看到；改为直接调用后，异常被 `handleWSMessage` 外层的 try 吞掉，只剩一条"解析失败"日志。已把 try 收窄到只包 `JSON.parse`：处理中的异常照常抛出（浏览器里 `onmessage` 抛错不影响连接）。变异"`onMasterMode` 做完事后抛错"被 e2e 以"页面异常：Error: M5"抓住。
+- 审查还指出：引用检查报错时让人"删掉"，若删的是 iota 块中间的常量，后面的值会整体移位。模块里只有一处未导出的 iota（`core/netease/client.go`），暂不处理。
+
+**验证**（本机 macOS）：
+- 审查修正后 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61（修正前也跑过一次，结果相同）。
+- 前端变异（4 个全部抓住，在 `/private/tmp/<user>/mut/b72-*` 副本里只跑相关用例）：
+  - 转发列表漏掉 `song_change`：7 个用例失败。
+  - 房主在聊天模式也应答状态请求：失败 1 个。
+  - 聊天模式也跟随切歌：失败 1 个。
+  - `handleMessage` 不经 ref、直接用首次渲染的处理函数：2 个跨页面用例失败。
+- archtest：
+  - 把扩展后的检查放到本批之前的代码（`702138c`）上跑，正好报出本批删掉的 5 个常量。
+  - 变异：加一个没人用的导出变量，被报出。

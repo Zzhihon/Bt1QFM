@@ -62,7 +62,7 @@ type RoomMember struct {
 	ID         int64      `json:"id" gorm:"primaryKey;autoIncrement"`
 	RoomID     string     `json:"roomId" gorm:"size:8;index;not null"`
 	UserID     int64      `json:"userId" gorm:"index;not null"`
-	Role       string     `json:"role" gorm:"size:20;default:'member'"` // owner, admin, member
+	Role       string     `json:"role" gorm:"size:20;default:'member'"` // RoomRoleOwner 或 RoomRoleMember
 	Mode       string     `json:"mode" gorm:"size:20;default:'chat'"`   // chat, listen
 	CanControl bool       `json:"canControl" gorm:"default:false"`      // 播放控制权限
 	JoinedAt   time.Time  `json:"joinedAt"`
@@ -80,7 +80,7 @@ type RoomMessage struct {
 	RoomID      string       `json:"roomId" gorm:"size:8;index;not null"`
 	UserID      int64        `json:"userId" gorm:"not null"`
 	Content     string       `json:"content" gorm:"type:text;not null"`
-	MessageType string       `json:"messageType" gorm:"size:20;default:'text'"` // text, system, song_add, song_search
+	MessageType string       `json:"messageType" gorm:"size:20;default:'text'"` // RoomMsgTypeText 或 RoomMsgTypeSongSearch
 	Songs       SongCardList `json:"songs,omitempty" gorm:"type:json"`          // 歌曲卡片列表(JSON)
 	CreatedAt   time.Time    `json:"createdAt" gorm:"index"`
 }
@@ -155,7 +155,6 @@ const (
 
 	// 成员角色
 	RoomRoleOwner  = "owner"
-	RoomRoleAdmin  = "admin"
 	RoomRoleMember = "member"
 
 	// 成员模式
@@ -164,7 +163,5 @@ const (
 
 	// 消息类型
 	RoomMsgTypeText       = "text"
-	RoomMsgTypeSystem     = "system"
-	RoomMsgTypeSongAdd    = "song_add"
 	RoomMsgTypeSongSearch = "song_search" // 歌曲搜索结果
 )

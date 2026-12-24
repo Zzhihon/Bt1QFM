@@ -27,15 +27,15 @@ var externalInterfaceMethods = map[string]bool{
 	"TableName": true, // gorm 表名约定
 }
 
-// TestExportedMethodsAndTypesAreReferenced：导出的方法、接口方法与类型必须在生产代码里被引用。
+// TestExportedDeclarationsAreReferenced：导出的方法、接口方法、类型与包级常量、变量必须在生产代码里被引用。
 //
-// make go-dead（deadcode）只检查函数可达性：不管类型；类型只要流经反射（日志字段、JSON 编码），
+// make go-dead（deadcode）只检查函数可达性：不管类型、常量与变量；类型只要流经反射（日志字段、JSON 编码），
 // 它的全部导出方法都被视为"经反射可达"；接口方法的实现只要类型转成过这个接口也算可达。
 // 这里用类型检查器按对象统计引用（T-TOOL-05）：同名的方法在别处被调用不算，
 // 原来按名字统计时 RoomRepository.Update、TrackRepository.BeginTx 这类都因此漏报（T-DEAD-03）。
 // 经接口的调用 x.Method() 记在接口方法上，再传给模块里实现了这个接口的类型的同名方法；
 // 接口里声明方法本身不算引用。由模块外代码经接口调用的方法登记在 externalInterfaceMethods。
-func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
+func TestExportedDeclarationsAreReferenced(t *testing.T) {
 	pkgs := typeCheckModule(t)
 
 	type decl struct {
@@ -75,6 +75,11 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 					kind = "interface method"
 				}
 				decls = append(decls, decl{p.fset.Position(obj.Pos()), kind, obj})
+			case *types.Const, *types.Var:
+				if obj.Parent() != obj.Pkg().Scope() {
+					continue // 局部常量与变量、结构体字段、参数
+				}
+				decls = append(decls, decl{p.fset.Position(obj.Pos()), kindOf(obj), obj})
 			}
 		}
 	}
@@ -189,3 +194,10 @@ func typeCheckModule(t *testing.T) []checkedPackage {
 type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+func kindOf(obj types.Object) string {
+	if _, ok := obj.(*types.Const); ok {
+		return "const"
+	}
+	return "var"
+}

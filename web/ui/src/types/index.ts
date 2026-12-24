@@ -213,7 +213,6 @@ export interface RoomPlaylistUpdate {
 export type RoomWSMessageType =
   | 'join'
   | 'leave'
-  | 'error'
   | 'ping'
   | 'pong'
   | 'chat'
