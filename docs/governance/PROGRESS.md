@@ -4760,3 +4760,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 网易云的无损 FLAC 是否普遍带封面，没有统计。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `go test -race ./...`）。新测试本机实际运行，没有跳过：`-v` 显示 `.mp3`、`.flac` 两个子测试都 PASS。
+
+## 批次 139：从播放列表删歌删掉所有副本，与前端一致（T-REL-33）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，已复现）：
+- 服务端加歌不去重，两个标签页各加一次，列表里就有两份同一首歌。
+- 前端 `removeFromPlaylist` 按“删掉这首的所有副本”算出删除后的列表，并决定接着放哪首；注释里写的是服务端用 `PurgeFromPlaylist`。
+- `DELETE /api/playlist` 实际调的是 `cache.RemoveTrackFromPlaylist`，只删第一份。列表 `[X, Y, X]` 删掉 X，界面显示 `[Y]`，下次取回又是 `[Y, X]`。
+- 拖动一首已不在列表里的歌（别的标签页刚删过）回 500。
+
+**改动**：
+- `DELETE /api/playlist` 改用 `cache.PurgeFromPlaylist`，与曲库删除曲目时同一个函数。不在列表里时也回 200：删除可以重复做。
+- 删掉 `RemoveTrackFromPlaylist`。`errNotInPlaylist` 导出为 `ErrNotInPlaylist`，现在只用于移动；`MovePlaylistItemHandler` 收到它时回 404。前端对拖动失败一律提示并重取列表，不用改。
+
+**测试**：
+- `cache`：`TestRemoveTrackFromPlaylistMatchesSourceAndID` 改为 `TestPurgeFromPlaylistMatchesSourceAndID`，列表里放两份网易云歌曲 5，删一次两份都没有；再删一次不报错，也不动本地曲目 5。旧数据用例改为调 `PurgeFromPlaylist`。移动不在列表里的歌，断言返回 `ErrNotInPlaylist`。
+- `server`：新增 `TestPlaylistDeleteRemovesEveryCopyAndMoveOfMissingSongIs404`。经路由删 `[x, y, x]` 里的 x 应只剩 y，再删一次 200，拖动不在列表里的歌 404。
+  - 换回旧的 `playlist_handler.go`、`playlist_cache.go` 复跑失败：删除后实际剩 `[y, x]`。
+- `TestPlaylistPutIsRouted` 原来断言移动不在列表里的歌回 500，把这个错误行为锁住了，改为 404。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。

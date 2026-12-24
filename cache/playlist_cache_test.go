@@ -28,8 +28,8 @@ func playlistTitles(t *testing.T, ctx context.Context, userID int64) []string {
 	return titles
 }
 
-// 本地曲目与网易云歌曲的 ID 可能相同：删除时来源与 ID 都要对上，不能删掉另一首
-func TestRemoveTrackFromPlaylistMatchesSourceAndID(t *testing.T) {
+// 本地曲目与网易云歌曲的 ID 可能相同：删除时来源与 ID 都要对上，不能删掉另一首；同一首歌的重复副本一起删掉
+func TestPurgeFromPlaylistMatchesSourceAndID(t *testing.T) {
 	testredis.Use(t, &RedisClient)
 	ctx := context.Background()
 	userID := time.Now().UnixNano() // CI 的 Redis 是共用的，用不会与别的测试撞上的用户
@@ -39,24 +39,28 @@ func TestRemoveTrackFromPlaylistMatchesSourceAndID(t *testing.T) {
 		{TrackID: 5, Title: "local-5"},
 		{NeteaseID: 5, Title: "netease-5"},
 		{TrackID: 7, Title: "local-7"},
+		{NeteaseID: 5, Title: "netease-5"}, // 另一个标签页又加了一次
 	} {
 		if err := AddTrackToPlaylist(ctx, userID, item); err != nil {
 			t.Fatalf("AddTrackToPlaylist(%s): %v", item.Title, err)
 		}
 	}
 
-	if err := RemoveTrackFromPlaylist(ctx, userID, model.NeteaseStream(5)); err != nil {
+	if err := PurgeFromPlaylist(ctx, userID, model.NeteaseStream(5)); err != nil {
 		t.Fatalf("删除网易云歌曲 5: %v", err)
 	}
 	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); got != "[local-5 local-7]" {
-		t.Fatalf("删除网易云歌曲 5 后应剩 [local-5 local-7]，实际 %s", got)
+		t.Fatalf("删除网易云歌曲 5 后应剩 [local-5 local-7]（两份副本都删掉），实际 %s", got)
 	}
 
-	if err := RemoveTrackFromPlaylist(ctx, userID, model.NeteaseStream(5)); err == nil {
-		t.Fatal("网易云歌曲 5 已不在列表里，再删应报错，而不是删掉本地曲目 5")
+	if err := PurgeFromPlaylist(ctx, userID, model.NeteaseStream(5)); err != nil {
+		t.Fatalf("网易云歌曲 5 已不在列表里，再删应什么也不做: %v", err)
+	}
+	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); got != "[local-5 local-7]" {
+		t.Fatalf("再删网易云歌曲 5 不应删掉本地曲目 5，实际 %s", got)
 	}
 
-	if err := RemoveTrackFromPlaylist(ctx, userID, model.LocalStream(5)); err != nil {
+	if err := PurgeFromPlaylist(ctx, userID, model.LocalStream(5)); err != nil {
 		t.Fatalf("删除本地曲目 5: %v", err)
 	}
 	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); got != "[local-7]" {
@@ -65,7 +69,7 @@ func TestRemoveTrackFromPlaylistMatchesSourceAndID(t *testing.T) {
 }
 
 // 旧数据的成员 JSON 带着现在已没有的字段：按解析出的来源与 ID 认歌，删得掉
-func TestRemoveTrackFromPlaylistRemovesLegacyMember(t *testing.T) {
+func TestPurgeFromPlaylistRemovesLegacyMember(t *testing.T) {
 	testredis.Use(t, &RedisClient)
 	ctx := context.Background()
 	userID := time.Now().UnixNano()
@@ -77,7 +81,7 @@ func TestRemoveTrackFromPlaylistRemovesLegacyMember(t *testing.T) {
 		t.Fatalf("写入旧数据: %v", err)
 	}
 
-	if err := RemoveTrackFromPlaylist(ctx, userID, model.NeteaseStream(9)); err != nil {
+	if err := PurgeFromPlaylist(ctx, userID, model.NeteaseStream(9)); err != nil {
 		t.Fatalf("删除旧数据里的网易云歌曲 9: %v", err)
 	}
 	if got := playlistTitles(t, ctx, userID); len(got) != 0 {
@@ -234,7 +238,7 @@ func TestMovePlaylistItemMatchesSourceAndID(t *testing.T) {
 		t.Fatalf("位置超出列表时应移到最后并重新编号 [netease-5@0 local-7@1 local-5@2]，实际 %v", got)
 	}
 
-	if err := MovePlaylistItem(ctx, userID, model.NeteaseStream(7), 0); err == nil {
-		t.Fatal("网易云歌曲 7 不在列表里，应报错，而不是移动本地曲目 7")
+	if err := MovePlaylistItem(ctx, userID, model.NeteaseStream(7), 0); !errors.Is(err, ErrNotInPlaylist) {
+		t.Fatalf("网易云歌曲 7 不在列表里，应返回 ErrNotInPlaylist，而不是移动本地曲目 7：%v", err)
 	}
 }

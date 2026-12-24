@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -255,6 +256,10 @@ func (h *APIHandler) MovePlaylistItemHandler(ctx context.Context, userID int64, 
 	}
 
 	if err := cache.MovePlaylistItem(ctx, userID, stream, position); err != nil {
+		if errors.Is(err, cache.ErrNotInPlaylist) {
+			http.Error(w, "Track not in playlist", http.StatusNotFound)
+			return
+		}
 		logger.Error("调整播放列表顺序失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, "Failed to move track in playlist", http.StatusInternalServerError)
 		return
@@ -265,14 +270,14 @@ func (h *APIHandler) MovePlaylistItemHandler(ctx context.Context, userID int64, 
 	})
 }
 
-// RemoveFromPlaylistHandler 从播放列表中删除歌曲
+// RemoveFromPlaylistHandler 从播放列表中删掉这首歌的所有副本（见 cache.PurgeFromPlaylist）；不在列表里也回 200
 func (h *APIHandler) RemoveFromPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	stream, ok := streamFromQuery(w, r)
 	if !ok {
 		return
 	}
 
-	if err := cache.RemoveTrackFromPlaylist(ctx, userID, stream); err != nil {
+	if err := cache.PurgeFromPlaylist(ctx, userID, stream); err != nil {
 		logger.Error("从播放列表移除失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, "Failed to remove track from playlist", http.StatusInternalServerError)
 		return
