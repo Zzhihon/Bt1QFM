@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import { USER_FIELD_MAX_LENGTH } from '../../utils/userFields';
 
 const RegisterForm: React.FC = () => {
   const { register } = useAuth();
@@ -38,6 +39,7 @@ const RegisterForm: React.FC = () => {
             </label>
             <input
               id="usernameReg"
+              maxLength={USER_FIELD_MAX_LENGTH.username}
               name="username"
               type="text"
               required
@@ -52,6 +54,7 @@ const RegisterForm: React.FC = () => {
             </label>
             <input
               id="emailReg"
+              maxLength={USER_FIELD_MAX_LENGTH.email}
               name="email"
               type="email"
               required
@@ -80,6 +83,7 @@ const RegisterForm: React.FC = () => {
             </label>
             <input
               id="phoneReg"
+              maxLength={USER_FIELD_MAX_LENGTH.phone}
               name="phone"
               type="tel"
               value={phone}

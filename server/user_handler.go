@@ -62,6 +62,13 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	if problem := tooLongField(
+		userField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
+		userField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
+	); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
 
 	// 从上下文中获取用户ID
 	caller, ok := currentUser(w, r)
@@ -103,6 +110,16 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	// 与注册一样，用户名与邮箱必填：原来空串照样写进库
 	if req.Username == "" || req.Email == "" {
 		http.Error(w, "Username and email are required", http.StatusBadRequest)
+		return
+	}
+	if problem := tooLongField(
+		userField{"username", req.Username, maxUsernameLength},
+		userField{"email", req.Email, maxEmailLength},
+		userField{"phone", req.Phone, maxPhoneLength},
+		userField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
+		userField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
+	); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}
 

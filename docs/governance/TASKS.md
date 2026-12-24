@@ -35,6 +35,7 @@
 | T-WEB-87 | P2 | DONE（批次 174） | 专辑页“创建”：提交按钮只在上传封面时禁用，专辑请求进行中再点（或没选封面时连点）会建出两个同样的专辑；选了封面却上传失败时，提示“封面上传失败”后照样建出一个没有封面的专辑，紧接着又提示“专辑创建成功” | `web/ui/src/components/views/AlbumsView.tsx` 的 `handleCreateAlbum`、`handleCoverUpload` | 上传封面加创建专辑整段期间禁用提交按钮（“创建中…”）；封面上传失败时不建专辑，表单、已选封面与填好的字段原样留着 |
 | T-WEB-88 | P2 | DONE（批次 176） | 上传表单的“取消”只关掉表单，请求照样传完：过一会儿弹出“歌曲上传成功”并重取列表，取消等于没取消（曲库上传 `UploadForm` 与专辑上传 `AlbumTrackUploadForm`）。前端改成真的中止后，专辑上传在文件传完、服务端处理期间断开时，`AddTracksToAlbum` 用的是请求的 ctx，会失败，已建好的曲目只留在曲库里 | `web/ui/src/components/upload/*.tsx` 的取消按钮；`server/album_handler.go` 的 `AddTracksToAlbum(r.Context(), …)` | 两个表单共用 `useAbortableUpload`：点取消或表单卸载时中止请求，中止后只提示“已取消上传”；服务端在曲目建好之后用 `context.WithoutCancel` 把它们加进专辑 |
 | T-WEB-89 | P3 | DONE（批次 177） | 个人资料页：简化视图的网易云用户名、UID 两栏总是读编辑表单，没进过编辑时是空的，看不出已经绑定，取消编辑后又留着改了一半的值；取消编辑不清校验错误，“UID 必填”还挂在显示资料的栏下面；完整档案的“已绑定网易云账号”只看用户名，可用户名是选填、UID 才是必填，收藏页也是两者有一个就算绑定 | `web/ui/src/components/views/ProfileView.tsx` | 不编辑时两个视图都显示按已保存资料生成的 `profileForm(currentUser)`，编辑时显示表单；取消时清掉校验错误；已绑定按用户名或 UID |
+| T-WEB-90 | P2 | DONE（批次 179） | 注册、改资料、绑定网易云不查字段长度，超出 users 表列宽（用户名 100、邮箱 255、手机 20、网易云用户名 255、UID 64 个字符）的值直接交给 MySQL：严格模式下 Error 1406，接口回 500；非严格模式下截断后保存。前端输入框也没有 maxLength | `server/auth_handler.go` `RegisterHandler`；`server/user_handler.go` 两个更新接口；`db/database.go` 建表语句 | `server/user_fields.go` 的列宽常量与 `tooLongField`：超长回 400 并指明字段；前端 `utils/userFields.ts` 的同一组上限用作 maxLength |
 
 ## 稳定性 / 正确性（REL）
 

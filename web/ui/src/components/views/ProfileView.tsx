@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check, User } from 'lucide-react';
 import { nullableText } from '../../utils/nullableText';
 import type { User as Profile } from '../../types';
+import { USER_FIELD_MAX_LENGTH } from '../../utils/userFields';
 
 // 资料的可编辑字段：进入编辑时按它填表，不编辑时两个视图都显示它
 const profileForm = (user: Profile) => ({
@@ -259,6 +260,7 @@ const ProfileView: React.FC = () => {
                 <input
                   type="text"
                   value={editForm.username}
+                  maxLength={USER_FIELD_MAX_LENGTH.username}
                   onChange={(e) => setEditForm({...editForm, username: e.target.value})}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入用户名"
@@ -278,6 +280,7 @@ const ProfileView: React.FC = () => {
                 <input
                   type="email"
                   value={editForm.email}
+                  maxLength={USER_FIELD_MAX_LENGTH.email}
                   onChange={(e) => setEditForm({...editForm, email: e.target.value})}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入邮箱地址"
@@ -297,6 +300,7 @@ const ProfileView: React.FC = () => {
                 <input
                   type="tel"
                   value={editForm.phone}
+                  maxLength={USER_FIELD_MAX_LENGTH.phone}
                   onChange={(e) => setEditForm({...editForm, phone: e.target.value})}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入手机号码"
@@ -334,6 +338,7 @@ const ProfileView: React.FC = () => {
                 <input
                   type="text"
                   value={shown.neteaseUsername}
+                  maxLength={USER_FIELD_MAX_LENGTH.neteaseUsername}
                   onChange={(e) => {
                     setEditForm({...editForm, neteaseUsername: e.target.value});
                     setValidationErrors({...validationErrors, neteaseUsername: ''});
@@ -358,6 +363,7 @@ const ProfileView: React.FC = () => {
                 <input
                   type="text"
                   value={shown.neteaseUID}
+                  maxLength={USER_FIELD_MAX_LENGTH.neteaseUID}
                   onChange={(e) => {
                     setEditForm({...editForm, neteaseUID: e.target.value});
                     setValidationErrors({...validationErrors, neteaseUID: ''});
@@ -510,6 +516,7 @@ const ProfileView: React.FC = () => {
                     <input
                       type="text"
                       value={editForm.username}
+                      maxLength={USER_FIELD_MAX_LENGTH.username}
                       onChange={(e) => setEditForm({...editForm, username: e.target.value})}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入用户名"
@@ -527,6 +534,7 @@ const ProfileView: React.FC = () => {
                     <input
                       type="email"
                       value={editForm.email}
+                      maxLength={USER_FIELD_MAX_LENGTH.email}
                       onChange={(e) => setEditForm({...editForm, email: e.target.value})}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入邮箱地址"
@@ -544,6 +552,7 @@ const ProfileView: React.FC = () => {
                     <input
                       type="tel"
                       value={editForm.phone}
+                      maxLength={USER_FIELD_MAX_LENGTH.phone}
                       onChange={(e) => setEditForm({...editForm, phone: e.target.value})}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入手机号码"
@@ -581,6 +590,7 @@ const ProfileView: React.FC = () => {
                   <input
                     type="text"
                     value={shown.neteaseUsername}
+                    maxLength={USER_FIELD_MAX_LENGTH.neteaseUsername}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUsername: e.target.value});
@@ -617,6 +627,7 @@ const ProfileView: React.FC = () => {
                   <input
                     type="text"
                     value={shown.neteaseUID}
+                    maxLength={USER_FIELD_MAX_LENGTH.neteaseUID}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUID: e.target.value});

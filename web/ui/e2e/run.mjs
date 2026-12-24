@@ -1114,6 +1114,44 @@ const tests = [
     },
   },
   {
+    name: '注册与改资料的输入框按 users 表的列宽截断（用户名 100、邮箱 255、手机 20、网易云 UID 64），不把超长的值交给服务端',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { ...user, email: 'e2e@example.invalid' } } }],
+      });
+      const typeInto = async (selector, text) => {
+        await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+        await page.send('Input.insertText', { text });
+        return page.evaluate(`document.querySelector(${JSON.stringify(selector)}).value.length`);
+      };
+      await page.goto(`${app}${BASE}/register`);
+      await page.waitFor(`!!document.querySelector('#usernameReg')`, '注册表单渲染');
+      for (const [selector, max] of [['#usernameReg', 100], ['#emailReg', 255], ['#phoneReg', 20]]) {
+        const length = await typeInto(selector, 'x'.repeat(max + 10));
+        assert(length === max, `${selector} 应截断到 ${max} 个字符，实际 ${length}`);
+      }
+      await page.close();
+
+      const profile = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { ...user, email: 'e2e@example.invalid' } } }],
+        initScript: loggedIn(),
+      });
+      await profile.goto(`${app}${BASE}/profile`);
+      await profile.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '编辑')`, '个人资料页渲染');
+      await profile.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '编辑').click()`);
+      const uid = 'input[placeholder^="输入您的网易云UID"]';
+      await profile.waitFor(`!document.querySelector('${uid}').disabled`, '进入编辑');
+      await profile.evaluate(`document.querySelector('${uid}').focus()`);
+      await profile.send('Input.insertText', { text: '9'.repeat(70) });
+      const length = await profile.evaluate(`document.querySelector('${uid}').value.length`);
+      assert(length === 64, `网易云 UID 应截断到 64 个字符，实际 ${length}`);
+      assert(page.exceptions.length === 0 && profile.exceptions.length === 0, `页面异常：${[...page.exceptions, ...profile.exceptions].join('\n')}`);
+      await profile.close();
+    },
+  },
+  {
     name: '个人资料页的完整档案里点退出：留在应用里（带 /1qfm 前缀）的登录页，不整页跳到站点根下的 /login',
     async run({ chrome, app }) {
       const page = await chrome.newPage({

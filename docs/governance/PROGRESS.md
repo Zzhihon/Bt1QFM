@@ -5534,3 +5534,27 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 换回上一版 `auth_handler.go` 复跑，失败在“用 carol@example.com 登录：401、用户 0，want 200、用户 3”。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+## 批次 179：用户资料字段超出列宽时回 400、输入框按列宽截断（T-WEB-90，2026-12-25）
+
+**问题**（扫描子代理的发现 #7）：注册、改资料、绑定网易云三个接口不查长度，超出 `users` 表列宽的值直接交给 MySQL。严格模式下报 Error 1406，接口回 500，前端只显示“更新失败，请重试”；非严格模式下截断后保存。前端输入框也没有 `maxLength`。
+
+**改动**：
+- 新增 `server/user_fields.go`：
+  - 列宽常量 `maxUsernameLength` 等五个，取自 `db/database.go` 的建表语句，`VARCHAR` 按字符计；
+  - `tooLongField(fields ...userField)` 用 `utf8.RuneCountInString` 计长度，返回第一个超长字段的提示（`<字段> is too long (at most N characters)`），字段名取请求体的 JSON 键。
+- `RegisterHandler` 查用户名、邮箱、手机；`UpdateUserProfileHandler` 查五个字段；`UpdateNeteaseInfoHandler` 查两个网易云字段。超长回 400。
+- 前端新增 `utils/userFields.ts` 的 `USER_FIELD_MAX_LENGTH`（与服务端一致，注释互相指向）：
+  - 注册表单的 3 个输入框、个人资料两个视图的 10 个输入框加上 `maxLength`；
+  - 注册页本来就显示服务端的错误文字，超长时能看到是哪个字段。
+
+**测试**：
+- `TestTooLongFieldCountsCharacters`：100 个汉字（300 字节）不超长；提示文案固定。
+- `TestTooLongUserFieldsAreRejectedBeforeSaving`：三个接口各发一个超长字段，应回 400 并指明字段。用 `testrepo.Users`，它的写方法被调用即 panic，所以这条测试同时证明超长的值没有走到仓库。换回上一版的两个 handler 复跑，在仓库调用处 panic，FAIL。
+- `TestUserFieldsUpToColumnWidthAreSavedLongerAreRejected`（真实 MySQL）：
+  - 每个字段写到列宽为止（用户名 100 个汉字、网易云用户名 255 个汉字）都能照常保存、读回一致；多一个字符回 400；
+  - 列宽比常量窄时，写到上限那一步就会失败，这条测试把常量和建表语句绑在一起。
+  - **本机没有跑**：本机 `mysqld` 因为 Homebrew 的 abseil 版本不匹配起不来；Docker 守护进程没开，启动 colima 要起虚拟机，没有擅自启动；`neo-hs` 连不上。这条测试在 CI（`TEST_MYSQL_DSN`）里会跑。“原来回 500”是按 MySQL 严格模式的行为推断的，没有在本机复现。
+- 新增 e2e“注册与改资料的输入框按 users 表的列宽截断……”：注册页三个输入框、改资料的 UID 输入框，输入超过上限 10 个字符后，值的长度等于上限。换回上一版的两个表单复跑，失败在“#usernameReg 应截断到 100 个字符，实际 110”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 111/111。真实 MySQL 的那条测试在本机被跳过（见上）。

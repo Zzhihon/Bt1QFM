@@ -107,6 +107,14 @@ func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Username, password and email are required", http.StatusBadRequest)
 		return
 	}
+	if problem := tooLongField(
+		userField{"username", req.Username, maxUsernameLength},
+		userField{"email", req.Email, maxEmailLength},
+		userField{"phone", req.Phone, maxPhoneLength},
+	); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
 
 	hashedPassword, err := auth.HashPassword(req.Password)
 	if err != nil {
