@@ -645,8 +645,7 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 // notify 给房间里的一个人发一条只有他看得到的提示（MsgTypeNotice），不存进聊天记录。
 // 他已经断开时没有可发的连接，提示随之作废
 func (m *RoomManager) notify(roomID string, userID int64, notice NoticeData) {
-	data, _ := json.Marshal(&notice)
-	if err := m.hub.SendToUser(roomID, userID, &WSMessage{Type: MsgTypeNotice, RoomID: roomID, UserID: userID, Data: data}); err != nil {
+	if err := m.hub.SendToUser(roomID, userID, noticeMessage(roomID, userID, notice)); err != nil {
 		logger.Debug("提示没有发出", logger.String("roomId", roomID), logger.Int64("userId", userID), logger.ErrorField(err))
 	}
 }

@@ -5558,3 +5558,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 新增 e2e“注册与改资料的输入框按 users 表的列宽截断……”：注册页三个输入框、改资料的 UID 输入框，输入超过上限 10 个字符后，值的长度等于上限。换回上一版的两个表单复跑，失败在“#usernameReg 应截断到 100 个字符，实际 110”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 111/111。真实 MySQL 的那条测试在本机被跳过（见上）。
+
+## 批次 180：房间里一条消息处理时 panic 只让这一条失败（T-REL-44，2026-12-25）
+
+**问题**（批次 173 登记，改动前就存在）：`room_handler` 用 `go client.ReadPump(...)` 把读循环起在自己的协程里。`HandleMessage` 一路下去（仓库、网易云搜歌、广播）任何一处 panic 都没有 recover，整个进程退出，所有房间、聊天助手和 HTTP 服务一起断开。仓库里非测试代码原来只有批次 173 给聊天助手加的那一处 `recover()`。
+
+**改动**（`core/room/hub.go`）：
+- 新增 `Client.handle`：`ReadPump` 把每条消息交给它，`defer recover`。panic 时记 Error 日志（房间、用户、消息类型、panic 值、堆栈），给发送者一条 `notice`“这条操作没有完成，请重试”，读循环照常继续。
+- 新增 `noticeMessage(roomID, userID, notice)` 构造提示消息。`RoomManager.notify` 改用它，提示消息只在一处拼。
+- 前端原本就处理 `notice`，旧页面同样能显示。
+
+**没改的**：
+- handler panic 时如果持有一把没用 `defer` 释放的锁，这把锁会一直占着。这只能逐处检查，recover 兜不住，但总比进程退出好。
+- 房间里由 `time.AfterFunc` 等自己起的协程同样没有 recover，这次没有动。
+
+**测试**：新增 `TestReadPumpSurvivesPanickingHandler`，经真实的 WebSocket 连接：
+- 第一条消息让处理函数 panic，客户端应收到“这条操作没有完成”的提示，连接不断；
+- 第二条照常交给处理函数。
+
+`-race -count=3` 通过。换回上一版 `hub.go`、`manager.go` 复跑，整个测试进程以 `panic: 处理时出了意外` 退出。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。

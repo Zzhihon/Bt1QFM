@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -81,6 +82,12 @@ type ChatData struct {
 type NoticeData struct {
 	Content string `json:"content"`
 	Draft   string `json:"draft,omitempty"`
+}
+
+// noticeMessage 是发给房间 roomID 里用户 userID 的一条提示
+func noticeMessage(roomID string, userID int64, notice NoticeData) *WSMessage {
+	data, _ := json.Marshal(&notice)
+	return &WSMessage{Type: MsgTypeNotice, RoomID: roomID, UserID: userID, Data: data}
 }
 
 // SongSearchData 歌曲搜索结果数据。卡片与存进聊天记录的同一份（model.SongCard），
@@ -699,8 +706,29 @@ func (c *Client) ReadPump(ctx context.Context, handler func(ctx context.Context,
 			continue
 		}
 
-		handler(ctx, c, &msg)
+		c.handle(ctx, handler, &msg)
 	}
+}
+
+// handle 把一条消息交给 handler。handler 里 panic 只让这一条失败：记日志、给发送者一条提示，连接照常。
+// ReadPump 跑在自己的协程里，没有 net/http 的 recover 兜底：原来一条消息的 panic 让整个进程退出，所有房间一起断开
+func (c *Client) handle(ctx context.Context, handler func(ctx context.Context, client *Client, msg *WSMessage), msg *WSMessage) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		logger.Error("处理房间消息时 panic",
+			logger.String("room", c.RoomID),
+			logger.Int64("user", c.UserID),
+			logger.String("type", string(msg.Type)),
+			logger.Any("panic", p),
+			logger.String("stack", string(debug.Stack())))
+		if notice, err := json.Marshal(noticeMessage(c.RoomID, c.UserID, NoticeData{Content: "这条操作没有完成，请重试"})); err == nil {
+			c.trySend(notice)
+		}
+	}()
+	handler(ctx, c, msg)
 }
 
 // replyPong 记录心跳并回复 pong（携带服务器时间，前端用于校准时钟）

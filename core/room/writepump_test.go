@@ -94,3 +94,67 @@ func TestReadPumpAcceptsLongestChatMessage(t *testing.T) {
 		t.Fatalf("%d 字节的一帧没有交给处理函数（连接：%v）", len(frame), readErr)
 	}
 }
+
+// 处理一条消息时 panic 只让这一条失败：发送者收到提示，连接照常，下一条照常处理。
+// 原来 panic 从 ReadPump 的协程一路向上，没有 recover，整个进程退出
+func TestReadPumpSurvivesPanickingHandler(t *testing.T) {
+	hub := NewRoomHub()
+	go hub.Run()
+	t.Cleanup(hub.Stop)
+	handled := make(chan string, 2)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("升级失败: %v", err)
+			return
+		}
+		c := NewClient(hub, conn, "room-panic", 1, "u")
+		go c.WritePump()
+		go c.ReadPump(context.Background(), func(_ context.Context, _ *Client, msg *WSMessage) {
+			var chat ChatData
+			json.Unmarshal(msg.Data, &chat)
+			if chat.Content == "boom" {
+				panic("处理时出了意外")
+			}
+			handled <- chat.Content
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	send := func(content string) {
+		t.Helper()
+		data, _ := json.Marshal(ChatData{Content: content})
+		frame, _ := json.Marshal(WSMessage{Type: MsgTypeChat, RoomID: "room-panic", Data: data})
+		if err := conn.WriteMessage(websocket.TextMessage, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	send("boom")
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, frame, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("panic 之后应收到提示，连接却断了：%v", err)
+	}
+	var msg WSMessage
+	var notice NoticeData
+	if json.Unmarshal(frame, &msg) != nil || msg.Type != MsgTypeNotice || json.Unmarshal(msg.Data, &notice) != nil || notice.Content != "这条操作没有完成，请重试" {
+		t.Fatalf("应收到“这条操作没有完成”的提示，实际 %s", frame)
+	}
+
+	send("ok")
+	select {
+	case content := <-handled:
+		if content != "ok" {
+			t.Fatalf("下一条应照常处理，实际处理了 %q", content)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("panic 之后的下一条没有交给处理函数")
+	}
+}
