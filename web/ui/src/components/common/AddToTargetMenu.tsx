@@ -50,11 +50,7 @@ const AddToTargetMenu: React.FC<AddToTargetMenuProps> = ({
 
     setIsLoadingRooms(true);
     try {
-      const response = await fetch('/api/rooms/my', {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
+      const response = await fetch('/api/rooms/my');
 
       if (response.ok) {
         const rooms: RoomInfo[] = await response.json();

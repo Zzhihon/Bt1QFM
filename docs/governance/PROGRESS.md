@@ -2575,3 +2575,68 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 不设 `TEST_REDIS_ADDR` 跑 `./server`：ok。
 - `make check`：见下一行。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 57/57。审查前也跑过一次，退出码 0。
+
+## 批次 64：令牌与 401 只由拦截器处理，删掉 36 处手写的 Authorization 头与 10 处 401 分支（2026-12-24）
+
+**问题**（T-WEB-35，P2）：
+- `authInterceptor` 早就接管了 `fetch`：给发往本站与后端的请求附上令牌，收到 401 时清除登录态并跳到登录页。
+- 但 14 个组件和 context 里还各自做了一遍：
+  - 36 处手写 `Authorization: Bearer …`，写法有三种；
+  - 10 处手写 `if (response.status === 401) { authInterceptor.triggerUnauthorized(); return; }`。
+- 这 10 处分支要等拦截器处理完才会执行，于是登录态被清两次、跳转也发两次。分支存在的真正理由是"提前返回，免得跳走前提示加载失败"。
+- 拦截器只在模块被导入时、作为副作用装上。碰巧有 3 个文件导入了它，所以一直装着；哪天这 3 处都删了，令牌就悄悄没了。
+
+**改动**：
+- `utils/authInterceptor.ts`：
+  - 改为导出 `installAuthInterceptor()`，由 `main.tsx` 在渲染前显式安装。
+  - 收到 401 且要跳登录页时，不把响应交还给调用方：返回一个不会结束的 Promise，页面随即整页跳走。已经在登录页、注册页时不跳转，照常返回 401。登录、注册接口的 401 仍交给调用方显示。
+  - 没人调用的 `checkTokenValidity`、`createAuthInterceptor`、默认导出的类、只打日志的 `onUnauthorized` 回调都删掉。
+- 36 处手写的头与 10 处 401 分支删除。
+  - 只为拼头存在的变量删除：`const token = authToken`、`useAuth()` 里没人读的 `authToken`。
+  - 只为拼头写进依赖数组的 `authToken` 删除；`fetchRoomPlaylist`、`fetchRoomInfo` 因此不再随令牌重建，没有 effect 依赖它们在登录时重新执行。
+  - "未登录就不请求"的守卫保留，如 `if (!authToken) return`。
+  - WebSocket 地址里的 `token=` 保留：WebSocket 带不了请求头。
+- e2e harness 记录页面请求的请求头。
+
+**测试**（e2e）：
+- 新用例"401 要跳登录页时不把响应交还给调用方……"：
+  - 把登录页的响应推迟 1.5 秒，这段时间旧页面还在。在曲库页上发一个回 401 的请求，500ms 内它应仍未结束。
+  - 在登录页上发同样的请求，应照常拿到 401。
+  - 在改动前的前端上失败，实际是 `returned 401`。
+- 新用例"组件发出的接口请求都由拦截器带上令牌……"：
+  - 进房间并切到听歌模式后，除 CORS 预检外的 `/api/` 请求都带 `Bearer e2e-token`；
+  - 其中必须包括加入、房间信息、房间歌单、切换模式。
+  - 改动前的代码上也通过，因为头是手写的。它守的是"删掉手写的头后令牌还在"。
+- 原用例"401 跳到带部署前缀的登录页……"改为 `void fetch(...)`：要跳登录页时这次请求不会结束。
+
+**变异**（3 个全部抓住）：
+- `main.tsx` 不安装拦截器：13 个请求没带令牌；
+- 跳登录页时照样交还 401；
+- 不跳转时也不交还。
+
+**独立审查**：没有阻塞合入的问题。指出的问题都在本批修了：
+- 多标签页时 HTTP 与 WebSocket 的令牌来源不一致。WebSocket 地址用本页 `AuthContext` 的令牌，HTTP 改读所有标签页共用的 `localStorage` 后，标签页 B 登录了别的账号，标签页 A 的加入房间、删歌、上传就以 B 的账号执行。改动前，大部分 HTTP 请求用的是本页的令牌。
+  - 处理：拦截器改用本标签页的令牌。它存在模块里：安装时取 `localStorage` 的值，由 `AuthContext` 在加载、登录、注册、登出时通过 `setSessionToken` 同步，401 时清掉。
+  - 新 e2e"另一个标签页换了账号……"：页面里改写 `localStorage` 的令牌后，请求仍带本页的令牌。
+  - 新 e2e"从登录表单登录……"：登录后的请求带登录接口给的令牌，登出后不再带。原来没有用例走登录表单。
+- 不会结束的 Promise 不理会调用方的 `signal`：`PlayerContext` 探测流地址的 HEAD 带超时，401 时会一直等下去。
+  - 处理：改为在 `signal` 中止时以中止原因结束。用例里 `AbortSignal.timeout(200)` 的请求以 `TimeoutError` 结束。
+- 跳去登录页后按后退键，浏览器可能从往返缓存（bfcache）原样恢复原页面，半路的请求永远不结束。
+  - 处理：`pageshow` 时如果 `event.persisted` 且本页已为 401 跳走，就整页重新加载。
+  - 这一处没有 e2e 覆盖：headless Chrome 是否把页面放进往返缓存不确定。
+- 写进 `sessionStorage` 的 `redirectUrl` 全仓库没有读取方，删除。这是改动前就有的问题。
+- e2e 偏弱，已加强：
+  - "不交还 401"的用例在 `pending` 时同时检查登录态已清除，证明 401 已经到达；
+  - "都带令牌"的用例多走曲库、专辑、专辑详情、个人资料、设置、收藏几页，并要求出现 `/api/tracks`、`/api/albums`、`/api/albums/1`、`/api/user/profile`。
+- 完整跑 `make check` 时还发现一个问题：登录页替身推迟应答期间，用例已经关掉了页面，定时器到点后向关闭的会话应答，抛出的异常让整个 e2e 进程崩溃。
+  - 处理：改为等跳到登录页后再关页面，推迟时间从 3 秒缩到 1.5 秒。
+
+**变异**（第二轮，5 个抓住 4 个）：
+- 抓住：读共用的 `localStorage`；不理会 abort；登录不同步令牌；登出不清令牌。
+- 存活：401 时不清本页的令牌。页面马上跳走，本页的状态随之丢弃；只有停在登录页时会多带一个已失效的令牌，登录接口不看它。判为不影响结果，保留这一行，让"清除登录态"的语义完整。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。审查前也跑过一次，退出码 0，e2e 59/59。
+
+**未验证**：
+- 从往返缓存恢复时的整页重新加载。
+- 真实后端的 401：e2e 的 401 来自夹具服务器的替身。

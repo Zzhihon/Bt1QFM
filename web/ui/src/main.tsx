@@ -6,6 +6,7 @@ import { AuthProvider } from './contexts/AuthContext.tsx';
 import { PlayerProvider } from './contexts/PlayerContext.tsx';
 import { ToastProvider } from './contexts/ToastContext.tsx';
 import { RoomProvider } from './contexts/RoomContext.tsx';
+import { installAuthInterceptor } from './utils/authInterceptor';
 
 // 初始化主题
 const initializeTheme = () => {
@@ -33,6 +34,9 @@ const initializeTheme = () => {
 
 // 在应用启动时初始化主题
 initializeTheme();
+
+// 渲染前接管 fetch：之后的请求都带上令牌，401 统一跳到登录页
+installAuthInterceptor();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

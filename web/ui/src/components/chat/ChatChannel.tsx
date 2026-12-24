@@ -67,11 +67,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     if (!authToken) return;
 
     try {
-      const response = await fetch(`${getBackendUrl()}/api/chat/history`, {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
+      const response = await fetch(`${getBackendUrl()}/api/chat/history`);
 
       if (response.ok) {
         const data = await response.json();
@@ -290,9 +286,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     try {
       const response = await fetch(`${getBackendUrl()}/api/chat/clear`, {
         method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
       });
 
       if (response.ok) {

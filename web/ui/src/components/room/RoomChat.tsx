@@ -54,11 +54,7 @@ const RoomChat: React.FC = () => {
       if (!currentRoom?.id || !authToken || hasLoadedHistory.current) return;
 
       try {
-        const response = await fetch(`/api/rooms/${currentRoom.id}/messages?limit=50`, {
-          headers: {
-            'Authorization': `Bearer ${authToken}`,
-          },
-        });
+        const response = await fetch(`/api/rooms/${currentRoom.id}/messages?limit=50`);
 
         if (response.ok) {
           const historyMessages = await response.json();

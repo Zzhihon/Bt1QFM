@@ -6,7 +6,6 @@ import {
 import { usePlayer } from '../contexts/PlayerContext';
 import { useRoom } from '../contexts/RoomContext';
 import { useToast } from '../contexts/ToastContext';
-import { authInterceptor } from '../utils/authInterceptor';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { streamPlaylistUrl } from '../utils/stream';
@@ -104,20 +103,9 @@ const Collections: React.FC = () => {
       }
 
       console.log('正在获取用户资料...');
-      const response = await fetch(`${getBackendUrl()}/api/user/profile`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      const response = await fetch(`${getBackendUrl()}/api/user/profile`);
 
       console.log('用户资料API响应状态:', response.status);
-
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('获取用户资料收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       if (response.ok) {
         const result = await response.json();
@@ -191,13 +179,6 @@ const Collections: React.FC = () => {
       }
 
       const response = await fetch(`${getBackendUrl()}/api/netease/user/playlist?uid=${uid}`);
-      
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('获取歌单收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       const data = await response.json();
 
@@ -222,13 +203,6 @@ const Collections: React.FC = () => {
     try {
       console.log('正在获取歌单详情，ID:', playlistId);
       const response = await fetch(`${getBackendUrl()}/api/netease/playlist/detail?id=${playlistId}`);
-      
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('获取歌单详情收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       const data = await response.json();
       console.log('歌单详情API响应:', data);

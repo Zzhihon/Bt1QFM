@@ -37,11 +37,7 @@ const MyRoomList: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const response = await fetch('/api/rooms/my', {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
+      const response = await fetch('/api/rooms/my');
 
       if (response.ok) {
         const data = await response.json();

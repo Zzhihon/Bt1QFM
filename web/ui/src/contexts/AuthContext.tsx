@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { User } from '../types';
+import { setSessionToken } from '../utils/authInterceptor';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -26,11 +27,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (storedUser && storedToken) {
         setCurrentUser(JSON.parse(storedUser));
         setAuthToken(storedToken);
+        setSessionToken(storedToken);
       }
     } catch (error) {
       console.error("Error loading auth data from localStorage", error);
       localStorage.removeItem('currentUser');
       localStorage.removeItem('authToken');
+      setSessionToken(null);
     }
     setIsLoading(false);
   }, []);
@@ -68,6 +71,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // 更新状态
       setCurrentUser(user);
       setAuthToken(token);
+      setSessionToken(token);
 
       // 登录成功后的跳转交由调用方处理，以便在有路径前缀时正常工作
     } catch (error: any) {
@@ -112,6 +116,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // 更新状态
       setCurrentUser(user);
       setAuthToken(token);
+      setSessionToken(token);
 
       // 注册完成后的跳转交由调用方处理，兼容带有前缀的部署环境
     } catch (error: any) {
@@ -125,6 +130,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // 清除状态和存储
     setCurrentUser(null);
     setAuthToken(null);
+    setSessionToken(null);
     localStorage.removeItem('currentUser');
     localStorage.removeItem('authToken');
     

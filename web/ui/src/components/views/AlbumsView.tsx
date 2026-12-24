@@ -6,7 +6,7 @@ import { Plus, Disc, Music2, Edit2, Trash2, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const AlbumsView: React.FC = () => {
-  const { currentUser, authToken } = useAuth();
+  const { currentUser } = useAuth();
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [albums, setAlbums] = useState<Album[]>([]);
@@ -34,7 +34,6 @@ const AlbumsView: React.FC = () => {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
         }
       });
 
@@ -71,9 +70,6 @@ const AlbumsView: React.FC = () => {
 
       const response = await fetch('/api/upload/cover', {
         method: 'POST',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        },
         body: formData
       });
 
@@ -110,7 +106,6 @@ const AlbumsView: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
         },
         body: JSON.stringify(albumData)
       });
@@ -147,9 +142,6 @@ const AlbumsView: React.FC = () => {
     try {
       const response = await fetch(`/api/albums/${albumId}`, {
         method: 'DELETE',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
 
       if (!response.ok) {

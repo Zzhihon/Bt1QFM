@@ -294,7 +294,7 @@ class Page {
           body: Buffer.from(JSON.stringify(answer(stub.body))).toString('base64'),
         }), answer(stub.delay));
       }
-      if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type, postData: params.request.postData });
+      if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type, postData: params.request.postData, headers: params.request.headers });
       if (method === 'Runtime.exceptionThrown') this.exceptions.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
       const ready = this.#waiters.filter((w) => w.method === method);
       this.#waiters = this.#waiters.filter((w) => w.method !== method);

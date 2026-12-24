@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, Track } from '../../types';
 import { Music2, Upload, Plus } from 'lucide-react';
@@ -9,7 +8,6 @@ import TrackListItem from '../common/TrackListItem';
 
 const AlbumDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { authToken } = useAuth();
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [album, setAlbum] = useState<Album | null>(null);
@@ -27,11 +25,7 @@ const AlbumDetailView: React.FC = () => {
 
   const fetchAlbumDetails = async () => {
     try {
-      const response = await fetch(`/api/albums/${id}`, {
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
-      });
+      const response = await fetch(`/api/albums/${id}`);
 
       if (!response.ok) {
         throw new Error('获取专辑详情失败');
@@ -57,11 +51,7 @@ const AlbumDetailView: React.FC = () => {
 
   const fetchAlbumTracks = async () => {
     try {
-      const response = await fetch(`/api/albums/${id}/tracks`, {
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
-      });
+      const response = await fetch(`/api/albums/${id}/tracks`);
       if (!response.ok) {
         throw new Error('获取专辑歌曲失败');
       }
@@ -85,9 +75,6 @@ const AlbumDetailView: React.FC = () => {
     try {
       const response = await fetch(`/api/albums/${Number(id)}/tracks/${trackId}`, {
         method: 'DELETE',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
 
       if (!response.ok) {

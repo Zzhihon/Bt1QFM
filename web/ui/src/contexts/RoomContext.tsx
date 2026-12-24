@@ -215,13 +215,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // 取服务端的房间歌单（位置从 0 连续编号），以它为准
   // 取房间歌单；失败返回 null。由调用方决定要不要采用（取的期间可能已换了房间）
   const fetchRoomPlaylist = useCallback(async (roomId: string): Promise<RoomPlaylistItem[] | null> => {
-    const response = await fetch(`/api/rooms/${roomId}/playlist`, {
-      headers: {
-        'Authorization': `Bearer ${authToken}`,
-      },
-    });
+    const response = await fetch(`/api/rooms/${roomId}/playlist`);
     return response.ok ? ((await response.json()) || []) : null;
-  }, [authToken]);
+  }, []);
 
   // 重新取房间歌单，取回时仍在这个房间才采用
   const refreshRoomPlaylist = useCallback((roomId: string) => {
@@ -232,13 +228,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   // 取房间信息（含此刻在线的成员：服务端以连着的 WebSocket 为准）；失败返回 null
   const fetchRoomInfo = useCallback(async (roomId: string): Promise<RoomInfo | null> => {
-    const response = await fetch(`/api/rooms/${roomId}`, {
-      headers: {
-        'Authorization': `Bearer ${authToken}`,
-      },
-    });
+    const response = await fetch(`/api/rooms/${roomId}`);
     return response.ok ? response.json() : null;
-  }, [authToken]);
+  }, []);
 
   // 处理 WebSocket 消息
   const handleWSMessage = useCallback((event: MessageEvent) => {
@@ -631,7 +623,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify({ name }),
       });
@@ -666,7 +657,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify({ roomId }),
       });
@@ -713,7 +703,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           roomId: currentRoom.id,
@@ -738,7 +727,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify({
           roomId: currentRoom.id,
@@ -767,7 +755,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify({ roomId: currentRoom.id, mode }),
       });
@@ -822,7 +809,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authToken}`,
         },
         body: JSON.stringify(song),
       });

@@ -2,7 +2,6 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useCa
 import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions, RoomPlaylistUpdate } from '../types';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
-import { authInterceptor } from '../utils/authInterceptor';
 import { fromSavedTrack, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
@@ -121,7 +120,7 @@ function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
 }
 
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { currentUser, authToken } = useAuth();
+  const { currentUser } = useAuth();
   const { addToast } = useToast();
   // 整个应用只有这一个播放元素，生命周期与 Provider 相同。它不挂进 DOM（脱离文档的 <audio> 照常播放），
   // 因此不会被 React 的 ref 挂载/卸载替换或置空。
@@ -236,18 +235,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setIsLoadingPlaylist(true);
     try {
       console.log('开始获取播放列表...');
-      const response = await fetch(`${backendUrl}/api/playlist`, {
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
-      });
-      
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('获取播放列表收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return null;
-      }
+      const response = await fetch(`${backendUrl}/api/playlist`);
 
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
@@ -599,17 +587,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` }),
         },
         body: JSON.stringify(requestData),
       });
-
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('添加到播放列表收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return false;
-      }
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
@@ -636,7 +616,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       });
       return false;
     }
-  }, [currentUser, playerState.playlist, authToken, fetchPlaylist, addToast]);
+  }, [currentUser, playerState.playlist, fetchPlaylist, addToast]);
   
   // 从播放列表移除：按来源与 ID 指定（本地曲目与网易云歌曲的 ID 可能相同）
   const removeFromPlaylist = async (track: Track) => {
@@ -650,17 +630,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try {
       const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}`, {
         method: 'DELETE',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
-
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('移除播放列表收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
@@ -694,9 +664,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try {
       const response = await fetch(`${backendUrl}/api/playlist?clear=true`, {
         method: 'DELETE',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
       
       if (!response.ok) {
@@ -723,15 +690,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try {
       const response = await fetch(`${backendUrl}/api/playlist?shuffle=true`, {
         method: 'PUT',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
-
-      if (response.status === 401) {
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
       }
@@ -755,9 +714,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     try {
       const response = await fetch(`${backendUrl}/api/playlist/all`, {
         method: 'POST',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        }
       });
       
       if (!response.ok) {
@@ -909,14 +865,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}&position=${to}`, {
           method: 'PUT',
-          headers: {
-            ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-          }
         });
-        if (response.status === 401) {
-          authInterceptor.triggerUnauthorized();
-          return;
-        }
+
         if (!response.ok) {
           throw new Error(`HTTP error ${response.status}`);
         }

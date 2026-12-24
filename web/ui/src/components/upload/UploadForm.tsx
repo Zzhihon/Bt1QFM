@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
-import { useAuth } from '../../contexts/AuthContext';
 
 interface UploadFormProps {
   onUploadSuccess?: () => void;
@@ -18,7 +17,6 @@ interface TrackMetadata {
 }
 
 const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albumId, isBatch = false }) => {
-  const { authToken } = useAuth();
   const { addToast } = useToast();
   
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -116,9 +114,6 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
       const endpoint = albumId ? '/api/albums/upload-tracks' : '/api/upload';
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` })
-        },
         body: formData
       });
 

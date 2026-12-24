@@ -59,17 +59,12 @@ const ProfileView: React.FC = () => {
 
   const fetchUserProfile = async () => {
     try {
-      const token = authToken;
-      if (!token) {
+      if (!authToken) {
         return;
       }
 
       // 直接请求统一的 API 路径，避免在正式环境下出现 " /1qfm/profile " 的错误端点
-      const response = await fetch('/api/user/profile', {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      const response = await fetch('/api/user/profile');
 
       if (response.ok) {
         const result = await response.json();
@@ -144,8 +139,7 @@ const ProfileView: React.FC = () => {
     setUpdateMessage('');
 
     try {
-      const token = authToken;
-      if (!token) {
+      if (!authToken) {
         setUpdateMessage('请先登录');
         return;
       }
@@ -164,7 +158,6 @@ const ProfileView: React.FC = () => {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(submitData)
       });

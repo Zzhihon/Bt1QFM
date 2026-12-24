@@ -6,12 +6,11 @@ import { Track } from '../../types';
 import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic, Plus, Check, CheckSquare, Trash2, Filter } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
-import { authInterceptor } from '../../utils/authInterceptor';
 import AddToTargetMenu from '../common/AddToTargetMenu';
 import { streamPlaylistUrl, trackStreamUrl } from '../../utils/stream';
 
 const MusicLibraryView: React.FC = () => {
-  const { currentUser, authToken } = useAuth();
+  const { currentUser } = useAuth();
   const {
     playerState,
     playTrack,
@@ -87,17 +86,9 @@ const MusicLibraryView: React.FC = () => {
       const url = `/api/tracks?includeAlbum=${includeAlbumTracks}`;
       const response = await fetch(url, {
         headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` }),
           'Content-Type': 'application/json'
         }
       });
-
-      // 检查401响应
-      if (response.status === 401) {
-        console.log('收到401响应，触发登录重定向');
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       if (!response.ok) {
         let errorData;
@@ -241,15 +232,9 @@ const MusicLibraryView: React.FC = () => {
       const response = await fetch(`/api/tracks/${trackId}`, {
         method: 'DELETE',
         headers: {
-          ...(authToken && { 'Authorization': `Bearer ${authToken}` }),
           'Content-Type': 'application/json'
         }
       });
-
-      if (response.status === 401) {
-        authInterceptor.triggerUnauthorized();
-        return;
-      }
 
       if (!response.ok) {
         throw new Error('删除失败');
@@ -271,7 +256,7 @@ const MusicLibraryView: React.FC = () => {
         duration: 3000,
       });
     }
-  }, [authToken, addToast, fetchTracks]);
+  }, [addToast, fetchTracks]);
 
   // 批量删除歌曲
   const handleBatchDelete = useCallback(async () => {
@@ -290,7 +275,6 @@ const MusicLibraryView: React.FC = () => {
         const response = await fetch(`/api/tracks/${trackId}`, {
           method: 'DELETE',
           headers: {
-            ...(authToken && { 'Authorization': `Bearer ${authToken}` }),
             'Content-Type': 'application/json'
           }
         });
@@ -321,7 +305,7 @@ const MusicLibraryView: React.FC = () => {
         duration: 3000,
       });
     }
-  }, [selectedTracks, authToken, addToast, fetchTracks]);
+  }, [selectedTracks, addToast, fetchTracks]);
 
   if (isLoading) {
     return <div className="min-h-[calc(100vh-150px)] flex items-center justify-center p-4 text-cyber-primary text-xl">Loading music library...</div>;

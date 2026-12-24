@@ -111,16 +111,11 @@ const SettingsView: React.FC = () => {
   // 获取用户完整资料信息
   const fetchUserProfile = async () => {
     try {
-      const token = authToken;
-      if (!token) {
+      if (!authToken) {
         return;
       }
 
-      const response = await fetch('/api/user/profile', {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      const response = await fetch('/api/user/profile');
 
       if (response.ok) {
         const result = await response.json();

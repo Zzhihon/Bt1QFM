@@ -360,12 +360,116 @@ const tests = [
     },
   },
   {
+    name: '从登录表单登录：之后的请求带上登录接口给的令牌；登出后不再带令牌',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/auth/login', body: { token: 'fresh-token', user } }],
+      });
+      await page.goto(`${app}${BASE}/login`);
+      await page.waitFor(`!!document.querySelector('#username')`, '登录表单渲染');
+      for (const [id, text] of [['username', 'e2e'], ['password', 'secret']]) {
+        await page.evaluate(`document.querySelector('#${id}').focus()`);
+        await page.send('Input.insertText', { text });
+      }
+      await page.evaluate(`document.querySelector('button[type="submit"]').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/music-library'`, '登录后进入曲库页');
+      const auth = (r) => Object.entries(r.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+      await until(() => page.requests.some((r) => new URL(r.url).pathname === '/api/tracks'), '曲库页请求歌曲');
+      const tracks = page.requests.find((r) => new URL(r.url).pathname === '/api/tracks');
+      assert(auth(tracks) === 'Bearer fresh-token', `登录后的请求应带登录接口给的令牌，实际 ${auth(tracks)}`);
+
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Logout').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/login'`, '登出后到登录页');
+      const since = page.requests.length;
+      await page.evaluate(`fetch('/api/announcements').catch(() => {})`);
+      const after = page.requests.slice(since).find((r) => new URL(r.url).pathname === '/api/announcements');
+      assert(after && !auth(after), `登出后不应再带令牌，实际 ${after && auth(after)}`);
+      await page.close();
+    },
+  },
+  {
+    name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
+    async run({ chrome, app, fixtures, backendLog }) {
+      const page = await openAsBackend(chrome, app, fixtures);
+      // localStorage 由所有标签页共用：另一个标签页登录别的账号时改写的就是它（同一页里改写不会触发 storage 事件，与别的标签页改写一样）
+      await page.evaluate(`localStorage.setItem('authToken', 'other-tab-token')`);
+      await page.evaluate(`fetch('${fixtures}/a/playlist.m3u8?probe=after-other-tab', { method: 'HEAD' }).then(() => {})`);
+      const probe = backendLog.find((r) => r.method === 'HEAD' && r.query.probe === 'after-other-tab');
+      assert(probe?.headers.authorization === 'Bearer e2e-token', `应带本页登录时的令牌，实际 ${probe?.headers.authorization}`);
+      await page.close();
+    },
+  },
+  {
     name: '401 跳到带部署前缀的登录页并清除登录态',
     async run({ chrome, app, fixtures }) {
       const page = await openAsBackend(chrome, app, fixtures);
-      await page.evaluate(`fetch('${fixtures}/whatever?status=401')`);
+      await page.evaluate(`void fetch('${fixtures}/whatever?status=401')`); // 跳转登录页时这次请求不会结束
       await page.waitFor(`location.pathname === '${BASE}/login' && localStorage.getItem('authToken') === null`, '跳到登录页');
       await page.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
+      await page.close();
+    },
+  },
+  {
+    name: '401 要跳登录页时不把响应交还给调用方（调用方不必自己处理 401）；已经在登录页时照常返回',
+    async run({ chrome, app, fixtures }) {
+      // pending 时顺带看登录态清了没有：清了说明 401 已经到了，只是没交还给调用方
+      const race = (init = '{}') => `Promise.race([
+        fetch('${fixtures}/whatever?status=401', ${init}).then((r) => 'returned ' + r.status, (e) => 'rejected ' + e.name),
+        new Promise((resolve) => setTimeout(() => resolve('pending, token ' + (localStorage.getItem('authToken') ? 'kept' : 'cleared')), 500)),
+      ])`;
+      // 登录页晚 1.5 秒才返回：这期间旧页面还在，看得到这次请求有没有交还给调用方
+      const raceOnLibrary = async (init) => {
+        const page = await chrome.newPage({
+          blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+          responses: [{ urlPattern: `*${BASE}/login`, delay: 1500, body: '' }],
+          initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+        });
+        await page.goto(`${app}${BASE}/music-library`);
+        await page.waitFor(`!!document.querySelector('button[aria-label="播放"]')`, '曲库页渲染');
+        const outcome = await page.evaluate(race(init));
+        // 等推迟的登录页返回、页面跳过去再关：否则替身的定时器会向已关闭的页面应答
+        await page.waitFor(`location.pathname === '${BASE}/login'`, '跳到登录页');
+        await page.close();
+        return outcome;
+      };
+      const outcome = await raceOnLibrary();
+      assert(outcome === 'pending, token cleared', `要跳登录页时 401 不应交还给调用方，实际 ${outcome}`);
+      // 调用方中止请求时照常结束（探测流地址的 HEAD 带超时）
+      const aborted = await raceOnLibrary('{ signal: AbortSignal.timeout(200) }');
+      assert(aborted === 'rejected TimeoutError', `中止的请求应以中止原因结束，实际 ${aborted}`);
+
+      const loginPage = await chrome.newPage({
+        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };`,
+      });
+      await loginPage.goto(`${app}${BASE}/login`);
+      await loginPage.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
+      const onLogin = await loginPage.evaluate(race());
+      assert(onLogin === 'returned 401', `已经在登录页时不跳转，401 应照常返回，实际 ${onLogin}`);
+      await loginPage.close();
+    },
+  },
+  {
+    name: '组件发出的接口请求都由拦截器带上令牌：组件不再自己写 Authorization 头',
+    async run({ chrome, app, wsMessages }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      await page.waitFor(`document.body.innerText.includes('e2e-room')`, '房间信息渲染');
+      // 再走几个各自发请求的页面（接口没有替身，请求被拦下，但已经发出、记下了请求头）
+      for (const route of ['music-library', 'albums', 'album/1', 'profile', 'settings', 'collections']) {
+        await page.evaluate(`history.pushState(null, '', '${BASE}/${route}'); dispatchEvent(new PopStateEvent('popstate'))`);
+        await sleep(400);
+      }
+      const auth = (r) => Object.entries(r.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+      // 跨源的后端请求先发 CORS 预检，预检按规范不带令牌
+      const api = page.requests.filter((r) => r.method !== 'OPTIONS' && new URL(r.url).pathname.startsWith('/api/'));
+      const paths = new Set(api.map((r) => `${r.method} ${new URL(r.url).pathname}`));
+      for (const want of ['POST /api/rooms/join', `GET /api/rooms/${ROOM_ID}`, `GET /api/rooms/${ROOM_ID}/playlist`, 'POST /api/rooms/mode',
+        'GET /api/tracks', 'GET /api/albums', 'GET /api/albums/1', 'GET /api/user/profile']) {
+        assert(paths.has(want), `应发出 ${want}，实际：${[...paths].join(', ')}`);
+      }
+      const missing = api.filter((r) => auth(r) !== 'Bearer e2e-token').map((r) => `${r.method} ${r.url}`);
+      assert(missing.length === 0, `这些请求没带令牌：${missing.join(', ')}`);
       await page.close();
     },
   },
