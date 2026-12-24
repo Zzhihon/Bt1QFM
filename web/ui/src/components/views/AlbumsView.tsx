@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, CreateAlbumRequest } from '../../types';
-import { COVER_IMAGE_ACCEPT } from '../../utils/upload';
+import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/upload';
 import { Plus, Disc, Music2, Edit2, Trash2, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -230,7 +230,14 @@ const AlbumsView: React.FC = () => {
                 <input
                   type="file"
                   accept={COVER_IMAGE_ACCEPT}
-                  onChange={(e) => setSelectedCover(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file && !isCoverImage(file)) {
+                      addToast({ type: 'error', message: COVER_IMAGE_HINT, duration: 3000 });
+                      return;
+                    }
+                    setSelectedCover(file);
+                  }}
                   className="hidden"
                   id="cover-upload"
                 />

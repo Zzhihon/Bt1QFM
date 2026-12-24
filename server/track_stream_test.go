@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -26,10 +27,11 @@ type recordingTrackRepo struct {
 	created  []*model.Track
 	hlsPaths map[int64]string
 	statuses map[int64]string
+	deleted  map[int64]bool
 }
 
 func newRecordingTrackRepo() *recordingTrackRepo {
-	return &recordingTrackRepo{hlsPaths: map[int64]string{}, statuses: map[int64]string{}}
+	return &recordingTrackRepo{hlsPaths: map[int64]string{}, statuses: map[int64]string{}, deleted: map[int64]bool{}}
 }
 
 // CreateTrack 按建立的先后从 42 起编号
@@ -52,6 +54,19 @@ func (r *recordingTrackRepo) UpdateTrackStatus(trackID int64, status string) err
 	defer r.mu.Unlock()
 	r.statuses[trackID] = status
 	return nil
+}
+
+func (r *recordingTrackRepo) UpdateTrackState(trackID int64, state int8) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deleted[trackID] = state == model.TrackDeleted
+	return nil
+}
+
+func (r *recordingTrackRepo) isDeleted(trackID int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deleted[trackID]
 }
 
 func (r *recordingTrackRepo) status(trackID int64) string {
@@ -148,7 +163,8 @@ func TestUploadedTrackIsHandedToStreamBeforeResponse(t *testing.T) {
 	waitStreamDone(t, sp, 42)
 }
 
-// 音频没能交给流处理器（这里是临时目录不存在）时回 500、曲目记为 failed：原来已经回了 201，客户端以为上传成功
+// 音频没能交给流处理器（这里是临时目录不存在）时回 500，曲目记为 failed 并软删除：
+// 原来已经回了 201，客户端以为上传成功；曲库只按 state 过滤，不删就会多出一首放不了的歌
 func TestUploadReportsAudioProcessingFailure(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 	repo := newRecordingTrackRepo()
@@ -159,7 +175,63 @@ func TestUploadReportsAudioProcessingFailure(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("处理失败应回 500，实际 %d：%s", rec.Code, rec.Body)
 	}
-	if status := repo.status(42); status != "failed" {
-		t.Fatalf("曲目状态 = %q，应为 failed", status)
+	if status := repo.status(42); status != "failed" || !repo.isDeleted(42) {
+		t.Fatalf("曲目状态 = %q（删除：%v），应为 failed 且已删除", status, repo.isDeleted(42))
+	}
+}
+
+// albumTracks 是只有一张专辑（ID 7，属于用户 9）的专辑仓库，记下加进专辑的曲目
+type albumTracks struct {
+	repository.AlbumRepository
+	added []int64
+}
+
+func (r *albumTracks) GetAlbumByID(_ context.Context, id int64) (*model.Album, error) {
+	if id != 7 {
+		return nil, nil
+	}
+	return &model.Album{ID: 7, UserID: 9, Name: "叶惠美", Artist: "周杰伦"}, nil
+}
+
+func (r *albumTracks) AddTracksToAlbum(_ context.Context, _ int64, trackIDs []int64) error {
+	r.added = append(r.added, trackIDs...)
+	return nil
+}
+
+// postAlbumTracks 以前端 AlbumTrackUploadForm 的表单形状调用 POST /api/albums/upload-tracks
+func postAlbumTracks(t *testing.T, h *APIHandler, files ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	form.WriteField("albumId", "7")
+	for _, name := range files {
+		part, err := form.CreateFormFile("files", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part.Write([]byte("not really mp3"))
+	}
+	form.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/albums/upload-tracks", &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	rec := httptest.NewRecorder()
+	h.UploadTracksToAlbumHandler(rec, req)
+	return rec
+}
+
+// 专辑上传的文件一首都没处理成时回 500，失败的曲目被删除、不加进专辑：原来回 200、count 为 0，前端提示上传成功
+func TestAlbumUploadFailsWhenNoTrackCouldBeProcessed(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	tracks, albums := newRecordingTrackRepo(), &albumTracks{}
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	h := NewAPIHandler(tracks, nil, albums, sp, &config.Config{})
+
+	rec := postAlbumTracks(t, h, "a.mp3", "b.mp3")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("全部处理失败应回 500，实际 %d：%s", rec.Code, rec.Body)
+	}
+	if len(albums.added) != 0 || !tracks.isDeleted(42) || !tracks.isDeleted(43) {
+		t.Fatalf("失败的曲目应删除且不加进专辑：加进专辑 %v，删除 42=%v 43=%v", albums.added, tracks.isDeleted(42), tracks.isDeleted(43))
 	}
 }

@@ -3862,3 +3862,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 新检查放到旧配置的构建产物上报出 375 处；新配置下为 0。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 75/75。
+
+## 批次 102：上传失败不留下放不了的曲目，专辑全部失败如实回 500，封面类型前后端一致（2026-12-24）
+
+**问题**（批次 90–97 独立审查的 3 条低风险发现，均已复现）：
+- 专辑上传的文件一首都没处理成时，仍回 200 和 `{"count":0,"message":"Tracks uploaded successfully"}`，前端提示上传成功。
+- 单曲上传处理失败回 500 后，数据库里留下一行 `status = failed` 的曲目。`GetAllTracksByUserID` 只按 `state` 过滤，曲库里多出一首放不了的歌；专辑上传失败的曲目同样留在曲库。
+- 上传表单的封面检查是 `file.type.startsWith('image/')`，比服务端（批次 91，只收 JPEG/PNG/GIF/WebP）宽：选了 SVG 要等整首歌上传完才被拒。专辑页的封面选择框只靠 `accept`，没有检查。
+
+**改动**：
+- `startTrackStream` 失败时，写完 `failed` 状态再把曲目软删除（`UpdateTrackState(trackID, model.TrackDeleted)`，与用户删除曲目同一条路径）。`failed` 状态照旧写，日志与排查仍看得到。
+- `UploadTracksToAlbumHandler`：一首都没处理成时回 500，不调用 `AddTracksToAlbum`；部分成功时照旧回 200，响应多一个 `failed` 字段（前端不读，不影响现有调用方）。
+- `utils/upload.ts`：`COVER_IMAGE_TYPES` 是唯一的类型表，`COVER_IMAGE_ACCEPT`、`isCoverImage`、`COVER_IMAGE_HINT` 都由它而来；上传表单与专辑页都用 `isCoverImage`，选错当场提示。
+
+**测试**（`server/track_stream_test.go`、`web/ui/e2e/run.mjs`）：
+- `TestUploadReportsAudioProcessingFailure` 增加断言：失败的曲目已软删除。
+- 新增 `TestAlbumUploadFailsWhenNoTrackCouldBeProcessed`：两首都处理失败（临时目录不存在）时回 500，两首都软删除、不加进专辑。
+- 新增 e2e“上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP…”：选 SVG 当场提示、不选上；选 PNG 正常选上。
+
+**验证**（本机 macOS）：
+- 换回旧代码复跑：两条 Go 测试都失败，旧的专辑上传回 `200 {"count":0,...}`；旧的上传表单选 SVG 不提示，e2e 失败。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+

@@ -84,6 +84,7 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	}
 
 	var trackIDs []int64
+	failed := 0
 	for _, fileHeader := range files {
 		// 打开文件
 		file, err := fileHeader.Open()
@@ -113,12 +114,19 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 			return
 		}
 
-		// 在 handler 返回前交给流处理器（multipart 的文件随后被删除），处理失败的曲目不加进专辑
+		// 在 handler 返回前交给流处理器（multipart 的文件随后被删除）；处理失败的曲目已被删除，不加进专辑
 		if err := h.startTrackStream(trackID, file); err != nil {
 			logger.Error("处理上传的音频失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+			failed++
 			continue
 		}
 		trackIDs = append(trackIDs, trackID)
+	}
+
+	// 一首都没处理成：原来照样回 200 “Tracks uploaded successfully”、count 为 0，前端提示上传成功
+	if len(trackIDs) == 0 {
+		http.Error(w, "Failed to process audio files", http.StatusInternalServerError)
+		return
 	}
 
 	// 将tracks添加到专辑
@@ -128,10 +136,11 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// 返回成功响应
+	// 返回成功响应；failed 是处理失败、没有加进专辑的文件数
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Tracks uploaded successfully",
 		"count":   len(trackIDs),
+		"failed":  failed,
 	})
 }
 

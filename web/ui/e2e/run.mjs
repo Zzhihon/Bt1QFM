@@ -444,6 +444,34 @@ const tests = [
     },
   },
   {
+    name: '上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP；选 SVG 当场提示，不等上传后被拒',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({ blockedUrls, responses: [{ urlPattern: '*/api/tracks*', body: [] }], initScript: loggedIn('') });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('上传音乐'))`, '上传按钮出现');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('上传音乐')).click()`);
+      await page.waitFor(`!!document.querySelector('#cover-upload')`, '上传表单展开');
+      // 与用户在文件对话框里选文件一样：给 input 换上文件列表并触发 change
+      const chooseCover = (name, type) => page.evaluate(`(() => {
+        const input = document.querySelector('#cover-upload');
+        const files = new DataTransfer();
+        files.items.add(new File(['x'], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      const coverLabel = `document.querySelector('label[for="cover-upload"]').parentElement.innerText`;
+
+      await chooseCover('evil.svg', 'image/svg+xml');
+      await page.waitFor(`document.body.innerText.includes('封面只支持 JPEG、PNG、GIF、WebP 图片')`, '选 SVG 时提示支持的格式');
+      assert(!(await page.evaluate(`${coverLabel}.includes('evil.svg')`)), 'SVG 不应被选为封面');
+
+      await chooseCover('cover.png', 'image/png');
+      await page.waitFor(`${coverLabel}.includes('cover.png')`, 'PNG 被选为封面');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '公告管理页：接口失败时显示服务端给的原因（如“需要管理员权限”），不是 HTTP 状态码',
     async run({ chrome, app }) {
       const denied = { success: false, message: '需要管理员权限' };

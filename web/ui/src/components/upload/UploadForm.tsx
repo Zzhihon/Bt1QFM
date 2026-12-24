@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
-import { COVER_IMAGE_ACCEPT } from '../../utils/upload';
+import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/upload';
 
 interface UploadFormProps {
   onUploadSuccess?: () => void;
@@ -75,8 +75,8 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
   const handleCoverSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (!file.type.startsWith('image/')) {
-        addToast({ type: 'error', message: '请选择图片文件', duration: 3000 });
+      if (!isCoverImage(file)) {
+        addToast({ type: 'error', message: COVER_IMAGE_HINT, duration: 3000 });
         return;
       }
       setTrackMetadata(prev => ({ ...prev, coverFile: file }));
