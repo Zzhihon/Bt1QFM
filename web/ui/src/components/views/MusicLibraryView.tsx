@@ -40,28 +40,6 @@ const MusicLibraryView: React.FC = () => {
   // 显示专辑来源歌曲的开关状态（默认不显示）
   const [includeAlbumTracks, setIncludeAlbumTracks] = useState(false);
 
-  // 添加 Toast 容器样式
-  useEffect(() => {
-    const style = document.createElement('style');
-    style.textContent = `
-      .toast-container {
-        position: fixed;
-        top: 20px;
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 9999;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 10px;
-      }
-    `;
-    document.head.appendChild(style);
-    return () => {
-      document.head.removeChild(style);
-    };
-  }, []);
-
   useEffect(() => {
     if (!currentUser) {
       setIsLoading(false);

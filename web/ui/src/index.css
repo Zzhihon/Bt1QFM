@@ -50,35 +50,10 @@
   transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 
-/* 自定义颜色覆盖 */
+/* 无透明度的 border-cyber-primary 在所有主题下都是这个紫色，不跟随主题的主色（带透明度、focus: 等写法不受影响）。
+   是否改为跟随主题待确认，见 docs/governance/TASKS.md 的 T-WEB-D1 */
 .border-cyber-primary {
-  --tw-border-opacity: 1;
-  border-color: rgb(67 50 115) !important; /* 稍微调整了颜色 */
-}
-
-/* 音量播放条颜色覆盖 */
-.accent-cyber-primary {
-  accent-color: #372963;
-}
-
-/* Toast 动画 */
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes fadeOut {
-  0% { opacity: 1; }
-  90% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-.animate-fadeIn {
-  animation: fadeIn 0.3s ease-in-out;
-}
-
-.toast-item {
-  animation: fadeIn 0.3s ease-in-out, fadeOut 3s ease-in-out forwards;
+  border-color: rgb(67 50 115) !important;
 }
 
 /* 添加动画效果 */
@@ -97,21 +72,10 @@
   animation: fade-in 0.3s ease-in-out;
 }
 
-/* 禁用页面滚动，但不影响导航栏 */
-.no-scroll {
-  overflow: hidden;
-  height: 100vh;
-}
-
 /* 确保导航栏始终在最顶层 */
 nav {
   position: relative;
   z-index: 100;
-}
-
-/* BotView 容器样式 */
-.bot-view-container {
-  overflow: hidden;
 }
 
 /* 消息区域允许滚动，但固定高度 */
@@ -138,173 +102,4 @@ nav {
 
 .messages-scroll-area::-webkit-scrollbar-thumb:hover {
   background: var(--cyber-primary);
-}
-
-/* 确保消息容器有最小高度 */
-.messages-container {
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-/* 动画效果 */
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
-}
-
-.animate-pulse {
-  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-/* 渐变背景 */
-.gradient-bg {
-  background: linear-gradient(135deg, var(--cyber-bg) 0%, var(--cyber-bg-darker) 100%);
-}
-
-/* 霓虹灯效果 */
-.neon-text {
-  text-shadow: 0 0 5px var(--cyber-primary),
-               0 0 10px var(--cyber-primary),
-               0 0 20px var(--cyber-primary);
-}
-
-.neon-border {
-  box-shadow: 0 0 5px var(--cyber-primary),
-              0 0 10px var(--cyber-primary),
-              inset 0 0 5px var(--cyber-primary);
-}
-
-/* 玻璃态效果 */
-.glass-effect {
-  background: rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-/* 按钮悬停效果 */
-.hover-glow:hover {
-  box-shadow: 0 0 10px var(--cyber-primary),
-              0 0 20px var(--cyber-primary);
-  transition: all 0.3s ease;
-}
-
-/* 输入框样式 */
-.cyber-input {
-  @apply bg-cyber-bg-darker border-2 border-cyber-secondary rounded-md px-4 py-2 text-cyber-text focus:border-cyber-primary focus:outline-none transition-colors duration-300;
-}
-
-/* 按钮样式 */
-.cyber-button {
-  @apply bg-cyber-primary text-cyber-bg-darker px-4 py-2 rounded-md font-medium hover:bg-cyber-hover-primary transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-cyber-primary focus:ring-opacity-50;
-}
-
-.cyber-button-secondary {
-  @apply bg-cyber-secondary text-cyber-text px-4 py-2 rounded-md font-medium hover:bg-cyber-hover-secondary transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-cyber-secondary focus:ring-opacity-50;
-}
-
-/* 卡片样式 */
-.cyber-card {
-  @apply bg-cyber-bg-darker border-2 border-cyber-primary rounded-lg p-4 shadow-lg transition-all duration-300;
-  box-shadow: 0 10px 15px -3px rgba(255, 0, 214, 0.2), 0 4px 6px -2px rgba(255, 0, 214, 0.1);
-}
-
-.cyber-card:hover {
-  box-shadow: 0 20px 25px -5px rgba(255, 0, 214, 0.3), 0 10px 10px -5px rgba(255, 0, 214, 0.2);
-}
-
-/* 标签样式 */
-.cyber-tag {
-  @apply text-cyber-primary px-2 py-1 rounded-md text-sm font-medium;
-  background-color: rgba(55, 41, 99, 0.2); /* cyber-secondary with 20% opacity */
-}
-
-/* 加载动画 */
-.loading-spinner {
-  @apply animate-spin rounded-full border-4 border-cyber-secondary border-t-cyber-primary;
-}
-
-/* 工具提示 */
-.tooltip {
-  @apply relative inline-block;
-}
-
-.tooltip .tooltip-text {
-  @apply invisible absolute z-10 px-3 py-2 text-sm text-cyber-text bg-cyber-bg-darker rounded-md border border-cyber-primary;
-  @apply opacity-0 transition-opacity duration-300;
-  bottom: 125%;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.tooltip:hover .tooltip-text {
-  @apply visible opacity-100;
-}
-
-/* 响应式布局 */
-@media (max-width: 640px) {
-  .mobile-menu {
-    @apply fixed inset-0 bg-cyber-bg-darker z-50;
-  }
-}
-
-/* 主题切换过渡效果 */
-* {
-  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
-}
-
-/* 极简主义主题下的组件样式覆盖 */
-.theme-minimal .cyber-button {
-  background: var(--cyber-primary);
-  color: #fff;
-  border-radius: 6px;
-  box-shadow: none;
-  border: none;
-  font-weight: 500;
-  transition: background 0.2s;
-}
-.theme-minimal .cyber-button:hover {
-  background: var(--cyber-hover-primary);
-  box-shadow: none;
-}
-.theme-minimal .cyber-button-secondary {
-  background: var(--cyber-secondary);
-  color: #fff;
-  border-radius: 6px;
-  box-shadow: none;
-  border: none;
-}
-.theme-minimal .cyber-card {
-  background: var(--cyber-bg-darker);
-  border: 1px solid #e5e7eb;
-  box-shadow: none;
-  border-radius: 10px;
-}
-.theme-minimal .cyber-input {
-  background: var(--cyber-bg-darker);
-  border: 1px solid #e5e7eb;
-  color: var(--cyber-text);
-  border-radius: 6px;
-  box-shadow: none;
-}
-.theme-minimal .cyber-tag {
-  background: #f3f4f6;
-  color: var(--cyber-primary);
-  border-radius: 4px;
-}
-.theme-minimal .neon-text,
-.theme-minimal .neon-border,
-.theme-minimal .glass-effect,
-.theme-minimal .hover-glow {
-  text-shadow: none !important;
-  box-shadow: none !important;
-  background: none !important;
-  border: none !important;
-}
-.theme-minimal .gradient-bg {
-  background: var(--cyber-bg) !important;
 }

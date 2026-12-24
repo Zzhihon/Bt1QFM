@@ -3898,3 +3898,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 新运行器：注入的用例记为失败，原因是“用例之后的收尾失败：1 个页面关不掉…”，第二条照常通过，汇总为 `1/2 个测试失败`。
 - 临时用例已删除。`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
 
+## 批次 104：删掉 index.css 里没人用的样式，检查脚本加反向检查（2026-12-24）
+
+**问题**（T-WEB-53 剩下的部分）：
+- `web/ui/src/index.css` 共 309 行，其中 20 个类在源码里没有任何地方用到：`cyber-button`、`cyber-button-secondary`、`cyber-card`、`cyber-input`、`cyber-tag`、`tooltip`、`tooltip-text`、`loading-spinner`、`neon-text`、`neon-border`、`glass-effect`、`hover-glow`、`gradient-bg`、`mobile-menu`、`no-scroll`、`bot-view-container`、`messages-container`、`toast-item`、`animate-fadeIn`、`accent-cyber-primary`。
+- 整段 `.theme-minimal .xxx` 覆盖只针对这些类，同样不生效。
+- 另有完全重复的规则：`* { transition }` 写了两遍，`.animate-pulse` 与 `@keyframes pulse` 跟 Tailwind 自带的一字不差。
+- `MusicLibraryView` 挂载时往 `<head>` 注入一段 `.toast-container` 样式，这个类没有任何地方用到。
+- 读样式时分不清哪些还在生效，比如以为改 `.theme-minimal .cyber-button` 能改极简主题的按钮。
+
+**改动**：
+- `index.css` 从 309 行减到 105 行，只留下：主题变量、`body`、滚动条、`border-cyber-primary` 覆盖、`animate-fade-in`、`nav`、`messages-scroll-area`。
+- `border-cyber-primary` 覆盖照旧保留，补注释说明它不跟随主题；是否改为跟随主题记为 T-WEB-D1 待确认。去掉其中多余的 `--tw-border-opacity: 1`，Tailwind 自己的同名规则已经设置。
+- 删掉 `MusicLibraryView` 注入样式的 `useEffect`。
+- `scripts/check-tailwind-classes.mjs` 加反向检查：`src/index.css` 选择器里的类，必须在源码的字符串字面量里出现（去掉 `hover:` 等变体）。
+
+**验证**（本机 macOS）：
+- 用 Tailwind CLI 分别编译新旧 `index.css`，逐条比较生成的规则。旧的独有：上面 20 个类与 `.theme-minimal` 覆盖的规则，以及 `@keyframes fadeIn/fadeOut`、重复的 `* { transition }`、`.animate-pulse`、`@keyframes pulse`、`@keyframes spin`。重复的这几条，新的里由 Tailwind 生成的同名规则仍在。新的独有：只有去掉 `--tw-border-opacity` 后的 `border-cyber-primary` 覆盖。源码用到的类，生效的样式不变。
+- 把旧的 `index.css` 放进源码副本跑新检查，正好报出这 20 个类；新的报 0 个。
+
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
