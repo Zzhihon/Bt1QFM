@@ -24,6 +24,9 @@
 - handler 只通过 `currentUser(w, r)` 取身份。
 - 签名密钥来自 `JWT_SECRET`；未配置时退回历史密钥并在启动时打印错误日志，保证发布不让在线用户掉线。
 - token 的 claims 字段名（`user_id`、`username`、`exp`、`iat`）是线上契约，测试锁定。
+- 身份只认用户 ID（批次 134）：`Identity` 只有 `UserID`。要显示用户名时按 ID 从库里读，例如房间 WebSocket 接入时的
+  `RoomHandler.displayName`。令牌 7 天有效，里面的用户名在改名后就过时了。`claims.username` 照写、不再读，
+  只为回滚到旧版本时，旧版本还能从令牌里取到用户名。
 
 ## 后果
 
