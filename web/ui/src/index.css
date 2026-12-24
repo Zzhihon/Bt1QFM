@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* 默认主题（极简主义） */
+/* 默认主题（极简主义）。各主题的变量由 src/utils/theme.ts 写在 <html> 上 */
 :root {
   --cyber-bg: #FFFFFF;
   --cyber-bg-darker: #F5F5F5;
@@ -12,42 +12,6 @@
   --cyber-hover-primary: #1D4ED8;
   --cyber-hover-secondary: #475569;
   --cyber-red: #EF4444;
-}
-
-/* 赛博朋克主题 */
-.theme-cyber {
-  --cyber-bg: #0A0F37;
-  --cyber-bg-darker: #05081E;
-  --cyber-text: #F0F0F0;
-  --cyber-primary: #FF00D6;
-  --cyber-secondary: #372963;
-  --cyber-hover-primary: #E000E0;
-  --cyber-hover-secondary: #00E0E0;
-  --cyber-red: #FF0066;
-}
-
-/* 暗夜模式主题 */
-.theme-dark {
-  --cyber-bg: #0D1117;
-  --cyber-bg-darker: #010409;
-  --cyber-text: #E6EDF3;
-  --cyber-primary: #2EA043;
-  --cyber-secondary: #238636;
-  --cyber-hover-primary: #3FB950;
-  --cyber-hover-secondary: #2EA043;
-  --cyber-red: #F85149;
-}
-
-/* 复古风格主题 */
-.theme-retro {
-  --cyber-bg: #2C1810;
-  --cyber-bg-darker: #1A0F0A;
-  --cyber-text: #F5E6D3;
-  --cyber-primary: #D4AF37;
-  --cyber-secondary: #8B4513;
-  --cyber-hover-primary: #B8860B;
-  --cyber-hover-secondary: #654321;
-  --cyber-red: #DC143C;
 }
 
 @layer base {

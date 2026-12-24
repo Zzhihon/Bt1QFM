@@ -444,6 +444,45 @@ const tests = [
     },
   },
   {
+    name: '主题：保存的主题按类名套用当前定义的颜色（旧版存下的颜色不再沿用），在设置页换主题后保存成旧版页面也能读的形状',
+    async run({ chrome, app }) {
+      // 旧版存的是整个主题对象；这里的颜色是过时的，应以当前定义为准
+      const stale = { name: '暗夜模式', className: 'theme-dark', colors: { 'cyber-bg': '#123456', 'cyber-text': '#654321' } };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: {} } }],
+        initScript: loggedIn(`localStorage.setItem('selectedTheme', ${JSON.stringify(JSON.stringify(stale))});`),
+      });
+      const cssVar = (name) => `getComputedStyle(document.documentElement).getPropertyValue('--${name}').trim()`;
+      await page.goto(`${app}${BASE}/settings`);
+      await page.waitFor(`document.body.innerText.includes('界面样式')`, '设置页渲染');
+      assert(await page.evaluate(`document.documentElement.classList.contains('theme-dark')`), '应套用保存的 theme-dark');
+      const bg = await page.evaluate(cssVar('cyber-bg'));
+      assert(bg.toUpperCase() === '#1A1A1A', `暗夜模式的背景应为当前定义的 #1A1A1A，实际 ${bg}`);
+      // --cyber-red 原来只由 index.css 的 .theme-dark 给出
+      const red = await page.evaluate(cssVar('cyber-red'));
+      assert(red.toUpperCase() === '#F85149', `暗夜模式的红色应为 #F85149，实际 ${red}`);
+
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('界面样式')).click()`);
+      await page.waitFor(`[...document.querySelectorAll('h3')].some((h) => h.innerText === '复古风格')`, '显示主题列表');
+      await page.evaluate(`[...document.querySelectorAll('h3')].find((h) => h.innerText === '复古风格').parentElement.click()`);
+      await page.waitFor(`document.documentElement.classList.contains('theme-retro') && !document.documentElement.classList.contains('theme-dark')`, '换成复古风格');
+      const saved = await page.evaluate(`JSON.parse(localStorage.getItem('selectedTheme'))`);
+      // 旧版页面启动时读 className 与 colors：保存的形状不能变
+      assert(saved.className === 'theme-retro' && saved.colors?.['cyber-bg'] === '#2C1810', `保存的主题：${JSON.stringify(saved)}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+
+      // 没有保存过主题：极简主义
+      const fresh = await chrome.newPage({ blockedUrls, initScript: loggedIn('') });
+      await fresh.goto(`${app}${BASE}/music-library`);
+      await fresh.waitFor(`document.documentElement.classList.contains('theme-minimal')`, '默认套用极简主义');
+      const freshBg = await fresh.evaluate(cssVar('cyber-bg'));
+      assert(freshBg.toUpperCase() === '#FFFFFF', `极简主义的背景应为 #FFFFFF，实际 ${freshBg}`);
+      await fresh.close();
+    },
+  },
+  {
     name: '个人资料页的完整档案里点退出：留在应用里（带 /1qfm 前缀）的登录页，不整页跳到站点根下的 /login',
     async run({ chrome, app }) {
       const page = await chrome.newPage({

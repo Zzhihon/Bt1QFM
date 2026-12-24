@@ -3,110 +3,13 @@ import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Palette, ExternalLink, Music, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { nullableText } from '../../utils/nullableText';
-
-interface Theme {
-  name: string;
-  className: string;
-  colors: {
-    'cyber-bg': string;
-    'cyber-bg-darker': string;
-    'cyber-text': string;
-    'cyber-primary': string;
-    'cyber-secondary': string;
-    'cyber-hover-primary': string;
-    'cyber-hover-secondary': string;
-  };
-}
-
-const themes: Theme[] = [
-  {
-    name: '赛博朋克',
-    className: 'theme-cyberpunk',
-    colors: {
-      'cyber-bg': '#0A0F37',
-      'cyber-bg-darker': '#05081E',
-      'cyber-text': '#F0F0F0',
-      'cyber-primary': '#FF00D6',
-      'cyber-secondary': '#372963',
-      'cyber-hover-primary': '#E000E0',
-      'cyber-hover-secondary': '#00E0E0',
-    }
-  },
-  {
-    name: '极简主义',
-    className: 'theme-minimal',
-    colors: {
-      'cyber-bg': '#FFFFFF',
-      'cyber-bg-darker': '#F5F5F5',
-      'cyber-text': '#333333',
-      'cyber-primary': '#2563EB',
-      'cyber-secondary': '#64748B',
-      'cyber-hover-primary': '#1D4ED8',
-      'cyber-hover-secondary': '#475569',
-    }
-  },
-  {
-    name: '暗夜模式',
-    className: 'theme-dark',
-    colors: {
-      'cyber-bg': '#1A1A1A',
-      'cyber-bg-darker': '#000000',
-      'cyber-text': '#E5E5E5',
-      'cyber-primary': '#10B981',
-      'cyber-secondary': '#4B5563',
-      'cyber-hover-primary': '#059669',
-      'cyber-hover-secondary': '#374151',
-    }
-  },
-  {
-    name: '复古风格',
-    className: 'theme-retro',
-    colors: {
-      'cyber-bg': '#2C1810',
-      'cyber-bg-darker': '#1A0F0A',
-      'cyber-text': '#F5E6D3',
-      'cyber-primary': '#D4AF37',
-      'cyber-secondary': '#8B4513',
-      'cyber-hover-primary': '#B8860B',
-      'cyber-hover-secondary': '#654321',
-    }
-  }
-];
-
-// 初始化主题
-const initializeTheme = () => {
-  const savedTheme = localStorage.getItem('selectedTheme');
-  // 默认使用极简主题，避免首次进入时切换为赛博朋克
-  const defaultTheme = themes.find((t) => t.className === 'theme-minimal')!;
-  const theme = savedTheme ? JSON.parse(savedTheme) : defaultTheme;
-  applyTheme(theme);
-  return theme;
-};
-
-// 应用主题
-const applyTheme = (theme: Theme) => {
-  const root = document.documentElement;
-  
-  // 移除所有主题类
-  themes.forEach(t => root.classList.remove(t.className));
-  
-  // 添加新主题类
-  root.classList.add(theme.className);
-  
-  // 设置 CSS 变量
-  Object.entries(theme.colors).forEach(([key, value]) => {
-    root.style.setProperty(`--${key}`, value);
-  });
-  
-  // 保存主题设置
-  localStorage.setItem('selectedTheme', JSON.stringify(theme));
-};
+import { type Theme, themes, storedTheme, selectTheme } from '../../utils/theme';
 
 const SettingsView: React.FC = () => {
   const { currentUser, authToken } = useAuth();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'profile' | 'theme'>('profile');
-  const [selectedTheme, setSelectedTheme] = useState<Theme>(initializeTheme);
+  const [selectedTheme, setSelectedTheme] = useState<Theme>(storedTheme);
   const [profileData, setProfileData] = useState<any>(null);
 
   // 获取用户完整资料信息
@@ -158,7 +61,7 @@ const SettingsView: React.FC = () => {
 
   const handleThemeChange = (theme: Theme) => {
     setSelectedTheme(theme);
-    applyTheme(theme);
+    selectTheme(theme);
   };
 
   return (

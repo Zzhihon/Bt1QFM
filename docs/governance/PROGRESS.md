@@ -3770,3 +3770,37 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 新检查放到删除之前的代码上，恰好报出这五个字段；删除后通过。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 73/73。
+
+## 批次 99：主题只有一份定义（utils/theme.ts），保存的主题按类名套用当前颜色（2026-12-24）
+
+**问题**（T-WEB-53 的一部分，P3，批次 79 之后的前端扫描发现，本批核实）：
+- 主题初始化写了两份：
+  - `main.tsx` 在启动时读 `localStorage.selectedTheme`，照存下的 `colors` 写 CSS 变量；没存时只加 `theme-minimal` 类；
+  - `SettingsView` 有自己的 `initializeTheme`，进设置页时再套用一次并写回存储。
+- 颜色有三个来源：
+  - `SettingsView` 的 `themes`；
+  - 存储里的旧颜色。改了定义也一直沿用旧颜色，因为启动时照存下的 `colors` 写；
+  - `index.css` 的三段主题变量，三段都不起作用或只起一部分作用：
+    - `.theme-cyber` 与类名 `theme-cyberpunk` 对不上，从未生效；
+    - `.theme-dark`、`.theme-retro` 被行内变量盖住，只剩 `--cyber-red` 一项起作用，`themes` 里没有这一项；
+    - `.theme-dark` 写的颜色与 `themes` 也不一样（`#0D1117` 对 `#1A1A1A`）。
+
+**改动**：
+- 新文件 `web/ui/src/utils/theme.ts`，主题的唯一定义：
+  - `themes`：每个主题加上 `cyber-red`，取原来实际生效的值（极简与赛博朋克 `#EF4444`、暗夜 `#F85149`、复古 `#DC143C`）；
+  - `storedTheme()`：只认存储里的 `className`，颜色取当前定义；读不出或不认识时用极简主义；
+  - `applyTheme(theme)`、`selectTheme(theme)`（套用并保存）。
+- 存储形状不变，仍是整个主题对象：旧版页面启动时读 `className` 与 `colors`，换成别的形状会让旧标签页出错。
+- `main.tsx`：`applyTheme(storedTheme())`。
+- `SettingsView`：用 `storedTheme` 作初始值，换主题时调 `selectTheme`。进设置页不再写回存储。
+- `index.css`：删掉 `.theme-cyber`、`.theme-dark`、`.theme-retro` 三段，只留 `:root` 上的默认值（与极简主义相同）。
+- 设置页每个主题卡片的色块多一个红色（`cyber-red` 进了 `colors`）。
+
+**测试**（e2e）：新增“主题”用例：
+- 存储里是旧版保存的暗夜模式（颜色已过时）：套用 `theme-dark`，`--cyber-bg` 为当前定义的 `#1A1A1A`，`--cyber-red` 为 `#F85149`；
+- 在设置页点“复古风格”：类名换成 `theme-retro`，存储里是带 `className` 与 `colors` 的对象；
+- 没存过主题时套用极简主义，背景 `#FFFFFF`。
+
+**验证**（本机 macOS）：
+- 旧代码回放：用例放到旧的 `main.tsx`、`SettingsView.tsx`、`index.css` 上失败（“暗夜模式的背景应为当前定义的 #1A1A1A，实际 #123456”）。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 74/74。
