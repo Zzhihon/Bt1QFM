@@ -111,7 +111,10 @@ type RoomPlaybackState struct {
 	IsPlaying    bool        `json:"isPlaying"`
 	UpdatedAt    int64       `json:"updatedAt"`    // 时间戳毫秒
 	UpdatedBy    int64       `json:"updatedBy"`    // 操作者ID
-	StateVersion int64       `json:"stateVersion"` // 状态版本号，用于解决并发切歌冲突
+	StateVersion int64       `json:"stateVersion"` // 状态版本号，每次切歌加一
+	// SongChangedAt 是最近一次切歌的时间（毫秒）：之后不久到达的房主上报若不是这首歌，是房主切歌前发出的旧状态。
+	// 批次 76 之前写入的状态没有这个字段，按很久以前切过歌处理
+	SongChangedAt int64 `json:"songChangedAt,omitempty"`
 }
 
 // RoomInfo 房间完整信息（API 响应用）

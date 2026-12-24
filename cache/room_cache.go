@@ -54,6 +54,8 @@ func (c *RoomCache) SetPlaybackState(ctx context.Context, roomID string, state *
 		"updated_at":    state.UpdatedAt,
 		"updated_by":    state.UpdatedBy,
 		"state_version": state.StateVersion,
+		// 新增的字段：旧数据里没有，读出来是 0
+		"song_changed_at": state.SongChangedAt,
 	})
 	pipe.Expire(ctx, key, roomTTL)
 	_, err := pipe.Exec(ctx)
@@ -100,6 +102,9 @@ func (c *RoomCache) GetPlaybackState(ctx context.Context, roomID string) (*model
 	}
 	if v, ok := result["state_version"]; ok {
 		state.StateVersion, _ = strconv.ParseInt(v, 10, 64)
+	}
+	if v, ok := result["song_changed_at"]; ok {
+		state.SongChangedAt, _ = strconv.ParseInt(v, 10, 64)
 	}
 
 	return state, nil

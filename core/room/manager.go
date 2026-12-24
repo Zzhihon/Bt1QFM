@@ -941,12 +941,12 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 
 	// === 版本号检查：防止授权用户切歌后被房主的旧状态覆盖 ===
 	currentState, _ := m.cache.GetPlaybackState(ctx, client.RoomID)
-	var currentVersion int64 = 0
+	var currentVersion, songChangedAt int64
 	if currentState != nil {
-		currentVersion = currentState.StateVersion
+		currentVersion, songChangedAt = currentState.StateVersion, currentState.SongChangedAt
 	}
 
-	if cached, superseded := supersededReport(currentState, syncData.HlsURL); superseded {
+	if cached, superseded := supersededReport(currentState, syncData.HlsURL, syncData.ServerTime); superseded {
 		logger.Debug("房主上报被丢弃：歌曲已被其他用户切换",
 			logger.String("roomId", client.RoomID),
 			logger.String("reportedHlsUrl", syncData.HlsURL),
@@ -967,11 +967,12 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 			"duration": syncData.Duration,
 			"hlsUrl":   syncData.HlsURL,
 		},
-		Position:     syncData.Position,
-		IsPlaying:    syncData.IsPlaying,
-		UpdatedAt:    syncData.ServerTime,
-		UpdatedBy:    client.UserID,
-		StateVersion: currentVersion, // 保持当前版本号不变
+		Position:      syncData.Position,
+		IsPlaying:     syncData.IsPlaying,
+		UpdatedAt:     syncData.ServerTime,
+		UpdatedBy:     client.UserID,
+		StateVersion:  currentVersion, // 保持当前版本号不变
+		SongChangedAt: songChangedAt,
 	}
 
 	if err := m.cache.SetPlaybackState(ctx, client.RoomID, playbackState); err != nil {
@@ -985,13 +986,19 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 	m.preheatNext(ctx, client.RoomID, &syncData)
 }
 
-// supersededReport 判断房主上报的歌是不是已经被别人切掉了：有授权用户切过歌（版本号 > 0），
+// staleReportWindow 是切歌后丢弃房主不同歌曲上报的时长。旧上报只来自房主收到切歌消息之前已经发出的那几条：
+// 前端收到切歌后暂停上报 3 秒（roomListenSync.ts），同一条连接上的消息按顺序到达，所以它们最多晚一个往返。
+// 过了这段时间，房主上报别的歌是他自己换了歌（例如在聊天里点了搜歌卡片），以房主为准
+const staleReportWindow = 10 * time.Second
+
+// supersededReport 判断房主上报的歌是不是已经被别人切掉了：刚有人切过歌（staleReportWindow 内），
 // 而上报的不是缓存里那首，说明这是房主那边切歌前的旧状态。
+// 原来只看版本号 > 0：房间里切过一次歌之后，房主自己换的歌再也同步不出去（T-ROOM-08）。
 // 按流（来源与 ID）比较：songId 不带来源，本地歌 N 与网易云歌曲 N 的 songId 相同。
 // 缓存或上报里认不出流时照常接受：宁可放过一条旧上报，也不一直丢掉房主的正常上报（旧版前端上报过绝对地址）。
 // 返回缓存里那首歌的流，供日志使用
-func supersededReport(state *model.RoomPlaybackState, reportedHlsURL string) (model.StreamKey, bool) {
-	if state == nil || state.StateVersion == 0 {
+func supersededReport(state *model.RoomPlaybackState, reportedHlsURL string, now int64) (model.StreamKey, bool) {
+	if state == nil || now-state.SongChangedAt > staleReportWindow.Milliseconds() {
 		return model.StreamKey{}, false
 	}
 	cached, ok := currentSongStream(state.CurrentSong)
@@ -1095,11 +1102,12 @@ func (m *RoomManager) handleSongChange(ctx context.Context, client *Client, data
 			"duration": songData.Duration,
 			"hlsUrl":   songData.HlsURL,
 		},
-		Position:     songData.Position,
-		IsPlaying:    songData.IsPlaying,
-		UpdatedAt:    songData.Timestamp,
-		UpdatedBy:    client.UserID,
-		StateVersion: newVersion,
+		Position:      songData.Position,
+		IsPlaying:     songData.IsPlaying,
+		UpdatedAt:     songData.Timestamp,
+		UpdatedBy:     client.UserID,
+		StateVersion:  newVersion,
+		SongChangedAt: songData.Timestamp,
 	}
 
 	if err := m.cache.SetPlaybackState(ctx, client.RoomID, playbackState); err != nil {

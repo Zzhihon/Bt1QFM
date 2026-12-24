@@ -229,6 +229,43 @@ func TestStaleMasterReportIsDroppedByStream(t *testing.T) {
 	}
 }
 
+// 回归 T-ROOM-08：切歌后过了 staleReportWindow，房主上报别的歌是他自己换了歌（例如在聊天里点了搜歌卡片、
+// 从聊天模式切回听歌模式后放了别的歌），照常发给听众并写进缓存。原来只要切过一次歌（版本号 > 0），
+// 房主自己换的歌再也同步不出去：他一个人在放，听众一直停在别人切的那首
+func TestOwnerReportLongAfterSongChangeIsAccepted(t *testing.T) {
+	r, owner, listener, _ := newListenRoom(t, model.RoomModeListen)
+	netease, local := model.NeteaseStream(7).PlaylistURL(), model.LocalStream(9).PlaylistURL()
+	send(t, r, listener, MsgTypeSongChange, SongChangeData{SongID: "7", SongName: "网易云 7", HlsURL: netease, IsPlaying: true})
+	for _, c := range []*Client{listener, owner} {
+		if got := received(t, c, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeSongChange}) {
+			t.Fatalf("用户 %d 应收到一次切歌，实际 %v", c.UserID, got)
+		}
+	}
+
+	// 把切歌时间挪到窗口之前，等同于切歌之后过了这么久
+	roomCache := cache.NewRoomCache()
+	state, err := roomCache.GetPlaybackState(r.ctx, r.roomID)
+	if err != nil || state == nil || state.SongChangedAt == 0 {
+		t.Fatalf("切歌应记下切歌时间：%+v err=%v", state, err)
+	}
+	state.SongChangedAt -= (staleReportWindow + time.Second).Milliseconds()
+	if err := roomCache.SetPlaybackState(r.ctx, r.roomID, state); err != nil {
+		t.Fatal(err)
+	}
+
+	send(t, r, owner, MsgTypeMasterReport, MasterSyncData{SongID: "9", SongName: "本地 9", HlsURL: local, Position: 1, IsPlaying: true})
+	if got := received(t, listener, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeMasterSync}) {
+		t.Fatalf("切歌很久之后房主换的歌应发给听众，实际 %v", got)
+	}
+	after, err := roomCache.GetPlaybackState(r.ctx, r.roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if song, _ := after.CurrentSong.(map[string]any); song["hlsUrl"] != local || after.SongChangedAt != state.SongChangedAt {
+		t.Fatalf("缓存应换成房主的歌、切歌时间不变，实际 %+v", after)
+	}
+}
+
 // 房间号从请求体读取的接口不经过路由层的 memberOnly，要自己确认身份（T-ROOM-06）：
 // 不是成员的人切换模式要报错，也不能借此请房主上报；房主给不是成员的人授权要报错，也不广播授权。
 // 原来数据库更新 0 行不报错：两者都回成功，前者还会以他的名义向房主发 master_request
