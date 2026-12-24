@@ -264,10 +264,12 @@ const AlbumsView: React.FC = () => {
               />
             </div>
             <div className="flex justify-end space-x-4">
+              {/* 创建中不能取消：请求照样完成并跳到新专辑页，取消只会让人以为没建 */}
               <button
                 type="button"
                 onClick={() => setShowCreateForm(false)}
-                className="px-4 py-2 bg-cyber-bg text-cyber-secondary rounded hover:bg-cyber-hover-secondary transition-colors"
+                disabled={isSubmitting}
+                className="px-4 py-2 bg-cyber-bg text-cyber-secondary rounded hover:bg-cyber-hover-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 取消
               </button>

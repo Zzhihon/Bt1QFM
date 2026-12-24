@@ -65,8 +65,9 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
         throw new Error('上传失败');
       }
 
-      // 部分文件处理失败时服务端仍回 200，failed 是没加进专辑的文件数
-      const { count, failed } = (await response.json()) as { count: number; failed?: number };
+      // 部分文件处理失败时服务端仍回 200，failed 是没加进专辑的文件数。
+      // 响应到了就是上传成功：读响应体时点了取消（读不出来）也按成功提示，不当成取消
+      const { count, failed } = (await response.json().catch(() => ({}))) as { count?: number; failed?: number };
       if (failed) {
         addToast({ type: 'warning', message: `已上传 ${count} 首，${failed} 首处理失败`, duration: 5000 });
       } else {
@@ -76,7 +77,10 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
       onUploadSuccess?.();
     } catch (error) {
       if (signal.aborted) {
-        addToast({ type: 'info', message: '已取消上传', duration: 3000 });
+        // 中止时请求还没回来：文件若已传完，服务端照样处理完、收下这首歌，前端分不清。
+        // 照实提示，并照上传成功时一样让父组件重取列表，收下了就能看到，不用再传一份
+        addToast({ type: 'info', message: '已取消上传；已经传完的文件服务端可能仍会保存', duration: 5000 });
+        onUploadSuccess?.();
         return;
       }
       console.error('Error uploading tracks:', error);

@@ -863,7 +863,7 @@ const tests = [
     },
   },
   {
-    name: '创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求还没回来时再点“创建”也只建一个',
+    name: '创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求还没回来时再点“创建”也只建一个，“取消”也点不了',
     async run({ chrome, app }) {
       const created = { id: 9, userId: 1, name: 'e2e-new', artist: 'e2e', coverPath: '/static/covers/x.png', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
       let coverFails = true;
@@ -907,6 +907,8 @@ const tests = [
       await page.evaluate(`${submit}.click()`);
       await until(() => posts('/api/albums') === 1, '第二次点创建发出 POST /api/albums');
       assert(await page.evaluate(`${submit}.disabled && ${submit}.innerText.includes('创建中')`), '专辑请求进行中提交按钮应禁用并显示“创建中…”');
+      // 请求照样完成并跳到新专辑页，这时能取消只会让人以为没建
+      assert(await page.evaluate(`[...document.querySelectorAll('form button')].find((b) => b.innerText.trim() === '取消').disabled`), '专辑请求进行中“取消”应禁用');
       await page.evaluate(`${submit}.click()`);
       await page.waitFor(`location.pathname === '${BASE}/album/9'`, '创建成功后进入新专辑页');
       await sleep(300);
@@ -917,7 +919,7 @@ const tests = [
     },
   },
   {
-    name: '上传进行中点“取消”中止请求：提示“已取消上传”，之后不再弹出“歌曲上传成功”、不重取列表（曲库上传与专辑上传）',
+    name: '上传进行中点“取消”中止请求：提示服务端可能已经收下、重取一次列表，之后不再弹出“歌曲上传成功”（曲库上传与专辑上传）',
     async run({ chrome, app }) {
       const album = { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' };
       const page = await chrome.newPage({
@@ -957,10 +959,11 @@ const tests = [
         const listLoads = requestsTo(list);
 
         await page.evaluate(`${button('取消')}.click()`);
-        await page.waitFor(`document.body.innerText.includes('已取消上传')`, `${path} 提示已取消上传`);
+        await page.waitFor(`document.body.innerText.includes('已取消上传；已经传完的文件服务端可能仍会保存')`, `${path} 提示已取消上传、服务端可能仍会保存`);
         await sleep(2000);
         assert(!(await page.evaluate(`document.body.innerText.includes('歌曲上传成功')`)), `${path} 取消后替身应答到了也不应提示“歌曲上传成功”`);
-        assert(requestsTo(list) === listLoads, `${path} 取消后不应重取 ${list}（按上传成功处理）`);
+        // 文件可能已经传完、服务端照样收下：重取一次列表，收下了就能看到
+        assert(requestsTo(list) === listLoads + 1, `${path} 取消后应重取一次 ${list}，实际 ${requestsTo(list) - listLoads} 次`);
         assert(abortedRequests() === index + 1, `${path} 点取消应中止 POST ${endpoint}，替身照常应答了它`);
       }
       const exceptions = page.exceptions.filter((e) => !e.includes('Invalid InterceptionId'));
@@ -1123,7 +1126,52 @@ const tests = [
     },
   },
   {
-    name: '注册与改资料的输入框按 users 表的列宽截断（用户名 100、邮箱 255、手机 20、网易云 UID 64），不把超长的值交给服务端',
+    name: '个人资料页：保存成功后等取回新资料再退出编辑，退出时显示的就是新值，不闪回改之前的值',
+    async run({ chrome, app }) {
+      let saved = { ...user, email: 'e2e@example.invalid', neteaseUsername: null, neteaseUID: '123' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{
+          urlPattern: '*/api/user/profile',
+          // 保存之后的取回晚 800ms 才到：退出编辑若不等它，这段时间显示的是改之前的资料
+          delay: (_url, method) => (method === 'GET' && saved.neteaseUsername ? 800 : 0),
+          body: (_url, method) => {
+            if (method === 'PUT') saved = { ...saved, neteaseUsername: 'nick' };
+            return { success: true, data: saved };
+          },
+        }],
+        initScript: loggedIn(),
+      });
+      const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
+      const nickname = `document.querySelector('input[placeholder^="输入您的网易云用户名"]')`;
+      const editing = `!!document.querySelector('input[type="email"]')`;
+      await page.goto(`${app}${BASE}/profile`);
+      await page.waitFor(`document.querySelector('input[placeholder^="输入您的网易云UID"]')?.value === '123'`, '个人资料页按已保存的资料渲染');
+      await clickText('编辑');
+      await page.waitFor(editing, '进入编辑');
+      await page.evaluate(`${nickname}.focus()`);
+      await page.send('Input.insertText', { text: 'nick' });
+
+      // 逐帧记下退出编辑后网易云用户名一栏的值
+      await page.evaluate(`(() => {
+        window.__shown = [];
+        const tick = () => {
+          if (!(${editing}) && ${nickname}) window.__shown.push(${nickname}.value);
+          if (window.__shown.length < 10) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      })()`);
+      await clickText('保存');
+      await page.waitFor(`window.__shown.length >= 10`, '保存后退出编辑');
+      const shown = await page.evaluate(`JSON.stringify([...new Set(window.__shown)])`);
+      assert(shown === JSON.stringify(['nick']), `退出编辑后网易云用户名一栏应一直是保存的 nick，实际出现过 ${shown}`);
+      assert(await page.evaluate(`document.body.innerText.includes('资料更新成功')`), '保存成功的提示');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '注册与改资料的输入框按 users 表的列宽截断（用户名 100、邮箱 255、手机 20、网易云 UID 64），密码按 bcrypt 的 72，不把超长的值交给服务端',
     async run({ chrome, app }) {
       const page = await chrome.newPage({
         blockedUrls,
@@ -1136,7 +1184,7 @@ const tests = [
       };
       await page.goto(`${app}${BASE}/register`);
       await page.waitFor(`!!document.querySelector('#usernameReg')`, '注册表单渲染');
-      for (const [selector, max] of [['#usernameReg', 100], ['#emailReg', 255], ['#phoneReg', 20]]) {
+      for (const [selector, max] of [['#usernameReg', 100], ['#emailReg', 255], ['#phoneReg', 20], ['#passwordReg', 72]]) {
         const length = await typeInto(selector, 'x'.repeat(max + 10));
         assert(length === max, `${selector} 应截断到 ${max} 个字符，实际 ${length}`);
       }

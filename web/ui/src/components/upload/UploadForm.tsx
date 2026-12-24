@@ -99,7 +99,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
         throw new Error('上传失败');
       }
 
-      await response.json();
+      // 响应到了就是上传成功：不读响应体（用不上），这之后点取消也不会把成功当成取消
       addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
       setSelectedFiles([]);
       setTrackMetadata({
@@ -111,7 +111,10 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
       onUploadSuccess?.();
     } catch (error) {
       if (signal.aborted) {
-        addToast({ type: 'info', message: '已取消上传', duration: 3000 });
+        // 中止时请求还没回来：文件若已传完，服务端照样处理完、收下这首歌，前端分不清。
+        // 照实提示，并照上传成功时一样让父组件重取列表，收下了就能看到，不用再传一份
+        addToast({ type: 'info', message: '已取消上传；已经传完的文件服务端可能仍会保存', duration: 5000 });
+        onUploadSuccess?.();
         return;
       }
       console.error('Error uploading tracks:', error);

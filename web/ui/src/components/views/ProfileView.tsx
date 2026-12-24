@@ -125,9 +125,10 @@ const ProfileView: React.FC = () => {
         
         if (result.success) {
           setUpdateMessage('资料更新成功！');
-          setIsEditing(false);
-          // 顶栏、设置页、收藏页读的都是 currentUser
+          // 顶栏、设置页、收藏页读的都是 currentUser。先取回再退出编辑：退出后显示的是 currentUser，
+          // 原来先退出，取回之前闪回改之前的值
           await refreshUser();
+          setIsEditing(false);
           // 3秒后清除成功消息
           setTimeout(() => setUpdateMessage(''), 3000);
         } else {

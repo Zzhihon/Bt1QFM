@@ -8,4 +8,6 @@ export const USER_FIELD_MAX_LENGTH = {
   phone: 20,
   neteaseUsername: 255,
   neteaseUID: 64,
+  // bcrypt 只收 72 字节（服务端超过回 400）。这里按字符数限制，非 ASCII 的密码仍可能超出
+  password: 72,
 } as const;

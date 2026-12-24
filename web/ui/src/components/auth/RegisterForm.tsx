@@ -69,6 +69,7 @@ const RegisterForm: React.FC = () => {
             </label>
             <input
               id="passwordReg"
+              maxLength={USER_FIELD_MAX_LENGTH.password}
               name="password"
               type="password"
               required
