@@ -6,6 +6,7 @@ import AnnouncementBell from '../announcement/AnnouncementBell';
 import AnnouncementModal from '../announcement/AnnouncementModal';
 import type { Announcement } from '../../types/announcement';
 import { nullableText } from '../../utils/nullableText';
+import { formatDay } from '../../utils/date';
 
 const Navbar: React.FC = () => {
   const { currentUser, logout } = useAuth();
@@ -35,11 +36,6 @@ const Navbar: React.FC = () => {
   const handleAnnouncementRead = (id: string) => {
     // 可以在这里更新本地状态或重新加载数据
     console.log('公告已读:', id);
-  };
-
-  const formatDate = (dateString: string): string => {
-    if (!dateString || dateString === 'N/A') return 'N/A';
-    return new Date(dateString).toLocaleDateString();
   };
 
   const menuItems = currentUser ? (
@@ -129,7 +125,7 @@ const Navbar: React.FC = () => {
               </div>
               <div className="flex items-center text-cyber-text">
                 <CalendarDays className="w-4 h-4 mr-2 text-cyber-secondary" />
-                {formatDate(nullableText(currentUser.createdAt))}
+                {formatDay(currentUser.createdAt)}
               </div>
             </div>
             <div className="mt-4 pt-4 border-t border-cyber-secondary/30">

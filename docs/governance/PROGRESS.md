@@ -4156,3 +4156,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - mac-air 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0。之后删掉测试容器、停掉 colima，docker context 恢复为 default。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端，没有重跑 web-check 与 e2e。
+
+## 批次 115：顶栏与设置页共用一个 formatDay（2026-12-24）
+
+**问题**：`Navbar` 与 `SettingsView` 各有一份完全相同的 `formatDate`，调用时先用 `nullableText` 把缺省值换成 `'N/A'`，函数里再判断 `'N/A'`。`createdAt` 一直是时间字符串，不会是 `{String, Valid}`，这层转换没有必要。
+
+**改动**：
+- 新增 `utils/date.ts` 的 `formatDay`：有值按浏览器语言显示日期，没有值显示 N/A。
+- 两处改为 `formatDay(…createdAt)`，删掉两份本地函数。对 undefined、空串与时间字符串，输出与原来相同。
+
+**未改**：
+- `ProfileView` 的 `formatDate` 用英文长格式带时间（如 “December 24, 2026, 09:00 PM”），界面其余部分是中文。
+- `Collections` 的 `formatDate` 收毫秒时间戳，还靠 `split('/')[0]` 取年份。
+- 统一这两处会改变显示格式，留给设计决定（并入 T-WEB-D2 一起看）。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 77/77（其中“各页面直接打开”用例渲染设置页与资料页）。本批不改 Go。
+

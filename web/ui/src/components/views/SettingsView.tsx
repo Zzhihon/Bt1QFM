@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Palette, ExternalLink, Music, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { nullableText } from '../../utils/nullableText';
+import { formatDay } from '../../utils/date';
 import { type Theme, themes, storedTheme, selectTheme } from '../../utils/theme';
 
 const SettingsView: React.FC = () => {
@@ -53,11 +54,6 @@ const SettingsView: React.FC = () => {
       fetchUserProfile();
     }
   }, [currentUser, authToken, activeTab]);
-
-  const formatDate = (dateString: string): string => {
-    if (!dateString || dateString === 'N/A') return 'N/A';
-    return new Date(dateString).toLocaleDateString();
-  };
 
   const handleThemeChange = (theme: Theme) => {
     setSelectedTheme(theme);
@@ -140,7 +136,7 @@ const SettingsView: React.FC = () => {
                     <CalendarDays className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">注册时间:</span>
-                      <span className="ml-2 text-cyber-text">{formatDate(nullableText(profileData?.createdAt || currentUser?.createdAt))}</span>
+                      <span className="ml-2 text-cyber-text">{formatDay(profileData?.createdAt || currentUser?.createdAt)}</span>
                     </div>
                   </div>
                 </div>
