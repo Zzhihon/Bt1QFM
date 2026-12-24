@@ -5000,3 +5000,20 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **另记**：T-REL-28（重复加入房间写两条成员记录）改为待确认。最早的版本离开后再进会新插一行，生产库多半已有重复的 `(room_id, user_id)`，直接加唯一键会让迁移失败。要先在生产库查重复行。
 
+## 批次 154：本地上传的歌没写进 MinIO 时转码算失败（T-REL-39）（2026-12-25）
+
+**来源**：批次 152 之后的新一轮前后端扫描（两个只读子代理）。后端 5 项、前端 8 项，都不在任务池里。本批起逐项处理：能直接修的按批次实施，需要产品取舍或依赖别的任务的登记为 T-REL-40、T-ROOM-15、T-ROOM-16、T-WEB-78、T-WEB-79、T-WEB-80。
+
+**问题**（后端扫描，已复现）：`persistPlaylist` 在分片不完整、读不到播放列表、播放列表没写进 MinIO 时只记日志，`ProcessWithPipeline` 照样返回成功。本地上传的歌于是记为 `completed`、带着时长，15 分钟内靠本地分片目录还能放，目录清理后永久 404。注释里“播放列表 404 会触发重新处理自愈”只对网易云歌曲成立：本地曲目的源文件转码后就删了，服务端也不重新处理本地流。
+
+**改动**：
+- `persistPlaylist` 返回错误，三种情况各有说明。原来第三种（`storeStreamFile` 返回 false）连日志都没有。
+- `ProcessWithPipeline` 收到错误时清掉渐进式状态并返回错误。本地曲目经 `finishTrackStream` 走 `failTrack`：状态记为 `failed` 并软删除，曲库里不再多出一首放不了的歌。网易云歌曲照旧：本地分片目录还在时从那里读，清理后由下一次请求重新处理。
+- 修正 `server/stream_handler.go` 的 `writeStream` 注释：只有网易云歌曲会重新处理。
+
+**测试**：
+- 新增 `TestLocalTranscodeFailsWhenStreamNotPersisted`：真实 ffmpeg 加真实 MinIO，桶名指向不存在的桶，MinIO 拒收每个分片，`done` 应收到错误。换回旧的 `pipeline_processor.go`（及其测试文件，旧版 `persistPlaylist` 没有返回值）复跑失败。
+- `TestPersistPlaylistRefusesIncompleteStream` 加上返回值的断言。
+
+**验证**：本机 `GOTOOLCHAIN=local make go-check` 退出码 0。
+

@@ -160,7 +160,10 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, key model.S
 		return nil, fmt.Errorf("流水线被取消: %w", err)
 	}
 
-	run.persistPlaylist(ctx)
+	if err := run.persistPlaylist(ctx); err != nil {
+		GetProgressiveHLSManager().RemoveState(key)
+		return nil, err
+	}
 	run.hls.MarkComplete(float64(duration))
 
 	result := &PipelineResult{
@@ -287,28 +290,27 @@ func (r *pipelineRun) worker(ctx context.Context, workerID int) {
 	}
 }
 
-// persistPlaylist 保存 ffmpeg 生成的最终播放列表（精确时长）。
+// persistPlaylist 保存 ffmpeg 生成的最终播放列表（精确时长）；没能保存时返回错误，这次处理算失败。
 //
-// 不变式：MinIO 中存在播放列表 ⇒ 全部分片都已在 MinIO。
-// 有任何分片缺失时宁可不保存——播放列表 404 会触发重新处理自愈，而指向缺失分片的播放列表只会播放失败。
-func (r *pipelineRun) persistPlaylist(ctx context.Context) {
+// 不变式：MinIO 中存在播放列表 ⇒ 全部分片都已在 MinIO。有任何分片缺失时宁可不保存：
+// 指向缺失分片的播放列表只会播放失败。保存不了的流在本地分片目录过了保留期后就放不出来：
+// 网易云歌曲在播放列表 404 时会重新处理；本地曲目的源文件转码后就删了，只能由调用方作废这首曲目。
+// 原来这里只记一条日志，本地曲目照样记为 completed，15 分钟后永久 404
+func (r *pipelineRun) persistPlaylist(ctx context.Context) error {
 	failed := atomic.LoadInt32(&r.failed)
 	enqueued := int(atomic.LoadInt32(&r.enqueued))
 	if contiguous := r.hls.GetCompletedSegmentCount(); failed > 0 || contiguous != enqueued || enqueued == 0 {
-		logger.Warn("分片不完整，不保存最终播放列表（temp 清理后将重新处理）",
-			logger.String("stream", r.key.Dir()),
-			logger.Int("enqueued", enqueued),
-			logger.Int("contiguous", contiguous),
-			logger.Int("failed", int(failed)))
-		return
+		return fmt.Errorf("分片不完整（投递 %d 个，连续 %d 个，失败 %d 个），没有保存播放列表", enqueued, contiguous, failed)
 	}
 
 	data, err := os.ReadFile(filepath.Join(r.tempDir, model.StreamPlaylistName))
 	if err != nil {
-		logger.Warn("读取最终播放列表失败", logger.String("stream", r.key.Dir()), logger.ErrorField(err))
-		return
+		return fmt.Errorf("读取最终播放列表失败: %w", err)
 	}
-	r.p.storeStreamFile(ctx, r.key, model.StreamPlaylistName, data)
+	if !r.p.storeStreamFile(ctx, r.key, model.StreamPlaylistName, data) {
+		return fmt.Errorf("最终播放列表没有写进 MinIO")
+	}
+	return nil
 }
 
 // parseSegmentIndex 从分片文件名解析索引

@@ -181,7 +181,8 @@ func (h *StreamHandler) serveStored(w http.ResponseWriter, req *streamRequest) b
 
 // writeStream 写回流里的文件 fileName。分片写成后内容不再变，允许浏览器与 CDN 长期缓存。
 // 播放列表一律每次重新获取（只有几 KB）：仍在增长的渐进式播放列表自不必说；本地临时目录里的播放列表也不一定是最终的——
-// 转码中途失败时它没有结尾，分片上传失败时 MinIO 里没有它，两种情况都要等临时目录清理后由下一次请求重新处理。
+// 转码中途失败时它没有结尾，分片上传失败时 MinIO 里没有它。两种情况下网易云歌曲都要等临时目录清理后由下一次请求重新处理
+// （本地曲目这时已作废，见 core/audio 的 persistPlaylist）。
 // 原来从存储读到的播放列表一律缓存一年，浏览器之后不再请求它，重新处理就触发不了
 func writeStream(w http.ResponseWriter, fileName string, data []byte, contentType string) {
 	w.Header().Set("Content-Type", contentType)

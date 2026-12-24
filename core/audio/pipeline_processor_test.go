@@ -78,7 +78,8 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 	}
 }
 
-// 有分片没进 MinIO 时不能保存播放列表：缺播放列表会触发重新处理自愈，指向缺失分片的播放列表只会播放失败。
+// 有分片没进 MinIO 时不能保存播放列表（指向缺失分片的播放列表只会播放失败），并且要报错：
+// 本地曲目的源文件转码后就删了，这次处理不能算成功。
 func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 	testredis.Use(t, &cache.RedisClient)
 	cfg := testminio.Use(t)
@@ -96,12 +97,16 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 
 	failedRun := newRun("incomplete")
 	failedRun.failed = 1
-	failedRun.persistPlaylist(context.Background())
+	if err := failedRun.persistPlaylist(context.Background()); err == nil {
+		t.Fatal("有分片失败时应返回错误")
+	}
 	if _, ok := testminio.Read(t, "streams/incomplete/"+model.StreamPlaylistName); ok {
 		t.Fatal("有分片失败时不应保存播放列表")
 	}
 
-	newRun("complete").persistPlaylist(context.Background())
+	if err := newRun("complete").persistPlaylist(context.Background()); err != nil {
+		t.Fatalf("分片齐全时应保存成功: %v", err)
+	}
 	if _, ok := testminio.Read(t, "streams/complete/"+model.StreamPlaylistName); !ok {
 		t.Fatal("分片齐全时应保存播放列表")
 	}

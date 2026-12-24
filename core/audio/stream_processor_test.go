@@ -202,6 +202,27 @@ func TestStartLocalRemovesInputWhenDone(t *testing.T) {
 	}
 }
 
+// 本地上传的歌，分片没写进 MinIO 时转码算失败：源文件转码后就删了，没法重新处理。
+// 原来 done 收到 err=nil，曲目记为 completed，本地分片目录过了保留期就永久 404
+func TestLocalTranscodeFailsWhenStreamNotPersisted(t *testing.T) {
+	ffmpegPath := testffmpeg.Require(t)
+	testredis.Use(t, &cache.RedisClient)
+	cfg := testminio.Use(t)
+	cfg.MinioBucket = "bucket-that-does-not-exist" // 真实 MinIO 拒收每个分片
+	cfg.FFmpegPath, cfg.StaticDir = ffmpegPath, t.TempDir()
+	sp := NewStreamProcessor(cfg, nil)
+	input := testffmpeg.SineWave(t, ffmpegPath, 10, ".mp3")
+
+	var doneErr error
+	if err := sp.StartLocal(7, input, func(_ float32, err error) { doneErr = err }); err != nil {
+		t.Fatal(err)
+	}
+	waitUntilIdle(t, sp, model.LocalStream(7))
+	if doneErr == nil {
+		t.Fatal("分片没写进 MinIO，done 应收到错误，曲目才会作废而不是记为 completed")
+	}
+}
+
 // 本地分片目录保留期到了才清理；到期时同一首歌若正被新一轮处理，目录已归那一轮，不能删。
 func TestTempCleanupSkipsStreamBeingReprocessed(t *testing.T) {
 	sp := NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
