@@ -4534,3 +4534,36 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `SongCard` 与 `TrackListItem` 是纯删除，由类型检查与原有 e2e 覆盖。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 84/84。本批不改 Go。
+
+## 批次 132：多选与“加到…”收进 useSelectAndAdd；批量加入播放列表只提示一次、只重取一次（2026-12-25）
+
+**问题**（T-WEB-62，已复核）：
+- 收藏页与曲库页各写了一份多选与“加到…”菜单的七个处理函数：切换选择模式、勾选、全选、打开单首与批量的菜单、加入个人播放列表、加入房间。
+- 收藏页单首添加时，`addToPlaylist` 已经提示过，页面又提示一次“已添加”。歌已在列表里时，“已在播放列表中”和“已添加”会同时出现。
+- 两页的批量添加都按选中数提示“已添加 N 首”，不看实际结果。
+- `addToPlaylist` 每首歌各自补全元数据、POST、重取播放列表并弹提示。收藏页“添加全部”300 首要发 900 个请求、弹 300 个提示。
+
+**改动**：
+- `PlayerContext` 新增 `addTracksToPlaylist(tracks)`，作为加入个人播放列表的唯一实现。`addToPlaylist` 只是一首的批量：
+  - 已在列表里的跳过，同一批里重复的歌也只加一次；
+  - 网易云歌曲的元数据用一次 `getSongMeta` 批量补全；
+  - 逐首 POST，服务端没有批量接口；
+  - 有加入的歌时只重取一次播放列表，最后只给一条提示（`addedSummary`）：单首沿用原来的三种说法，批量给出加入、已在列表与失败的数目；
+  - POST 的组装抽成模块级的 `postPlaylistItem`。
+- 新文件 `hooks/useSelectAndAdd.ts`，管选择模式、勾选、全选、单首或批量的“加到…”菜单（`menuProps` 直接展开给 `AddToTargetMenu`）。
+  - 加入个人播放列表走 `addTracksToPlaylist`。
+  - 加入房间逐首调 `addSongToRoom`，按实际结果提示一次，部分失败时给 warning。
+  - 批量添加后退出选择模式。
+- 曲库页删掉自己的七个处理函数与四个 state。批量删除改用钩子给出的 `selectedItems`，即当前列表里被选中的歌。
+- 收藏页同样删掉七个处理函数与四个 state。“添加全部”改为一次 `addTracksToPlaylist`。`convertSongToTrack` 移到模块级，改名 `neteaseSongToTrack`。
+- `ToastContext` 导出 `ToastInput` 类型。
+
+**测试**：
+- 新 e2e “曲库批量加入播放列表…”：三首里 lib-2 已在播放列表。检查以下几点：
+  - 只 POST lib-1 与 lib-3，只重取一次播放列表；
+  - 提示“已添加 2 首到播放列表，1 首已在列表中”，没有逐首提示；
+  - 添加后退出批量操作。
+- 换回旧的四个文件复跑失败：等待“提示添加结果”超时。旧代码提示的是“已添加 3 首歌曲到播放列表”。
+- 收藏页与曲库页走同一个钩子与 `addTracksToPlaylist`。收藏页的 e2e 要替身网易云账号与歌单接口，没有单独写。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 85/85。本批不改 Go。

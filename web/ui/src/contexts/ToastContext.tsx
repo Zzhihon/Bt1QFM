@@ -9,8 +9,11 @@ interface Toast {
   duration: number;
 }
 
+/** 一条提示的内容（addToast 的参数） */
+export type ToastInput = Omit<Toast, 'id'>;
+
 interface ToastContextType {
-  addToast: (toast: Omit<Toast, 'id'>) => void;
+  addToast: (toast: ToastInput) => void;
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);

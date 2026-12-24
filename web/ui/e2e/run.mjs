@@ -489,6 +489,53 @@ const tests = [
     },
   },
   {
+    name: '曲库批量加入播放列表：按实际结果提示一次（已在列表的跳过），只重取一次播放列表',
+    async run({ chrome, app }) {
+      const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
+      const playlist = [{ trackId: 2, title: 'lib-2', artist: 'e2e', position: 0 }]; // lib-2 已在播放列表里
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks*', body: tracks },
+          {
+            urlPattern: '*/api/playlist',
+            body: (_url, method) => {
+              if (method === 'POST') return { message: 'ok' };
+              return { playlist };
+            },
+          },
+        ],
+        initScript: loggedIn(''),
+      });
+      const clickButton = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
+      const hasButton = (text) => `[...document.querySelectorAll('button')].some((b) => b.innerText.includes(${JSON.stringify(text)}))`;
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('lib-3')`, '曲库列出三首歌');
+      await until(() => page.requests.some((r) => r.method === 'GET' && new URL(r.url).pathname === '/api/playlist'), '取回播放列表');
+      await page.waitFor(`JSON.parse(localStorage.getItem('playerState') || '{}').playlist?.length === 1`, '播放列表里有 lib-2');
+      const since = page.requests.length;
+      await clickButton('批量操作');
+      await page.waitFor(hasButton('全选'), '进入批量操作');
+      await clickButton('全选');
+      await page.waitFor(hasButton('添加 3 首'), '选中三首');
+      await clickButton('添加 3 首');
+      await page.waitFor(hasButton('个人播放列表'), '打开添加菜单');
+      await clickButton('个人播放列表');
+      await page.waitFor(`document.body.innerText.includes('已添加 2 首到播放列表')`, '提示添加结果');
+      await sleep(300);
+      const text = await page.evaluate('document.body.innerText');
+      assert(text.includes('已添加 2 首到播放列表，1 首已在列表中'), `提示应按实际结果，实际：${text.match(/已添加[^\n]*/g)}`);
+      assert(!text.includes('《lib-1》已添加') && !text.includes('已在播放列表中'), '批量添加不应逐首提示');
+      const api = page.requests.slice(since).filter((r) => new URL(r.url).pathname === '/api/playlist');
+      const posts = api.filter((r) => r.method === 'POST').map((r) => JSON.parse(r.postData).trackId);
+      const gets = api.filter((r) => r.method === 'GET').length;
+      assert(posts.join() === '1,3' && gets === 1, `应只 POST lib-1 与 lib-3、重取一次播放列表，实际 POST ${posts.join()}、GET ${gets} 次`);
+      assert(await page.evaluate(`![...document.querySelectorAll('button')].some((b) => b.innerText.includes('取消选择'))`), '添加后退出批量操作');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '未知地址回到首页而不是一片空白；专辑页没有指向不存在页面的编辑按钮',
     async run({ chrome, app }) {
       const album = { id: 1, userId: 1, name: 'e2e-album', artist: 'e2e', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };

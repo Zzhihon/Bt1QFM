@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions, RoomPlaylistUpdate } from '../types';
 import { useAuth } from './AuthContext';
-import { useToast } from './ToastContext';
+import { type ToastInput, useToast } from './ToastContext';
 import { fromSavedTrack, neteaseSongId, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
@@ -22,6 +22,8 @@ interface PlayerContextType {
   seekTo: (time: number) => void;
   /** 加入播放列表，返回是否加入了（已在列表里、失败时为 false；提示由这里给出） */
   addToPlaylist: (track: Track) => Promise<boolean>;
+  /** 批量加入播放列表，返回加入了几首；已在列表里的跳过，只给一条汇总提示 */
+  addTracksToPlaylist: (tracks: Track[]) => Promise<number>;
   removeFromPlaylist: (track: Track) => Promise<void>;
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
@@ -64,6 +66,49 @@ const PROBE_TIMEOUT_MS = 15000;
 interface PersonalSnapshot {
   track: Track | null;
   progress: PlayerProgress;
+}
+
+// 把一首歌加进个人播放列表（POST /api/playlist）；网易云歌曲用 meta 补全歌手、专辑与封面。失败时抛出原因
+async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Promise<void> {
+  const neteaseId = neteaseSongId(track);
+  const playlistTrack: Track = neteaseId
+    ? { ...withSongMeta(track, meta.get(neteaseId)), neteaseId: Number(neteaseId) }
+    : track;
+  const stream = trackStream(playlistTrack);
+  if (!stream) throw new Error(`《${track.title}》没有歌曲 ID，无法添加`);
+  const response = await fetch(`${getBackendUrl()}/api/playlist`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      trackId: stream.source === 'local' ? Number(stream.id) : 0,
+      neteaseId: stream.source === 'netease' ? Number(stream.id) : 0,
+      title: playlistTrack.title,
+      artist: playlistTrack.artist || '',
+      album: playlistTrack.album || '',
+      coverArtPath: playlistTrack.coverArtPath,
+    }),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
+    console.error('Server response:', errorData);
+    throw new Error(errorData.error || `HTTP error ${response.status}`);
+  }
+}
+
+// 加入播放列表后的那一条提示：单首按原来的三种说法，批量给出加入、已在列表与失败的数目
+function addedSummary(tracks: Track[], added: number, skipped: number, lastError: unknown): ToastInput {
+  const failed = tracks.length - added - skipped;
+  if (tracks.length === 1) {
+    const { title } = tracks[0];
+    if (skipped) return { message: `《${title}》已在播放列表中`, type: 'info', duration: 3000 };
+    if (added) return { message: `《${title}》已添加到播放列表`, type: 'success', duration: 3000 };
+    return { message: lastError instanceof Error ? lastError.message : '添加到播放列表失败', type: 'error', duration: 5000 };
+  }
+  const parts = [`已添加 ${added} 首到播放列表`];
+  if (skipped) parts.push(`${skipped} 首已在列表中`);
+  if (failed) parts.push(`${failed} 首失败`);
+  const type = failed ? (added ? 'warning' : 'error') : added ? 'success' : 'info';
+  return { message: parts.join('，'), type, duration: failed ? 5000 : 3000 };
 }
 
 const PlayerContext = createContext<PlayerContextType | undefined>(undefined);
@@ -574,72 +619,41 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [audio, progress]);
   
 
-  // 添加到播放列表
-  const addToPlaylist = useCallback(async (track: Track): Promise<boolean> => {
-    if (!currentUser) return false;
+  // 加入个人播放列表的唯一实现，单首（addToPlaylist）与批量都走这里：已在列表里的跳过；
+  // 网易云歌曲的歌手、专辑与封面一次批量补全（随歌单项保存在后端）；逐首 POST（服务端没有批量接口），
+  // 最后只重取一次播放列表、只给一条提示。返回加入了几首。
+  // 原来批量添加对每首歌都单独补全、POST、重取播放列表并提示：收藏页“添加全部” 300 首要发 900 个请求、弹 300 个提示
+  const addTracksToPlaylist = useCallback(async (tracks: Track[]): Promise<number> => {
+    if (!currentUser || tracks.length === 0) return 0;
 
-    if (playerState.playlist.some(item => sameStream(item, track))) {
-      addToast({
-        message: `《${track.title}》已在播放列表中`,
-        type: 'info',
-        duration: 3000,
-      });
-      return false;
+    const fresh: Track[] = [];
+    for (const track of tracks) {
+      const listed = (item: Track) => sameStream(item, track);
+      if (!playerState.playlist.some(listed) && !fresh.some(listed)) fresh.push(track);
     }
-    
-    try {
-      // 网易云歌曲先补全歌手、专辑与封面：它们随歌单项保存在后端
-      const neteaseId = neteaseSongId(track);
-      const playlistTrack: Track = neteaseId
-        ? { ...withSongMeta(track, (await getSongMeta([neteaseId])).get(neteaseId)), neteaseId: Number(neteaseId) }
-        : track;
+    const meta = await getSongMeta(fresh.map(neteaseSongId).filter((id): id is string => id !== null));
 
-      const stream = trackStream(playlistTrack);
-      if (!stream) throw new Error(`《${track.title}》没有歌曲 ID，无法添加`);
-      const requestData = {
-        trackId: stream.source === 'local' ? Number(stream.id) : 0,
-        neteaseId: stream.source === 'netease' ? Number(stream.id) : 0,
-        title: playlistTrack.title,
-        artist: playlistTrack.artist || '',
-        album: playlistTrack.album || '',
-        coverArtPath: playlistTrack.coverArtPath,
-      };
-
-      const response = await fetch(`${backendUrl}/api/playlist`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestData),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-        console.error('Server response:', errorData);
-        throw new Error(errorData.error || `HTTP error ${response.status}`);
+    let added = 0;
+    let lastError: unknown = null;
+    for (const track of fresh) {
+      try {
+        await postPlaylistItem(track, meta);
+        added++;
+      } catch (error) {
+        console.error('Error adding to playlist:', error);
+        lastError = error;
       }
-
-      // 成功添加到后端后，重新获取播放列表以更新前端状态
-      await fetchPlaylist();
-      
-
-      addToast({
-        message: `《${track.title}》已添加到播放列表`,
-        type: 'success',
-        duration: 3000,
-      });
-      return true;
-    } catch (error) {
-      console.error('Error adding to playlist:', error);
-      addToast({
-        message: error instanceof Error ? error.message : '添加到播放列表失败',
-        type: 'error',
-        duration: 5000,
-      });
-      return false;
     }
+    if (added > 0) await fetchPlaylist();
+    addToast(addedSummary(tracks, added, tracks.length - fresh.length, lastError));
+    return added;
   }, [currentUser, playerState.playlist, fetchPlaylist, addToast]);
-  
+
+  const addToPlaylist = useCallback(
+    async (track: Track): Promise<boolean> => (await addTracksToPlaylist([track])) > 0,
+    [addTracksToPlaylist],
+  );
+
   // 从播放列表移除：按来源与 ID 指定（本地曲目与网易云歌曲的 ID 可能相同）
   const removeFromPlaylist = async (track: Track) => {
     if (!currentUser) return;
@@ -978,6 +992,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         togglePlayMode,
         seekTo,
         addToPlaylist,
+        addTracksToPlaylist,
         removeFromPlaylist,
         clearPlaylist,
         shufflePlaylist: handleShuffleNext,

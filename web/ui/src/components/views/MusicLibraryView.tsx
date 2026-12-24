@@ -1,13 +1,13 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
-import { useRoom } from '../../contexts/RoomContext';
 import { Track } from '../../types';
 import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic, Plus, Check, CheckSquare, Trash2, Filter } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import AddToTargetMenu from '../common/AddToTargetMenu';
 import { sameStream, trackStreamUrl } from '../../utils/stream';
+import { useSelectAndAdd } from '../../hooks/useSelectAndAdd';
 
 // 删除一首曲目，返回它是否已不在曲库里。404 也算：别的标签页刚删过它，列表还没刷新
 const deleteTrack = async (trackId: number | string): Promise<boolean> => {
@@ -25,11 +25,9 @@ const MusicLibraryView: React.FC = () => {
   const {
     playerState,
     playTrack,
-    addToPlaylist,
     showPlaylist,
     setShowPlaylist
   } = usePlayer();
-  const { addSongToRoom } = useRoom();
 
   const [tracks, setTracks] = useState<Track[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -39,14 +37,9 @@ const MusicLibraryView: React.FC = () => {
   const [showUploadForm, setShowUploadForm] = useState(false);
   const { addToast } = useToast();
 
-  // 批量选择相关状态
-  const [isSelectMode, setIsSelectMode] = useState(false);
-  const [selectedTracks, setSelectedTracks] = useState<Set<number | string>>(new Set());
-
-  // 添加目标菜单状态
-  const [showAddMenu, setShowAddMenu] = useState(false);
-  const [addMenuAnchor, setAddMenuAnchor] = useState<HTMLElement | null>(null);
-  const [trackToAdd, setTrackToAdd] = useState<Track | null>(null);
+  // 多选与“加到…”菜单
+  const selection = useSelectAndAdd({ items: tracks, idOf: (track: Track) => track.id, toTrack: (track: Track) => track });
+  const { isSelectMode, selectedItems, exitSelectMode } = selection;
 
   // 显示专辑来源歌曲的开关状态（默认不显示）
   const [includeAlbumTracks, setIncludeAlbumTracks] = useState(false);
@@ -106,103 +99,6 @@ const MusicLibraryView: React.FC = () => {
     }
   };
 
-  // 切换选择模式
-  const toggleSelectMode = useCallback(() => {
-    setIsSelectMode(prev => !prev);
-    if (isSelectMode) {
-      setSelectedTracks(new Set());
-    }
-  }, [isSelectMode]);
-
-  // 切换单个歌曲选择
-  const toggleTrackSelection = useCallback((trackId: number | string) => {
-    setSelectedTracks(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(trackId)) {
-        newSet.delete(trackId);
-      } else {
-        newSet.add(trackId);
-      }
-      return newSet;
-    });
-  }, []);
-
-  // 全选/取消全选
-  const toggleSelectAll = useCallback(() => {
-    if (selectedTracks.size === tracks.length) {
-      setSelectedTracks(new Set());
-    } else {
-      setSelectedTracks(new Set(tracks.map(t => t.id)));
-    }
-  }, [selectedTracks.size, tracks]);
-
-  // 打开添加菜单（单个歌曲）
-  const handleOpenAddMenu = useCallback((e: React.MouseEvent<HTMLButtonElement>, track: Track) => {
-    e.stopPropagation();
-    setTrackToAdd(track);
-    setAddMenuAnchor(e.currentTarget);
-    setShowAddMenu(true);
-  }, []);
-
-  // 打开添加菜单（批量）
-  const handleOpenBatchAddMenu = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    setTrackToAdd(null); // 批量模式不设置单个 track
-    setAddMenuAnchor(e.currentTarget);
-    setShowAddMenu(true);
-  }, []);
-
-  // 添加到个人播放列表
-  const handleAddToPersonal = useCallback(async () => {
-    if (trackToAdd) {
-      // 单个添加
-      await addToPlaylist(trackToAdd);
-    } else if (selectedTracks.size > 0) {
-      // 批量添加
-      const tracksToAdd = tracks.filter(t => selectedTracks.has(t.id));
-      for (const track of tracksToAdd) {
-        await addToPlaylist(track);
-      }
-      addToast({
-        message: `已添加 ${tracksToAdd.length} 首歌曲到播放列表`,
-        type: 'success',
-        duration: 3000,
-      });
-      setSelectedTracks(new Set());
-      setIsSelectMode(false);
-    }
-  }, [trackToAdd, selectedTracks, tracks, addToPlaylist, addToast]);
-
-  // 添加到聊天室（使用 HTTP API）
-  const handleAddToRoom = useCallback(async (roomId: string) => {
-    const tracksToAdd = trackToAdd ? [trackToAdd] : tracks.filter(t => selectedTracks.has(t.id));
-
-    let successCount = 0;
-    for (const track of tracksToAdd) {
-      const success = await addSongToRoom(roomId, track);
-      if (success) successCount++;
-    }
-
-    if (successCount > 0) {
-      addToast({
-        message: `已添加 ${successCount} 首歌曲到房间`,
-        type: 'success',
-        duration: 3000,
-      });
-    } else {
-      addToast({
-        message: '添加歌曲失败',
-        type: 'error',
-        duration: 3000,
-      });
-    }
-
-    if (!trackToAdd) {
-      setSelectedTracks(new Set());
-      setIsSelectMode(false);
-    }
-  }, [trackToAdd, selectedTracks, tracks, addSongToRoom, addToast]);
-
   // 删除单个歌曲
   const handleDeleteTrack = useCallback(async (trackId: number | string) => {
     if (!window.confirm('确定要删除这首歌曲吗？')) {
@@ -219,18 +115,18 @@ const MusicLibraryView: React.FC = () => {
 
   // 批量删除歌曲
   const handleBatchDelete = useCallback(async () => {
-    if (selectedTracks.size === 0) return;
+    if (selectedItems.length === 0) return;
 
-    if (!window.confirm(`确定要删除选中的 ${selectedTracks.size} 首歌曲吗？`)) {
+    if (!window.confirm(`确定要删除选中的 ${selectedItems.length} 首歌曲吗？`)) {
       return;
     }
 
     // 逐首删除：服务端每删一首都要改写主人的播放列表，同时发出去会互相冲突，重试用完的那首会留在播放列表里
     let successCount = 0;
-    for (const trackId of selectedTracks) {
-      if (await deleteTrack(trackId)) successCount++;
+    for (const track of selectedItems) {
+      if (await deleteTrack(track.id)) successCount++;
     }
-    const failCount = selectedTracks.size - successCount;
+    const failCount = selectedItems.length - successCount;
 
     if (successCount > 0) {
       addToast({
@@ -238,8 +134,7 @@ const MusicLibraryView: React.FC = () => {
         type: successCount > failCount ? 'success' : 'warning',
         duration: 3000,
       });
-      setSelectedTracks(new Set());
-      setIsSelectMode(false);
+      exitSelectMode();
       fetchTracks();
     } else {
       addToast({
@@ -248,7 +143,7 @@ const MusicLibraryView: React.FC = () => {
         duration: 3000,
       });
     }
-  }, [selectedTracks, addToast, fetchTracks]);
+  }, [selectedItems, exitSelectMode, addToast, fetchTracks]);
 
   if (isLoading) {
     return <div className="min-h-[calc(100vh-150px)] flex items-center justify-center p-4 text-cyber-primary text-xl">Loading music library...</div>;
@@ -287,7 +182,7 @@ const MusicLibraryView: React.FC = () => {
           {currentUser && tracks.length > 0 && (
             <>
               <button
-                onClick={toggleSelectMode}
+                onClick={selection.toggleSelectMode}
                 className={`flex items-center ${isSelectMode ? 'bg-cyber-primary text-cyber-bg-darker' : 'bg-cyber-bg-darker text-cyber-secondary'} hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300 hover:scale-105 focus:outline-none focus:ring-2 ring-offset-2 ring-offset-cyber-bg ring-cyber-primary`}
               >
                 {isSelectMode ? <Check className="mr-2 h-5 w-5" /> : <CheckSquare className="mr-2 h-5 w-5" />}
@@ -296,26 +191,26 @@ const MusicLibraryView: React.FC = () => {
               {isSelectMode && (
                 <>
                   <button
-                    onClick={toggleSelectAll}
+                    onClick={selection.toggleSelectAll}
                     className="flex items-center bg-cyber-bg-darker text-cyber-secondary hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
                   >
-                    {selectedTracks.size === tracks.length ? '取消全选' : '全选'}
+                    {selection.allSelected ? '取消全选' : '全选'}
                   </button>
-                  {selectedTracks.size > 0 && (
+                  {selectedItems.length > 0 && (
                     <>
                       <button
-                        onClick={handleOpenBatchAddMenu}
+                        onClick={selection.openBatchAddMenu}
                         className="flex items-center bg-cyber-secondary text-cyber-bg-darker hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
                       >
                         <Plus className="mr-2 h-5 w-5" />
-                        添加 {selectedTracks.size} 首
+                        添加 {selectedItems.length} 首
                       </button>
                       <button
                         onClick={handleBatchDelete}
                         className="flex items-center bg-cyber-red text-white hover:bg-red-700 font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
                       >
                         <Trash2 className="mr-2 h-5 w-5" />
-                        删除 {selectedTracks.size} 首
+                        删除 {selectedItems.length} 首
                       </button>
                     </>
                   )}
@@ -371,13 +266,13 @@ const MusicLibraryView: React.FC = () => {
           // 按来源与 ID 判断：只比 ID 时，正在放的网易云歌曲 N 会点亮曲库里的本地歌 N
           const isTrackSelected = sameStream(playerState.currentTrack, track);
           const isCurrentlyPlaying = isTrackSelected && playerState.isPlaying;
-          const isChecked = selectedTracks.has(track.id);
+          const isChecked = selection.isSelected(track);
 
           return (
             <div
               key={track.id}
               className={`bg-cyber-bg-darker border-2 ${isTrackSelected ? 'border-cyber-primary' : isChecked ? 'border-cyber-secondary' : 'border-cyber-secondary/30'} rounded-lg overflow-hidden shadow-lg transition-all duration-300 hover:shadow-xl hover:scale-[1.02] ${isSelectMode ? 'cursor-pointer' : ''}`}
-              onClick={isSelectMode ? () => toggleTrackSelection(track.id) : undefined}
+              onClick={isSelectMode ? () => selection.toggleSelected(track) : undefined}
             >
               <div className="aspect-[4/5] bg-cyber-bg relative overflow-hidden">
                 {track.coverArtPath ? (
@@ -433,7 +328,7 @@ const MusicLibraryView: React.FC = () => {
 
                     <div className="flex items-center space-x-2">
                       <button
-                        onClick={(e) => handleOpenAddMenu(e, track)}
+                        onClick={(e) => selection.openAddMenu(e, track)}
                         disabled={!isPlayable}
                         className={`flex items-center p-1 rounded-full transition-colors ${isPlayable ? 'text-cyber-secondary hover:text-cyber-primary' : 'text-cyber-muted cursor-not-allowed'}`}
                         title="添加到..."
@@ -461,18 +356,7 @@ const MusicLibraryView: React.FC = () => {
       </div>
 
       {/* 添加目标选择菜单 */}
-      <AddToTargetMenu
-        isOpen={showAddMenu}
-        onClose={() => {
-          setShowAddMenu(false);
-          setTrackToAdd(null);
-        }}
-        onAddToPersonal={handleAddToPersonal}
-        onAddToRoom={handleAddToRoom}
-        anchorEl={addMenuAnchor}
-        track={trackToAdd || undefined}
-        tracks={!trackToAdd && selectedTracks.size > 0 ? tracks.filter(t => selectedTracks.has(t.id)) : undefined}
-      />
+      <AddToTargetMenu {...selection.menuProps} />
     </div>
   );
 };

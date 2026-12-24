@@ -4,8 +4,7 @@ import {
   AlertCircle, Clock, Calendar, Users, Check, CheckSquare
 } from 'lucide-react';
 import { usePlayer } from '../contexts/PlayerContext';
-import { useRoom } from '../contexts/RoomContext';
-import { useToast } from '../contexts/ToastContext';
+import { useSelectAndAdd } from '../hooks/useSelectAndAdd';
 import { useAuth } from '../contexts/AuthContext';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
@@ -67,6 +66,24 @@ interface PlaylistDetail {
   };
 }
 
+// 歌单里的一首网易云歌曲转成播放器的歌曲：播放、加入播放列表与房间歌单共用
+const neteaseSongToTrack = (song: NeteaseSong): Track => {
+  const songTitle = song.mainTitle || song.name;
+  const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
+
+  return {
+    id: song.id,
+    neteaseId: song.id,
+    position: 0, // 默认位置，添加到播放列表时会被更新
+    title: fullTitle,
+    artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
+    album: song.al?.name || 'Unknown Album',
+    coverArtPath: song.al?.picUrl || '',
+    duration: Math.floor((song.dt || 0) / 1000),
+    source: 'netease' as const,
+  };
+};
+
 const Collections: React.FC = () => {
   const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
@@ -74,18 +91,14 @@ const Collections: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [retryingTrack, setRetryingTrack] = useState<number | null>(null);
 
-  // 批量选择相关状态
-  const [isSelectMode, setIsSelectMode] = useState(false);
-  const [selectedTracks, setSelectedTracks] = useState<Set<number>>(new Set());
-
-  // 添加目标菜单状态
-  const [showAddMenu, setShowAddMenu] = useState(false);
-  const [addMenuAnchor, setAddMenuAnchor] = useState<HTMLElement | null>(null);
-  const [trackToAdd, setTrackToAdd] = useState<NeteaseSong | null>(null);
-
-  const { addToPlaylist, playTrack } = usePlayer();
-  const { addSongToRoom } = useRoom();
-  const { addToast } = useToast();
+  const { addTracksToPlaylist, playTrack } = usePlayer();
+  // 多选与“加到…”菜单
+  const selection = useSelectAndAdd({
+    items: selectedPlaylist?.playlist.tracks ?? [],
+    idOf: (song: NeteaseSong) => song.id,
+    toTrack: neteaseSongToTrack,
+  });
+  const { isSelectMode, selectedItems, exitSelectMode } = selection;
   const { currentUser, refreshUser } = useAuth();
   // 绑定的网易云账号读 currentUser（与个人资料页同一份，改完立即生效）
   const neteaseUsername = nullableText(currentUser?.neteaseUsername, '');
@@ -204,165 +217,20 @@ const Collections: React.FC = () => {
     return new Date(timestamp).toLocaleDateString('zh-CN');
   };
 
-  // 将 NeteaseSong 转换为 Track 类型
-  const convertSongToTrack = useCallback((song: NeteaseSong): Track => {
-    const songTitle = song.mainTitle || song.name;
-    const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-
-    return {
-      id: song.id,
-      neteaseId: song.id,
-      position: 0, // 默认位置，添加到播放列表时会被更新
-      title: fullTitle,
-      artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
-      album: song.al?.name || 'Unknown Album',
-      coverArtPath: song.al?.picUrl || '',
-      duration: Math.floor((song.dt || 0) / 1000),
-      source: 'netease' as const,
-    };
-  }, []);
-
   // 播放单首歌曲：能否播放由 playTrack 判断（失败时它会提示），这里只负责按钮的加载状态
   const handlePlaySong = useCallback(async (song: NeteaseSong) => {
     setRetryingTrack(song.id);
     try {
-      await playTrack(convertSongToTrack(song));
+      await playTrack(neteaseSongToTrack(song));
     } finally {
       setRetryingTrack(null);
     }
-  }, [playTrack, convertSongToTrack]);
+  }, [playTrack]);
 
-  // 添加整个歌单到播放列表
-  const handleAddPlaylistToQueue = useCallback(async () => {
-    if (!selectedPlaylist) return;
-
-    const tracks = selectedPlaylist.playlist.tracks.map((song, position) => ({ ...convertSongToTrack(song), position }));
-
-    console.log('添加整个歌单到播放列表，歌曲数量:', tracks.length);
-    
-    try {
-      // 逐个添加歌曲，避免批量请求导致的问题
-      for (const track of tracks) {
-        await addToPlaylist(track);
-      }
-      console.log('✅ 成功添加整个歌单到播放列表');
-    } catch (error) {
-      console.error('❌ 添加歌单到播放列表失败:', error);
-      setError(`添加歌单失败: ${selectedPlaylist.playlist.name}`);
-    }
-  }, [selectedPlaylist, addToPlaylist, convertSongToTrack]);
-
-  // 切换选择模式
-  const toggleSelectMode = useCallback(() => {
-    setIsSelectMode(prev => !prev);
-    if (isSelectMode) {
-      setSelectedTracks(new Set());
-    }
-  }, [isSelectMode]);
-
-  // 切换单个歌曲选择
-  const toggleTrackSelection = useCallback((trackId: number) => {
-    setSelectedTracks(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(trackId)) {
-        newSet.delete(trackId);
-      } else {
-        newSet.add(trackId);
-      }
-      return newSet;
-    });
-  }, []);
-
-  // 全选/取消全选
-  const toggleSelectAll = useCallback(() => {
-    if (!selectedPlaylist) return;
-    const allTracks = selectedPlaylist.playlist.tracks || [];
-    if (selectedTracks.size === allTracks.length) {
-      setSelectedTracks(new Set());
-    } else {
-      setSelectedTracks(new Set(allTracks.map(t => t.id)));
-    }
-  }, [selectedTracks.size, selectedPlaylist]);
-
-  // 打开添加菜单（单个歌曲）
-  const handleOpenAddMenu = useCallback((e: React.MouseEvent<HTMLButtonElement>, song: NeteaseSong) => {
-    e.stopPropagation();
-    setTrackToAdd(song);
-    setAddMenuAnchor(e.currentTarget);
-    setShowAddMenu(true);
-  }, []);
-
-  // 打开添加菜单（批量）
-  const handleOpenBatchAddMenu = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    setTrackToAdd(null);
-    setAddMenuAnchor(e.currentTarget);
-    setShowAddMenu(true);
-  }, []);
-
-  // 添加到个人播放列表
-  const handleAddToPersonal = useCallback(async () => {
-    if (!selectedPlaylist) return;
-
-    if (trackToAdd) {
-      // 单个添加
-      const track = convertSongToTrack(trackToAdd);
-      await addToPlaylist(track);
-      addToast({
-        message: `已添加 "${track.title}" 到播放列表`,
-        type: 'success',
-        duration: 3000,
-      });
-    } else if (selectedTracks.size > 0) {
-      // 批量添加
-      const songsToAdd = selectedPlaylist.playlist.tracks.filter(s => selectedTracks.has(s.id));
-      for (const song of songsToAdd) {
-        const track = convertSongToTrack(song);
-        await addToPlaylist(track);
-      }
-      addToast({
-        message: `已添加 ${songsToAdd.length} 首歌曲到播放列表`,
-        type: 'success',
-        duration: 3000,
-      });
-      setSelectedTracks(new Set());
-      setIsSelectMode(false);
-    }
-  }, [trackToAdd, selectedTracks, selectedPlaylist, addToPlaylist, convertSongToTrack, addToast]);
-
-  // 添加到聊天室
-  const handleAddToRoom = useCallback(async (roomId: string) => {
-    if (!selectedPlaylist) return;
-
-    const songsToAdd = trackToAdd
-      ? [trackToAdd]
-      : selectedPlaylist.playlist.tracks.filter(s => selectedTracks.has(s.id));
-
-    let successCount = 0;
-    for (const song of songsToAdd) {
-      const success = await addSongToRoom(roomId, convertSongToTrack(song));
-      if (success) successCount++;
-    }
-
-    if (successCount > 0) {
-      addToast({
-        message: `已添加 ${successCount} 首歌曲到房间`,
-        type: 'success',
-        duration: 3000,
-      });
-    } else {
-      addToast({
-        message: '添加歌曲失败',
-        type: 'error',
-        duration: 3000,
-      });
-    }
-
-    if (!trackToAdd) {
-      setSelectedTracks(new Set());
-      setIsSelectMode(false);
-    }
-  }, [trackToAdd, selectedTracks, selectedPlaylist, addSongToRoom, addToast, convertSongToTrack]);
+  // 添加整个歌单到播放列表：一批加入，只重取一次播放列表、只提示一次
+  const handleAddPlaylistToQueue = () => {
+    if (selectedPlaylist) addTracksToPlaylist(selectedPlaylist.playlist.tracks.map(neteaseSongToTrack));
+  };
 
   // 打开时取一次最新资料
   useEffect(() => {
@@ -371,9 +239,8 @@ const Collections: React.FC = () => {
 
   // 切换歌单时重置选择状态
   useEffect(() => {
-    setIsSelectMode(false);
-    setSelectedTracks(new Set());
-  }, [selectedPlaylist]);
+    exitSelectMode();
+  }, [selectedPlaylist, exitSelectMode]);
 
   useEffect(() => {
     if (neteaseUsername || neteaseUID) {
@@ -522,7 +389,7 @@ const Collections: React.FC = () => {
               <div className="flex items-center space-x-3">
                 {/* 批量选择按钮组 */}
                 <button
-                  onClick={toggleSelectMode}
+                  onClick={selection.toggleSelectMode}
                   className={`flex items-center ${isSelectMode ? 'bg-cyber-primary text-cyber-bg-darker' : 'bg-cyber-bg text-cyber-secondary'} hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300`}
                 >
                   {isSelectMode ? <Check className="mr-2 h-4 w-4" /> : <CheckSquare className="mr-2 h-4 w-4" />}
@@ -531,18 +398,18 @@ const Collections: React.FC = () => {
                 {isSelectMode && (
                   <>
                     <button
-                      onClick={toggleSelectAll}
+                      onClick={selection.toggleSelectAll}
                       className="flex items-center bg-cyber-bg text-cyber-secondary hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
                     >
-                      {selectedTracks.size === (selectedPlaylist.playlist.tracks?.length || 0) ? '取消全选' : '全选'}
+                      {selection.allSelected ? '取消全选' : '全选'}
                     </button>
-                    {selectedTracks.size > 0 && (
+                    {selectedItems.length > 0 && (
                       <button
-                        onClick={handleOpenBatchAddMenu}
+                        onClick={selection.openBatchAddMenu}
                         className="flex items-center bg-cyber-secondary text-cyber-bg-darker hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
                       >
                         <Plus className="mr-2 h-4 w-4" />
-                        添加 {selectedTracks.size} 首
+                        添加 {selectedItems.length} 首
                       </button>
                     )}
                   </>
@@ -573,13 +440,13 @@ const Collections: React.FC = () => {
                 // 处理歌曲名称显示
                 const songTitle = song.mainTitle || song.name;
                 const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-                const isChecked = selectedTracks.has(song.id);
+                const isChecked = selection.isSelected(song);
 
                 return (
                   <div
                     key={song.id}
                     className={`flex items-center px-6 py-4 hover:bg-cyber-bg transition-colors group ${isChecked ? 'bg-cyber-bg/50' : ''} ${isSelectMode ? 'cursor-pointer' : ''}`}
-                    onClick={isSelectMode ? () => toggleTrackSelection(song.id) : undefined}
+                    onClick={isSelectMode ? () => selection.toggleSelected(song) : undefined}
                   >
                     {/* 复选框 */}
                     {isSelectMode && (
@@ -665,7 +532,7 @@ const Collections: React.FC = () => {
                             )}
                           </button>
                           <button
-                            onClick={(e) => handleOpenAddMenu(e, song)}
+                            onClick={(e) => selection.openAddMenu(e, song)}
                             className="p-2 text-cyber-secondary hover:text-cyber-primary transition-colors opacity-0 group-hover:opacity-100"
                             title="添加到..."
                           >
@@ -687,23 +554,7 @@ const Collections: React.FC = () => {
         </div>
 
         {/* 添加目标选择菜单 */}
-        <AddToTargetMenu
-          isOpen={showAddMenu}
-          onClose={() => {
-            setShowAddMenu(false);
-            setTrackToAdd(null);
-          }}
-          onAddToPersonal={handleAddToPersonal}
-          onAddToRoom={handleAddToRoom}
-          anchorEl={addMenuAnchor}
-          track={trackToAdd ? convertSongToTrack(trackToAdd) : undefined}
-          tracks={!trackToAdd && selectedTracks.size > 0 && selectedPlaylist
-            ? selectedPlaylist.playlist.tracks
-                .filter(s => selectedTracks.has(s.id))
-                .map(convertSongToTrack)
-            : undefined
-          }
-        />
+        <AddToTargetMenu {...selection.menuProps} />
       </div>
     );
   }
