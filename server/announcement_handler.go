@@ -71,6 +71,7 @@ func decodeAnnouncementRequest(w http.ResponseWriter, r *http.Request) (model.Cr
 }
 
 // existingAnnouncement 取路由里的公告 ID 并确认公告存在。
+// 查询出错是 500 并记日志：原来一律回 404“公告不存在”，数据库故障时标记已读、更新、删除都像是公告没了，日志里也没有痕迹
 func (h *AnnouncementHandler) existingAnnouncement(w http.ResponseWriter, r *http.Request) (*model.Announcement, bool) {
 	announcementID := mux.Vars(r)["id"]
 	if announcementID == "" {
@@ -79,6 +80,11 @@ func (h *AnnouncementHandler) existingAnnouncement(w http.ResponseWriter, r *htt
 	}
 	announcement, err := h.announcementRepo.GetAnnouncementByID(announcementID)
 	if err != nil {
+		logger.Error("获取公告失败", logger.String("announcementId", announcementID), logger.ErrorField(err))
+		announcementFail(w, http.StatusInternalServerError, "获取公告失败")
+		return nil, false
+	}
+	if announcement == nil {
 		announcementFail(w, http.StatusNotFound, "公告不存在")
 		return nil, false
 	}
@@ -182,6 +188,10 @@ func (h *AnnouncementHandler) UpdateAnnouncement(w http.ResponseWriter, r *http.
 	if err != nil {
 		logger.Error("获取更新后的公告失败", logger.String("announcementId", announcement.ID), logger.ErrorField(err))
 		announcementFail(w, http.StatusInternalServerError, "获取更新后的公告失败")
+		return
+	}
+	if updated == nil { // 更新之后、重新读出之前被删掉了
+		announcementFail(w, http.StatusNotFound, "公告不存在")
 		return
 	}
 

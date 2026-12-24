@@ -1,11 +1,13 @@
 package repository
 
 import (
-	"Bt1QFM/db"
-	"Bt1QFM/model"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
+
+	"Bt1QFM/db"
+	"Bt1QFM/model"
 )
 
 type AnnouncementRepository struct {
@@ -185,7 +187,7 @@ func (r *AnnouncementRepository) DeleteAnnouncement(id string) error {
 	return err
 }
 
-// GetAnnouncementByID 根据ID获取公告
+// GetAnnouncementByID 根据ID获取公告；不存在（或已软删除）时返回 nil, nil，与其他仓库一致
 func (r *AnnouncementRepository) GetAnnouncementByID(id string) (*model.Announcement, error) {
 	query := `SELECT id, title, content, version, type, created_at, updated_at, created_by, is_active, priority
 		FROM announcements 
@@ -207,11 +209,11 @@ func (r *AnnouncementRepository) GetAnnouncementByID(id string) (*model.Announce
 		&announcement.Priority,
 	)
 
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("公告不存在")
-		}
-		return nil, err
+		return nil, fmt.Errorf("get announcement %s: %w", id, err)
 	}
 
 	if createdBy.Valid {

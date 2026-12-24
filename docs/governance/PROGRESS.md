@@ -5049,3 +5049,17 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：本机 `GOTOOLCHAIN=local make go-check` 退出码 0。
 
+## 批次 157：查公告时数据库出错回 500，不再当成公告不存在（T-REL-42）（2026-12-25）
+
+**问题**（批次 152 之后的后端扫描，已复现）：`GetAnnouncementByID` 找不到时返回 `fmt.Errorf("公告不存在")`，其他错误原样返回，调用方分不开。标记已读、更新、删除共用的 `existingAnnouncement` 对任何错误都回 404“公告不存在”，也不记日志。数据库故障时，用户和运维都以为公告被删了。其他仓库都是找不到时返回 `nil, nil`。
+
+**改动**：
+- `GetAnnouncementByID` 找不到（含已软删除）时返回 `nil, nil`，错误带上公告 ID 包装后返回。
+- `existingAnnouncement`：出错记日志、回 500“获取公告失败”；nil 回 404。
+- `UpdateAnnouncement` 更新后重新读出：原来对 nil 不设防，现在为 nil（期间被删掉）时回 404，免得空指针。
+- 顺手把 `announcement_repository.go` 的导入按标准库、本模块分组。
+
+**测试**：新增 `server/announcement_lookup_test.go` 的 `TestAnnouncementLookupFailureIsNotNotFound`：仓库用一个已关闭的 `*sql.DB`，错误是 database/sql 的真实返回。标记已读应回 500。换回旧的两个文件复跑失败：回 404“公告不存在”。找不到时回 404 这条要有公告表才能测，仓库里没有它的建表语句（T-DB-04），没有测。
+
+**验证**：本机 `GOTOOLCHAIN=local make go-check` 退出码 0。
+
