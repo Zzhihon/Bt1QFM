@@ -126,7 +126,7 @@ const RoomPlaylist: React.FC = () => {
   };
 
   // 点击播放歌曲（房主或有控制权限的用户可操作）
-  const handlePlaySong = (item: RoomPlaylistItem) => {
+  const handlePlaySong = async (item: RoomPlaylistItem) => {
     if (!canControl) {
       addToast({ type: 'info', message: '需要房主授权才能选择播放歌曲', duration: 2000 });
       return;
@@ -138,10 +138,10 @@ const RoomPlaylist: React.FC = () => {
       return;
     }
 
-    // 封面用补全过的（网易云歌曲的条目可能不带封面）
-    playRoomItem({ ...item, cover: getCover(item) });
-
-    addToast({ type: 'success', message: `正在播放: ${item.name}`, duration: 2000 });
+    // 封面用补全过的（网易云歌曲的条目可能不带封面）。放不了时 playTrack 已提示无法播放
+    if (await playRoomItem({ ...item, cover: getCover(item) })) {
+      addToast({ type: 'success', message: `正在播放: ${item.name}`, duration: 2000 });
+    }
   };
 
   // 拖拽开始

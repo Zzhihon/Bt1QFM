@@ -4700,3 +4700,40 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 后者：“等待超时（10000ms）：服务端拒绝后提示失败”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 87/87。本批不改 Go。
+
+## 批次 137：操作按真实结果收尾（T-WEB-71）（2026-12-25）
+
+**问题**（批次 136 之后的前端扫描，逐条读代码复核）：
+- 聊天助手回复途中断线：`onclose` 只重置连接标志，`isLoading` 一直为 true。3 秒后自动重连并提示“已连接到聊天助手”，但输入框与发送键一直灰着，半截回复留在界面上，只能刷新页面。
+- 房间歌单点歌：`playRoomItem` 丢掉 `playTrack` 的结果，`RoomPlaylist` 立即提示“正在播放: X”。放不了的歌会先后弹出“正在播放”和“无法播放”。房间聊天与 Bot 页在 T-WEB-38 已经改成等结果。
+- 房主解散房间：
+  - `RoomView` 在请求前就 `exitRoomMode()`，`disbandRoom` 在 `finally` 里 `resetRoom()`；
+  - 接口回 500 时提示失败，但房主已经回到加入页，房间和其他成员都还在；
+  - `isManualDisconnectRef` 一直是 true，之后断线不再重连。
+- 清空个人播放列表、添加全部失败时只写 `console.error`；同一个文件里的移除与打乱失败时会提示。清除聊天记录在接口回非 2xx 时也没有任何提示。
+
+**改动**：
+- `ChatChannel`：
+  - 新增 `awaitingReplyRef`（`onclose` 在 `connectWebSocket` 的闭包里，读不到最新的 `isLoading`）与 `finishReply()`；
+  - `end`、`error` 与发送时连接已断三处都调用 `finishReply()`；
+  - 回复途中断线时收尾，并提示“与聊天助手的连接断开，这条回复没有收完，请重新发送”。服务端只往原来的连接写，写失败就停止生成，已生成的部分存进聊天记录；
+  - 清除聊天记录在非 2xx 时走失败提示。
+- `PlayerContext.playRoomItem` 返回 `playTrack` 的结果。`RoomPlaylist` 等到开始播放才提示“正在播放”，失败时只剩 `playTrack` 的“无法播放”。
+- `disbandRoom` 只在接口成功后 `resetRoom()`；失败时把 `isManualDisconnectRef` 复位再抛出。`RoomView` 在解散成功后才 `exitRoomMode()`；房间解散的广播先到也没关系，两者都可以重复调用。
+- `clearPlaylist`、`addAllTracksToPlaylist` 失败时提示“清空播放列表失败”“添加全部歌曲失败”。
+
+**同一次扫描登记、留待后续批次**：
+- T-WEB-72：曲库删歌后个人播放列表不刷新；
+- T-ROOM-13：重复的 `master_request`；
+- T-ROOM-14：房间删歌、排序、授权经 WebSocket，发出就算成功。
+
+**测试**：新增 4 条 e2e，换回旧的 5 个文件复跑全部失败。
+
+| 用例 | 旧代码上的失败 |
+|---|---|
+| 聊天助手回复途中断线：发出消息、收到半截回复后断开连接，应提示没收完、输入框可用、半截回复消失 | 等待超时：提示回复没收完 |
+| 房主解散房间失败：解散接口回 500，应仍在房间里、仍在听歌模式 | `{"joinForm":true,"listening":false}` |
+| 房间歌单里点一首放不了的歌（流回 404）：只提示无法播放 | 放不了的歌不应提示正在播放 |
+| 清空个人播放列表失败：DELETE 回 500，应提示失败、列表不变 | 等待超时：提示清空失败 |
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 91/91。本批不改 Go。

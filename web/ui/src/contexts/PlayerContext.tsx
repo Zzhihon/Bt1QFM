@@ -41,7 +41,7 @@ interface PlayerContextType {
   enterRoomMode: () => void;
   exitRoomMode: () => void;
   // 播放房间歌单里的一首，并通知房间切歌（song_change）。权限与模式由调用方检查
-  playRoomItem: (item: RoomPlaylistItem) => void;
+  playRoomItem: (item: RoomPlaylistItem) => Promise<boolean>; // 与 playTrack 相同：返回是否开始播放，失败时已提示
 }
 
 // startAt：从第几秒开始。autoplay 为 false 时只加载到可以播放、不出声（听歌模式下按房主的暂停状态切歌）
@@ -461,9 +461,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     playRoomItem(item);
   };
 
-  const playRoomItem = (item: RoomPlaylistItem) => {
-    playTrack(roomItemToTrack(item));
+  const playRoomItem = (item: RoomPlaylistItem): Promise<boolean> => {
+    const playing = playTrack(roomItemToTrack(item));
     dispatchSongChangeEvent(item);
+    return playing;
   };
 
   // 个人播放列表 - 下一首
@@ -746,6 +747,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
     } catch (error) {
       console.error('Failed to clear playlist:', error);
+      addToast({ type: 'error', message: '清空播放列表失败', duration: 3000 });
     }
   };
   
@@ -790,6 +792,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       await fetchPlaylist();
     } catch (error) {
       console.error('Failed to add all tracks to playlist:', error);
+      addToast({ type: 'error', message: '添加全部歌曲失败', duration: 3000 });
     }
   };
   

@@ -75,6 +75,20 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
 
   // 用 ref 保存累积的流式内容，避免闭包问题
   const streamingContentRef = useRef('');
+  // 是否在等一条回复：从发出消息到 end、error 或连接断开。onclose 在 connectWebSocket 的闭包里，读不到最新的 isLoading
+  const awaitingReplyRef = useRef(false);
+
+  // 这条回复结束（收完、出错或连接断开）：清掉流式内容与提示，输入框恢复可用
+  const finishReply = useCallback(() => {
+    awaitingReplyRef.current = false;
+    streamingContentRef.current = '';
+    pendingSongsRef.current = [];
+    setStreamingContent('');
+    setIsStreaming(false);
+    setIsLoading(false);
+    setSlowHint('');
+    setShowRetry(false);
+  }, []);
 
   // 连接WebSocket
   const connectWebSocket = useCallback(() => {
@@ -128,7 +142,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
             // 将流式内容添加到消息列表（包含歌曲）
             const finalContent = streamingContentRef.current + (msg.content || '');
             const songs = pendingSongsRef.current;
-            pendingSongsRef.current = [];
             setMessages(prev => [...prev, {
               id: Date.now(),
               sessionId: 0,
@@ -137,12 +150,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
               createdAt: new Date().toISOString(),
               songs: songs.length > 0 ? songs : undefined,
             }]);
-            setStreamingContent('');
-            streamingContentRef.current = '';
-            setIsStreaming(false);
-            setIsLoading(false);
-            setSlowHint('');
-            setShowRetry(false);
+            finishReply();
             break;
           case 'slow':
             // 软超时：显示提示但继续等待
@@ -159,10 +167,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
               message: msg.content || '发生错误',
               duration: 4000,
             });
-            setIsStreaming(false);
-            setIsLoading(false);
-            setSlowHint('');
-            setShowRetry(false);
+            finishReply();
             break;
         }
       } catch (error) {
@@ -175,6 +180,12 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       isConnectingRef.current = false;
       setIsConnected(false);
       wsRef.current = null;
+      // 回复途中断线：剩下的回复不会经重连后的新连接发来（服务端只往原来的连接写，写失败就停止生成，
+      // 已生成的部分存进聊天记录），不收尾的话输入框一直禁用
+      if (awaitingReplyRef.current) {
+        finishReply();
+        addToast({ type: 'warning', message: '与聊天助手的连接断开，这条回复没有收完，请重新发送', duration: 4000 });
+      }
 
       // 尝试重连，只有在有 authToken 且不在连接中时才重连
       if (authToken && !isConnectingRef.current) {
@@ -190,7 +201,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       isConnectingRef.current = false;
       setIsConnected(false);
     };
-  }, [authToken, addToast]);
+  }, [authToken, addToast, finishReply]);
 
   // 初始化 - 只在 authToken 变化时执行一次
   useEffect(() => {
@@ -220,6 +231,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     const content = inputValue.trim();
     setInputValue('');
     setIsLoading(true);
+    awaitingReplyRef.current = true;
     setLastMessage(content); // 保存消息用于重试
     setSlowHint('');
     setShowRetry(false);
@@ -243,9 +255,9 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
         message: '连接已断开，请稍后重试',
         duration: 3000,
       });
-      setIsLoading(false);
+      finishReply();
     }
-  }, [inputValue, isLoading, addToast]);
+  }, [inputValue, isLoading, addToast, finishReply]);
 
   // 重试发送
   const handleRetry = useCallback(() => {
@@ -261,6 +273,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     setSlowHint('');
     setShowRetry(false);
     setIsLoading(true);
+    awaitingReplyRef.current = true;
     setStreamingContent('');
     streamingContentRef.current = '';
 
@@ -277,14 +290,13 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
         method: 'DELETE',
       });
 
-      if (response.ok) {
-        setMessages([]);
-        addToast({
-          type: 'success',
-          message: '聊天记录已清除',
-          duration: 2000,
-        });
-      }
+      if (!response.ok) throw new Error(`HTTP error ${response.status}`);
+      setMessages([]);
+      addToast({
+        type: 'success',
+        message: '聊天记录已清除',
+        duration: 2000,
+      });
     } catch (error) {
       console.error('Failed to clear chat history:', error);
       addToast({

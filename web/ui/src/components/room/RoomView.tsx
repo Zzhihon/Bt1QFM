@@ -132,8 +132,8 @@ const RoomView: React.FC = () => {
   const handleDisbandRoom = async () => {
     setShowLeaveConfirm(false);
     try {
-      exitRoomMode();
       await disbandRoom();
+      exitRoomMode(); // 解散成功后才恢复个人播放；失败时仍留在房间里
       addToast({ type: 'info', message: '房间已解散', duration: 2000 });
     } catch (err) {
       addToast({ type: 'error', message: err instanceof Error ? err.message : '解散房间失败', duration: 3000 });

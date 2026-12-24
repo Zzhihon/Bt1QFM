@@ -311,6 +311,106 @@ const tests = [
     },
   },
   {
+    name: '聊天助手回复途中断线：提示这条回复没收完，输入框恢复可用，半截回复不留在界面上',
+    async run({ chrome, app, wsSend, openSockets, closeSockets }) {
+      const isChat = (path) => path.startsWith('/ws/chat');
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/bot`);
+      const toggle = `document.querySelector('button[title="聊天助手"]')`;
+      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
+      await page.evaluate(`${toggle}.click()`);
+      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+      const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
+      await page.waitFor(`!!${input}`, '输入框渲染');
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: '来首歌' });
+      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+      await page.waitFor(`${input}.disabled`, '发出消息后等回复');
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '半截回复-e2e' });
+      await page.waitFor(`document.body.innerText.includes('半截回复-e2e')`, '收到半截回复');
+      closeSockets(isChat, { abrupt: true });
+      await page.waitFor(`document.body.innerText.includes('这条回复没有收完')`, '提示回复没收完');
+      assert(!(await page.evaluate(`${input}.disabled`)), '断线后输入框应恢复可用');
+      assert(!(await page.evaluate(`document.body.innerText.includes('半截回复-e2e')`)), '没收完的回复不应留在界面上');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房主解散房间失败：提示失败，仍留在房间里、仍在听歌模式',
+    async run({ chrome, app, wsMessages }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        responses: [{ urlPattern: '*/api/rooms/disband', status: 500, body: { error: 'e2e' } }],
+      });
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
+      await page.evaluate(`document.querySelector('button[title="离开房间"]').click()`);
+      await page.waitFor(`!!${button('解散房间')}`, '离开确认弹窗');
+      await page.evaluate(`${button('解散房间')}.click()`);
+      await until(() => page.requests.some((r) => r.method === 'POST' && r.url.endsWith('/api/rooms/disband')), '发出解散请求');
+      await sleep(800);
+      const state = await page.evaluate(`({
+        joinForm: !!document.querySelector('input[placeholder="输入 6 位房间号"]'),
+        listening: !!document.querySelector('button[title="切换到聊天模式"]'),
+        disbanded: document.body.innerText.includes('房间已解散'),
+      })`);
+      assert(!state.joinForm && state.listening && !state.disbanded, `解散失败时应留在房间里、仍在听歌模式：${JSON.stringify(state)}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间歌单里点一首放不了的歌：只提示无法播放，不先提示正在播放',
+    async run({ chrome, app, wsMessages, fixtureStatuses }) {
+      const path = '/streams/netease/2/playlist.m3u8';
+      fixtureStatuses.set(path, 404);
+      try {
+        const page = await openListeningRoom(chrome, app, wsMessages);
+        // 窄屏下聊天与歌单是两个标签页：切到歌单
+        await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
+        const row = `[...document.querySelectorAll('[draggable="true"]')].find((el) => el.innerText.includes('room-netease'))`;
+        await page.waitFor(`!!${row}`, '房间歌单渲染');
+        await page.evaluate(`${row}.click()`);
+        await page.waitFor(`document.body.innerText.includes('无法播放《room-netease》')`, '提示无法播放');
+        assert(!(await page.evaluate(`document.body.innerText.includes('正在播放: room-netease')`)), '放不了的歌不应提示正在播放');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureStatuses.delete(path);
+      }
+    },
+  },
+  {
+    name: '清空个人播放列表失败：提示失败，列表不变',
+    async run({ chrome, app }) {
+      const long = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [long] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{
+          urlPattern: '*/api/playlist*',
+          status: (_, method) => (method === 'DELETE' ? 500 : 200),
+          body: (_, method) => (method === 'DELETE' ? { error: 'e2e' } : { playlist: [long] }),
+        }],
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
+      await page.waitFor(`!!document.querySelector('button[aria-label="播放列表"]')`, '播放列表按钮出现');
+      await page.evaluate(`document.querySelector('button[aria-label="播放列表"]').click()`);
+      await page.waitFor(`document.querySelectorAll('[data-playlist-item]').length === 1 && !${button('清空')}.disabled`, '播放列表展开');
+      await page.evaluate(`${button('清空')}.click()`);
+      await page.waitFor(`document.body.innerText.includes('清空播放列表失败')`, '提示清空失败');
+      assert(await page.evaluate(`document.querySelectorAll('[data-playlist-item]').length === 1`), '清空失败时列表应不变');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '登出后停止出声',
     async run({ chrome, app }) {
       const page = await openResumedPlayer(chrome, app);

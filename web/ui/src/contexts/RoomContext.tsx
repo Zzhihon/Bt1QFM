@@ -755,11 +755,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         throw new Error(errorData || '解散房间失败');
       }
     } catch (err) {
+      // 没解散成：房间与连接都还在，断线时照常重连
       console.error('解散房间失败:', err);
+      isManualDisconnectRef.current = false;
       throw err;
-    } finally {
-      resetRoom();
     }
+    resetRoom();
   }, [authToken, currentRoom, resetRoom]);
 
   // 歌单操作
