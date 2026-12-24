@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"Bt1QFM/config"
@@ -73,12 +74,19 @@ func InitMinio(cfg *config.Config) error {
 		return fmt.Errorf("上传测试文件失败: %v", err)
 	}
 
-	// 测试读取权限
+	// 测试读取权限：GetObject 不发请求，要真的读出来才算验证过
 	object, err := client.GetObject(ctx, cfg.MinioBucket, testObjectName, minio.GetObjectOptions{})
 	if err != nil {
 		return fmt.Errorf("读取测试文件失败: %v", err)
 	}
-	defer object.Close()
+	got, err := io.ReadAll(object)
+	object.Close()
+	if err != nil {
+		return fmt.Errorf("读取测试文件失败: %v", err)
+	}
+	if !bytes.Equal(got, testContent) {
+		return fmt.Errorf("读回的测试文件与写入的不一致：%d 字节", len(got))
+	}
 
 	// 测试删除权限
 	err = client.RemoveObject(ctx, cfg.MinioBucket, testObjectName, minio.RemoveObjectOptions{})

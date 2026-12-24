@@ -3280,3 +3280,28 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 旧代码回放：新测试放到旧的 `track_handlers.go` 上失败（两张封面得到同一个地址 `/static/covers/_-__cover.png`）。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。
+
+## 批次 82：`/static/` 对不存在的对象回 404，不再回 200 并缓存一年（2026-12-24）
+
+**问题**（T-REL-18，P2，批次 79 之后的后端扫描发现，本批用真实 MinIO 核实）：
+- `StaticHandler` 只在 `GetObject` 出错时回 404。minio-go v7.0.92 的 `GetObject` 只校验桶名与对象名，不发请求（`api-get-object.go` 返回惰性的 `*Object`）。
+- 对象不存在或 MinIO 读失败，错误要到 `io.Copy` 第一次读时才出现。那时已经写出 200 与 `Cache-Control: public, max-age=31536000`：浏览器把一个空响应当封面缓存一年，错误只进日志。
+- `detectContentType` 按路径前缀定类型，封面一律 `image/jpeg`，PNG、WebP 也不例外；上传时其实已把请求里的类型存进了 MinIO。
+- 启动时 `InitMinio` 的“测试读取权限”同样只调用 `GetObject`、不读，没有读权限也打印“读写删权限验证通过”。
+
+**改动**：
+- `server/static_handler.go`：
+  - 写响应头之前先 `object.Stat()`。它发出的就是这次 GET，内容留给之后的 `io.Copy`，不多一次往返；
+  - `NoSuchKey` 回 404，其他错误记日志并回 500，都不带缓存头；
+  - Content-Type 用 `info.ContentType`，删掉 `detectContentType`。曲目音频不经 `/static/`（上传的音频不进 MinIO，流走 `/streams/`），删掉它的 `audio/` 分支不影响任何地址。
+- `storage/minio.go`：读权限检查真的读出测试文件，并与写入的内容比对。
+
+**测试**（`server/static_handler_test.go`，真实 MinIO）：
+- `TestStaticMissingObjectIsNotFoundAndNotCached`：不存在的对象回 404，不带 `Cache-Control`。
+- `TestStaticObjectIsServedWithStoredContentType`：经上传接口存一张 PNG 封面，读回 200、原内容、`image/png`、长期缓存。
+
+**验证**（本机 macOS，`/opt/homebrew/bin/minio`）：
+- 先写测试再改：两个新测试在改动前都失败，分别是“不存在的对象应回 404，实际 200”和“Content-Type 应为上传时的 image/png，实际 "image/jpeg"”。
+- 启动时的读权限检查没有自动化测试：要一个有写权限、没有读权限的 MinIO 用户才能测，这里只经 `testminio.Use`（每个 MinIO 测试都调用 `InitMinio`）确认正常路径不受影响。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。

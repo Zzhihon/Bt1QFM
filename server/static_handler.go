@@ -44,24 +44,25 @@ func (h *StaticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer object.Close()
 
-	contentType := detectContentType(objectPath)
-	w.Header().Set("Content-Type", contentType)
+	// GetObject 不发请求：对象在不在、是什么类型，要到第一次读或 Stat 才知道。
+	// Stat 发出的就是这次 GET，内容留给下面的 Copy，不多一次往返
+	info, err := object.Stat()
+	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+		http.Error(w, "File not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		logger.Error("读取 MinIO 对象失败", logger.String("object", objectPath), logger.ErrorField(err))
+		http.Error(w, "Failed to read file", http.StatusInternalServerError)
+		return
+	}
+
+	// 上传时记下的类型（封面是上传请求里校验过的 image/*）。地址不复用（封面每次上传一个新名字），可以长期缓存
+	w.Header().Set("Content-Type", info.ContentType)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "public, max-age=31536000")
 
 	if _, err := io.Copy(w, object); err != nil {
 		logger.Error("Error serving file from MinIO", logger.ErrorField(err))
-	}
-}
-
-// detectContentType 根据路径前缀检测内容类型
-func detectContentType(path string) string {
-	switch {
-	case strings.HasPrefix(path, "covers/"):
-		return "image/jpeg"
-	case strings.HasPrefix(path, "audio/"):
-		return "audio/mpeg"
-	default:
-		return "application/octet-stream"
 	}
 }

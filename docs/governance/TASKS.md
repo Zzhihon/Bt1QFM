@@ -42,6 +42,7 @@
 | T-REL-15 | P2 | TODO | 待核实：`createTracksTable` 把 `file_path` 声明为 `NOT NULL` 且唯一，而上传的 INSERT 不写这一列；新建的库在 strict 模式下上传会失败。`FilePath`、`minioTrackPath` 算出来后没有使用（批次 50 之后的前后端扫描） | `server/track_handlers.go` 310–315、374 行；建表语句 | 对照 T-DB-01 确认生产库的 schema 后处理 |
 | T-REL-16 | P3 | TODO | 转码的本地分片目录靠 `time.AfterFunc` 在 15 分钟后清理，进程重启就丢了这些定时器，启动时也不清理：重启前刚转完的歌的目录一直留在磁盘上，而且一直被 `StreamGet` 当作第一级缓存读到（内容是对的，只是不再过期）。批次 63 换了根目录后，部署前的 `<StaticDir>/temp/streams/` 整个不再被读取，可以手动删除（批次 63 审查指出，改动前就存在） | `core/audio/stream_processor.go` 的 `scheduleTempCleanup`；`server/server.go` 的启动流程 | 启动时清空 `<StaticDir>/transcode`：此刻没有任何处理在进行，持久的副本在 MinIO；MinIO 上传失败的那首会在下次请求时重新处理（网易云）或丢失（本地上传，与现在 15 分钟后被清理的结局相同）。先确认生产环境的 `static/` 是否挂在持久卷上 |
 | T-REL-17 | P1 | DONE（批次 81） | 上传的封面按歌手、专辑、标题取对象名，又滤掉全部非 ASCII 字符：中文元数据的封面都叫 `covers/_-__-_.png`、`covers/_-__cover.png` 之类，后传的覆盖先传的，之前的曲目与专辑都显示成别人的封面；元数据相同的两个用户也互相覆盖（批次 79 之后的后端扫描） | `server/track_handlers.go` 的 `UploadTrackHandler`、`UploadCoverHandler` | 每次上传取 UUID 作对象名（`newCoverObject`）；已被覆盖的旧封面找不回来 |
+| T-REL-18 | P2 | DONE（批次 82） | `/static/` 对不存在的对象与 MinIO 读失败都回 200、空内容，还带 `Cache-Control: max-age=31536000`：minio-go 的 `GetObject` 不发请求，错误要到第一次读才出现，那时状态码与缓存头已经写出。封面一律标成 `image/jpeg`。启动时的“读权限验证”同样只调用 `GetObject` 不读，验证不到什么（批次 79 之后的后端扫描） | `server/static_handler.go`；`storage/minio.go` 的 `InitMinio` | 先 `object.Stat()`（就是这次 GET，不多一次往返），`NoSuchKey` 回 404，其他错误回 500；Content-Type 用上传时记下的；启动检查真的读出测试文件并比对 |
 
 ## 性能（PERF）
 
