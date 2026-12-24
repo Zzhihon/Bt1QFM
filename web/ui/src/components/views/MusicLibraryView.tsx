@@ -7,7 +7,7 @@ import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic,
 import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import AddToTargetMenu from '../common/AddToTargetMenu';
-import { trackStreamUrl } from '../../utils/stream';
+import { sameStream, trackStreamUrl } from '../../utils/stream';
 
 const MusicLibraryView: React.FC = () => {
   const { currentUser } = useAuth();
@@ -417,13 +417,9 @@ const MusicLibraryView: React.FC = () => {
 
         {tracks.map((track) => {
           const isPlayable = trackStreamUrl(track) !== null;
-          const isCurrentlyPlaying = (playerState.currentTrack?.id === track.id ||
-                                     // @ts-ignore - 支持trackId字段
-                                     playerState.currentTrack?.trackId === track.id) &&
-                                     playerState.isPlaying;
-          const isTrackSelected = playerState.currentTrack?.id === track.id ||
-                            // @ts-ignore - 支持trackId字段
-                            playerState.currentTrack?.trackId === track.id;
+          // 按来源与 ID 判断：只比 ID 时，正在放的网易云歌曲 N 会点亮曲库里的本地歌 N
+          const isTrackSelected = sameStream(playerState.currentTrack, track);
+          const isCurrentlyPlaying = isTrackSelected && playerState.isPlaying;
           const isChecked = selectedTracks.has(track.id);
 
           return (

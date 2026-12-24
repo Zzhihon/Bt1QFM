@@ -444,6 +444,26 @@ const tests = [
     },
   },
   {
+    name: '个人资料页的完整档案里点退出：留在应用里（带 /1qfm 前缀）的登录页，不整页跳到站点根下的 /login',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { username: 'e2e', email: 'e2e@example.invalid' } } }],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/profile`);
+      const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '查看完整档案')`, '个人资料页渲染');
+      await clickText('查看完整档案');
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '退出')`, '完整档案渲染');
+      await clickText('退出');
+      await page.waitFor(`location.pathname === '${BASE}/login' && document.body.innerText.includes('Login to 1QFM')`, '退出后到应用里的登录页');
+      assert(await page.evaluate(`localStorage.getItem('authToken') === null`), '退出后应清除令牌');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
     async run({ chrome, app, fixtures, backendLog }) {
       const page = await openAsBackend(chrome, app, fixtures);
@@ -1228,6 +1248,30 @@ const tests = [
       assert(reports.length === 0, `聊天模式下房主仍在上报：${JSON.stringify(reports.map((r) => r.data))}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
+    },
+  },
+  {
+    name: '曲库页按来源与 ID 判断当前的歌：当前是网易云歌曲 100 时本地歌 100 不点亮，当前是本地歌 100 时点亮',
+    async run({ chrome, app }) {
+      const library = [{ id: 100, title: 'local-100', artist: 'e2e', album: '', coverArtPath: '', duration: 20, source: 'library' }];
+      const card = `[...document.querySelectorAll('div.border-2')].find((el) => el.innerText.includes('local-100'))`;
+      for (const [currentTrack, selected] of [
+        [{ id: 100, neteaseId: 100, source: 'netease', title: 'netease-100', artist: 'e2e', position: 0 }, false],
+        [{ ...library[0], position: 0 }, true],
+      ]) {
+        const saved = { currentTrack, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [currentTrack] };
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [{ urlPattern: '*/api/tracks?*', body: library }],
+          initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+        });
+        await page.goto(`${app}${BASE}/music-library`);
+        await page.waitFor(`!!${card}`, '曲库渲染');
+        const lit = await page.evaluate(`${card}.classList.contains('border-cyber-primary')`);
+        assert(lit === selected, `当前是 ${currentTrack.title} 时本地歌 100 ${selected ? '应' : '不应'}点亮`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      }
     },
   },
   {

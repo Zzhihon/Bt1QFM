@@ -454,10 +454,7 @@ const ProfileView: React.FC = () => {
                 返回简化版
               </button>
               <button
-                onClick={() => {
-                  logout();
-                  window.location.href = '/login';
-                }}
+                onClick={logout}
                 className="text-cyber-red hover:text-red-400 transition-colors text-sm px-3 py-1 border border-cyber-red/30 rounded hover:border-cyber-red/50"
               >
                 退出

@@ -3503,3 +3503,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `go test -race` 通过。
 - 本批由我自查；批次 78～87 的独立审查代理在后台运行中。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 70/70。
+
+## 批次 89：曲库页按来源与 ID 判断当前的歌；个人资料页退出留在应用里（2026-12-24）
+
+**问题**（T-WEB-52，P3，批次 79 之后的前端扫描发现，本批核实）：
+- `MusicLibraryView` 判断“正在播放”“当前选中”只比 ID：当前是网易云歌曲 N 时，曲库里的本地歌 N 也点亮。同一判断写了两遍，各带一个 `@ts-ignore`（`trackId` 本就是 `Track` 的字段，什么也没压住）。其余页面早已用 `sameStream`。
+- `ProfileView` 完整档案里的“退出”在 `logout()` 后 `window.location.href = '/login'`：整页跳到站点根下的 `/login`，离开了 `/1qfm`。Navbar 的退出用 `navigate`，没有这个问题。
+
+**改动**：
+- `MusicLibraryView`：`isTrackSelected = sameStream(playerState.currentTrack, track)`，`isCurrentlyPlaying` 由它加上 `isPlaying` 得出。
+- `ProfileView`：退出只调用 `logout()`。`/profile` 的路由守卫随即按带前缀的 basename 跳到登录页。
+
+**测试**（e2e）：
+- “曲库页按来源与 ID 判断当前的歌”：当前是网易云歌曲 100 时本地歌 100 的卡片不点亮，当前是本地歌 100 时点亮。
+- “个人资料页的完整档案里点退出”：退出后在 `/1qfm/login`，登录表单渲染，令牌已清除。
+
+**验证**（本机 macOS）：
+- 旧代码回放：两个新用例放到旧的 `MusicLibraryView.tsx`、`ProfileView.tsx` 上都失败：
+  - “当前是 netease-100 时本地歌 100 不应点亮”；
+  - 等不到应用里的登录页。
+- 本批由我自查。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。
