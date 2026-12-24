@@ -76,6 +76,9 @@ interface RoomContextType {
 
 const RoomContext = createContext<RoomContextType | undefined>(undefined);
 
+// 服务端拒绝接入已解散的房间时用的关闭码（core/room 的 CloseRoomClosed）：断线期间房间被解散，重连时收到它
+const ROOM_CLOSED_CLOSE_CODE = 4404;
+
 // applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化）应用到成员列表上；不是成员增量时原样返回。
 // 纯函数：重连后取成员快照期间收到的增量，要按收到的顺序在快照上重放一遍
 function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): RoomMemberOnline[] {
@@ -183,6 +186,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setPlaylist([]);
     setMyMember(null);
   }, [cleanup]);
+
+  // 房间被房主解散（收到解散消息，或重连时服务端以 ROOM_CLOSED_CLOSE_CODE 拒绝）：退出房间。
+  // 自己解散时 disbandRoom 已标记手动断开，不再提示
+  const leaveDisbandedRoom = useCallback(() => {
+    const disbandedByMe = isManualDisconnectRef.current;
+    resetRoom();
+    if (!disbandedByMe) addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
+  }, [resetRoom, addToast]);
 
   // 登出（含 401 被动登出）时离开房间：令牌已清除，不再通知服务端，只断开连接（服务端随连接断开把我标为离线）。
   // 否则连接仍以上一个账号的身份留在房间里，播放器也停在听歌模式、拿着上一个账号的个人播放快照
@@ -397,15 +408,11 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         handleListenMessage(message);
         break;
 
-      case 'room_disband': {
-        // 房间被解散：自己解散时 disbandRoom 已标记手动断开，不再提示
-        const disbandedByMe = isManualDisconnectRef.current;
-        resetRoom();
-        if (!disbandedByMe) addToast({ type: 'warning', message: '房间已被房主解散', duration: 4000 });
+      case 'room_disband':
+        leaveDisbandedRoom();
         break;
-      }
     }
-  }, [resetRoom, addToast, fetchRoomInfo, refreshRoomPlaylist, handleListenMessage]);
+  }, [leaveDisbandedRoom, fetchRoomInfo, refreshRoomPlaylist, handleListenMessage]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {
@@ -579,6 +586,10 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pongTimeoutRef.current = null;
       }
 
+      if (event.code === ROOM_CLOSED_CLOSE_CODE && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
+        leaveDisbandedRoom();
+        return;
+      }
       // 非正常关闭且仍在当前房间时尝试重连（1000 = 正常关闭, 1001 = 页面离开）；被替换等原因由 attemptReconnect 判断
       if (event.code !== 1000 && event.code !== 1001 && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
         attemptReconnect(roomId, closeReasonRef.current ?? undefined);
@@ -589,7 +600,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       console.error('WebSocket 错误:', err);
       // 错误后会触发 onclose，在 onclose 中处理重连
     };
-  }, [currentUser, authToken, handleWSMessage, sendWSMessage, attemptReconnect]);
+  }, [currentUser, authToken, handleWSMessage, sendWSMessage, attemptReconnect, leaveDisbandedRoom]);
   connectWebSocketRef.current = connectWebSocket;
 
   // 创建房间

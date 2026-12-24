@@ -893,12 +893,27 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 // ErrNotMember：用户没有这个房间的成员记录
 var ErrNotMember = errors.New("用户不是房间成员")
 
+// ErrRoomClosed：房间不存在或已解散。解散不删成员记录，断线期间房间被解散的成员重连时，
+// 成员检查照样通过，靠这个错误拒绝（WebSocketHandler 据此以 CloseRoomClosed 关闭）
+var ErrRoomClosed = errors.New("房间不存在或已解散")
+
+// CloseRoomClosed 是 ErrRoomClosed 对应的 WebSocket 关闭码（4000–4999 留给应用自定义）。
+// 前端收到它就不再重连，按房间解散处理（web/ui/src/contexts/RoomContext.tsx 的 ROOM_CLOSED_CLOSE_CODE）
+const CloseRoomClosed = 4404
+
 // Connect 把新建立的 WebSocket 连接接入房间；查不到成员记录（不是成员，或查询出错）时拒绝，不注册。
 // 路由层的 memberOnly 已在升级前检查过，这里是最后一道：不是成员的连接不能进 hub。
 //
 // 连接默认是聊天模式；成员持久化的模式若是听歌模式，要先恢复再注册——
 // 否则刷新页面或断线重连后，前端仍显示"一起听"，服务端却不再向它推送同步与切歌。
 func (m *RoomManager) Connect(ctx context.Context, client *Client) error {
+	room, err := m.GetRoom(ctx, client.RoomID)
+	if err != nil {
+		return err
+	}
+	if room == nil {
+		return ErrRoomClosed
+	}
 	member, err := m.memberOf(ctx, client.RoomID, client.UserID)
 	if err != nil {
 		return err

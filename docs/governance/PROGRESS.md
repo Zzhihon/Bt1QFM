@@ -2988,3 +2988,47 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - archtest：
   - 把扩展后的检查放到本批之前的代码（`702138c`）上跑，正好报出本批删掉的 5 个常量。
   - 变异：加一个没人用的导出变量，被报出。
+
+## 批次 73：断线期间房间被解散，重连时服务端以 4404 关闭，前端退出房间、不再重连（2026-12-24）
+
+**问题**（T-WEB-39 剩下的部分，P2）：
+- 断线期间房间被房主解散，前端按退避重试 10 次（约 3 分钟）后停在"连接失败"，界面还留在已经不存在的房间里。
+- 拒绝重连的是 `WebSocketHandler` 升级前的 `GetRoom` 检查：已解散的房间回 HTTP 404。浏览器的 WebSocket 看不到握手的状态码，只得到 1006，分不出是房间没了还是网络断了。
+- 解散只改房间状态、不删成员记录，所以前面的 `memberOnly` 照样通过。任务池原来以为是 `memberOnly` 回 403，已更正。
+- 测试替身 `testrepo.Rooms.GetByID` 不按状态过滤，与 MySQL 实现（只返回 `status = active`）不一致，所以测试里看不到这个问题：用旧替身时，接入已解散的房间反而会成功。
+
+**方案**：没有按任务池原来的方案在重连失败后另查 `GET /api/rooms/{id}`，而是让服务端直接告诉前端房间没了。这样少一次请求，前端也不用猜 1006 的含义。
+- 后端：
+  - 房间检查从升级前移到升级后的 `Connect`：房间不存在或已解散时返回 `ErrRoomClosed`，`WebSocketHandler` 以应用关闭码 4404（`room.CloseRoomClosed`）关闭。升级前不再重复查房间。
+  - 非成员仍在升级前被 `memberOnly` 以 403 拒绝，`TestRoomRoutesOnlyServeMembers` 不变。
+- 前端：
+  - `onclose` 收到 4404 时不再重连，调用 `leaveDisbandedRoom`：退出房间，并提示"房间已被房主解散"。
+  - 收到 `room_disband` 消息时也走这个函数，原来那段内联的处理删除。
+- 替身：`testrepo.Rooms.GetByID` 与 MySQL 实现一样只返回进行中的房间；新增 `Close`，与 MySQL 实现一样只改状态。
+- 契约：新增 `core/room/contract_test.go`，读 `RoomContext.tsx` 里的 `ROOM_CLOSED_CLOSE_CODE`，与 `CloseRoomClosed` 比对。
+- e2e 夹具：`closeSockets` 增加 `code` 选项，用来发送带关闭码的关闭帧。
+
+**测试**：
+- `TestReconnectToDisbandedRoomIsClosedWithRoomClosed`（真实路由与 hub，Redis 用 `testredis`）：
+  1. 房主经接口解散房间；
+  2. 成员重新接入时升级成功；
+  3. 随后收到 4404 关闭，连接没有注册进房间。
+- e2e"断线期间房间被解散：重连时服务端以 4404 关闭，退出房间并提示，不再重连"：
+  1. 连接意外断开后自动重连；
+  2. 服务端不注册这条连接、以 4404 关闭；
+  3. 前端提示解散，恢复个人播放列表，3 秒内不再重连，页面没有异常。
+
+**验证**（本机 macOS）：
+- 旧代码回放：
+  - 新的 Go 测试放到本批之前的后端（`ed5ea0b`）上，用旧替身时失败（收到 `connection_state: connected`），用新替身时也失败（握手 404）。
+  - 新的 e2e 放到旧的 `RoomContext.tsx` 上失败（等不到解散提示）。
+- 变异（3 个全部抓住）：
+  - `Connect` 不查房间：Go 测试收到 `connected`。
+  - `WebSocketHandler` 不映射 `ErrRoomClosed`：收到 1011。
+  - 前端常量改成 4403：契约测试报出两边不一致。
+- 新记录 T-ROOM-11：已解散房间的 HTTP 接口对原成员照常开放，加歌会重新写出这个房间的 Redis 歌单；解散时服务端不断开房间里的连接。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 62/62。
+- 审查：本批由我自查，没有另起审查代理，靠上面的旧代码回放与变异验证。自查核对了以下几点：
+  - 兼容：前端先于后端上线（或旧页面没刷新）时，旧前端收到 4404 当作异常关闭，照旧重试，与原来收到 1006 一样。
+  - 开销：`Connect` 多的一次按主键查房间，正是升级前删掉的那一次，总数不变。
+  - 自己解散时 `isManualDisconnectRef` 已置位，`onclose` 不会重复处理。

@@ -95,12 +95,14 @@ export function serveStatic(root) {
     openSockets: () => [...sockets].map((socket) => socket.wsPath),
     wsOpened,
     holdRegistration: () => { held++; },
-    closeSockets: (match, { abrupt = false } = {}) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => {
+    // abrupt：不发关闭帧直接断开（浏览器得到 1006）；code：关闭帧里带上关闭码（如后端拒绝接入已解散房间的 4404）
+    closeSockets: (match, { abrupt = false, code } = {}) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => {
       if (abrupt) {
         socket.destroy();
         return;
       }
-      socket.write(Buffer.from([0x88, 0x00]), () => socket.destroy());
+      const payload = code === undefined ? Buffer.alloc(0) : Buffer.from([code >> 8, code & 0xff]);
+      socket.write(Buffer.concat([Buffer.from([0x88, payload.length]), payload]), () => socket.destroy());
     }),
     close: () => {
       sockets.forEach((s) => s.destroy());

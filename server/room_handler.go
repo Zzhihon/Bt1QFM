@@ -477,13 +477,9 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, username := caller.UserID, caller.Username
 
-	// 检查房间是否存在
+	// 房间是否还在由升级后的 Connect 判断：升级前回 404，浏览器只看得到 1006，分不出是房间没了还是网络断了，
+	// 断线期间房间被解散的成员会一直重连。升级后以 room.CloseRoomClosed 关闭，前端据此不再重连
 	ctx := r.Context()
-	roomInfo, err := h.manager.GetRoom(ctx, roomID)
-	if err != nil || roomInfo == nil {
-		http.Error(w, "房间不存在", http.StatusNotFound)
-		return
-	}
 
 	// 升级为 WebSocket 连接
 	conn, err := h.upgrader.Upgrade(w, r, nil)
@@ -492,7 +488,8 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 创建客户端；Connect 查不到成员记录时以策略违规（1008）关闭这条连接，查询出错时以服务端错误（1011）关闭
+	// 创建客户端；Connect 查不到成员记录时以策略违规（1008）关闭这条连接，房间已解散时以 room.CloseRoomClosed 关闭，
+	// 查询出错时以服务端错误（1011）关闭
 	client := room.NewClient(h.manager.GetHub(), conn, roomID, userID, username)
 	if err := h.manager.Connect(ctx, client); err != nil {
 		logger.Warn("房间 WebSocket 接入被拒绝",
@@ -500,8 +497,11 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 			logger.Int64("userId", userID),
 			logger.ErrorField(err))
 		closing := websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "internal error")
-		if errors.Is(err, room.ErrNotMember) {
+		switch {
+		case errors.Is(err, room.ErrNotMember):
 			closing = websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "not a room member")
+		case errors.Is(err, room.ErrRoomClosed):
+			closing = websocket.FormatCloseMessage(room.CloseRoomClosed, "room closed")
 		}
 		conn.WriteControl(websocket.CloseMessage, closing, time.Now().Add(time.Second))
 		conn.Close()

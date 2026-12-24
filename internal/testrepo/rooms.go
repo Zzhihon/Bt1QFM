@@ -47,15 +47,26 @@ func (r *Rooms) AddMessage(msg *model.RoomMessageWithUser) {
 	r.messages[msg.RoomID] = append(r.messages[msg.RoomID], msg)
 }
 
+// GetByID 与 MySQL 实现一样只返回进行中的房间：已解散的房间按不存在处理
 func (r *Rooms) GetByID(_ context.Context, id string) (*model.Room, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	room, ok := r.rooms[id]
-	if !ok {
+	if !ok || room.Status != model.RoomStatusActive {
 		return nil, nil
 	}
 	copied := *room
 	return &copied, nil
+}
+
+// Close 解散房间：与 MySQL 实现一样只改状态，成员记录保留
+func (r *Rooms) Close(_ context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if room, ok := r.rooms[id]; ok {
+		room.Status = model.RoomStatusClosed
+	}
+	return nil
 }
 
 func (r *Rooms) AddMember(_ context.Context, member *model.RoomMember) error {

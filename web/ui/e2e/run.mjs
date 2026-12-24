@@ -1281,6 +1281,35 @@ const tests = [
     },
   },
   {
+    name: '断线期间房间被解散：重连时服务端以 4404 关闭，退出房间并提示，不再重连',
+    async run({ chrome, app, wsMessages, wsOpened, closeSockets, openSockets, holdRegistration }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false, saved });
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const opened = () => wsOpened.filter(isRoom).length;
+      await until(() => openSockets().filter(isRoom).length === 1, '进房后连着一条房间连接');
+      const before = opened();
+
+      // 与后端 WebSocketHandler 相同：成员记录还在，升级成功，Connect 发现房间已解散，不注册、以 4404 关闭
+      holdRegistration();
+      closeSockets(isRoom, { abrupt: true });
+      await until(() => opened() === before + 1, '断开后自动重连', 5000);
+      closeSockets(isRoom, { code: 4404 });
+
+      await page.waitFor(`document.body.innerText.includes('房间已被房主解散')`, '提示房间已解散');
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s.currentTrack?.title === 'personal-long' && s.playlist.length === 1; })()`,
+        '退出听歌模式，恢复个人播放列表',
+      );
+      await sleep(3000); // 首次重连在 1 秒后：收到 4404 后不应再连
+      assert(opened() === before + 1, `收到 4404 后又重连了：新开 ${opened() - before} 条`);
+      assert(!openSockets().some(isRoom), `收到 4404 后仍连着房间：${openSockets().join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '本页的房间连接被同一账号的新连接替换：不当作断线自动重连，提示在其他地方登录',
     async run({ chrome, app, wsMessages, wsSend, wsOpened, closeSockets, openSockets }) {
       const page = await openListeningRoom(chrome, app, wsMessages);

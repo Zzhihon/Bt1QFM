@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -178,5 +179,41 @@ func TestRoomRoutesOnlyServeMembers(t *testing.T) {
 	}
 	if rr.hub.GetClient(roomID, ownerID) == nil {
 		t.Fatal("成员的连接没有注册进房间")
+	}
+}
+
+// 回归 T-WEB-39：解散只改房间状态、不删成员记录，断线期间房间被解散的成员重连时，升级前的成员检查照样通过。
+// Connect 要以 room.CloseRoomClosed 关闭这条连接（前端据此不再重连、按解散处理），也不能把它注册进已解散的房间
+func TestReconnectToDisbandedRoomIsClosedWithRoomClosed(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient) // 解散时清理房间缓存
+	ctx := context.Background()
+	roomID := fmt.Sprintf("web39-%d", time.Now().UnixNano()) // CI 的 Redis 是共用的
+	t.Cleanup(func() { cache.NewRoomCache().ClearRoom(ctx, roomID) })
+
+	const ownerID, memberID = 1, 2
+	repo := testrepo.NewRooms()
+	repo.AddRoom(roomID, ownerID, 10)
+	repo.AddMember(ctx, &model.RoomMember{RoomID: roomID, UserID: memberID, Role: model.RoomRoleMember, Mode: model.RoomModeListen, JoinedAt: time.Now()})
+	rr := newRoomRoutes(t, repo)
+	owner := rr.token(t, ownerID, "owner")
+	member := rr.token(t, memberID, "member")
+
+	if status, body := rr.do(t, owner, http.MethodPost, "/api/rooms/disband", fmt.Sprintf(`{"roomId":%q}`, roomID)); status != http.StatusOK {
+		t.Fatalf("房主解散房间：status=%d body=%q", status, body)
+	}
+
+	conn, status, err := rr.dial(member, roomID, "")
+	if err != nil {
+		t.Fatalf("成员记录还在，升级应当成功、随后由 Connect 关闭：status=%d err=%v", status, err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	var closed *websocket.CloseError
+	if !errors.As(err, &closed) || closed.Code != room.CloseRoomClosed {
+		t.Fatalf("接入已解散的房间应以 %d 关闭，实际收到 %q err=%v", room.CloseRoomClosed, raw, err)
+	}
+	if rr.hub.GetClient(roomID, memberID) != nil {
+		t.Fatal("接入已解散房间的连接被注册进了房间")
 	}
 }
