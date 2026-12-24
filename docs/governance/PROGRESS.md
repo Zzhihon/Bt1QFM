@@ -2919,3 +2919,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `Connect` 拒绝非成员时仍返回 `ErrNotMember`，握手阶段按 `errors.Is` 映射为 `ClosePolicyViolation`。
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。这次运行与第 69 批审查后的那次是同一次，当时工作区已含本批改动。
+
+## 批次 71：archtest 按类型检查"导出的方法、接口方法与类型要被引用"（2026-12-24）
+
+**问题**（T-TOOL-05，P3）：
+- 原来的 `TestExportedMethodsAndTypesAreReferenced` 按名字统计引用：生产代码里出现任何同名标识符，就算被引用。
+- 所以 `RoomRepository.Update` 会因为别处有别的 `Update` 而漏报，T-DEAD-03 的 6 个零调用方都是这样漏掉的。
+- `make go-dead` 把"类型转成过某个接口"的实现视为可达，也不报这类问题。
+
+**改动**：新文件 `internal/archtest/references_test.go`，原来的按名字检查删除，`externalInterfaceMethods` 移过去：
+- **类型检查的方式**：`go list -export -deps -json` 按依赖在前的顺序列出全部包。
+  - 模块里的生产包（不含测试文件与 `internal/test*`）逐个从源码类型检查，互相导入时用这里检查出的同一份对象。
+  - 模块外的依赖用标准库 `importer.ForCompiler(fset, "gc", …)` 读导出数据，导出数据来自构建缓存。
+- **统计方式**：按对象统计 `types.Info.Uses`。
+  - 用到的接口方法，传给模块里实现了这个接口的类型的同名方法。未导出的实现类型（如 `mysqlTrackRepository`）也算在内。
+  - 接口方法本身也作为声明检查：接口里有、却没人经接口调用的方法会被报出。
+- **耗时**：全模块 21 个包约 0.8 秒，`-race` 下相同。不新增依赖。
+
+**验证**：
+- 当前代码零报告。
+- 把新检查放到批次 68 之前的代码（`99a0f20`）上跑，报出 4 处：`RoomRepository.Update`、`RoomRepository.GetMessages` 各自的接口方法与实现。同样的代码上，原来按名字的检查通过。
+- 变异：给 `model.Track` 加一个没人调用的导出方法 `Close`（别处有别的 `Close` 被调用），被报出。
+- 本批只改测试代码，靠上面的旧代码回放与变异验证，没有另起审查代理。
+- 本机 macOS：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。
