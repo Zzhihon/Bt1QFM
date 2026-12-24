@@ -121,16 +121,7 @@ export interface ParsedLyricLine {
   time: number;           // 开始时间（毫秒）
   duration: number;       // 持续时间（毫秒）
   text: string;          // 歌词文本
-  words?: ParsedWord[];   // 逐字信息（仅yrc格式）
   translation?: string;   // 翻译文本
-  roma?: string;         // 罗马音文本
-}
-
-// 逐字信息
-export interface ParsedWord {
-  time: number;          // 开始时间（毫秒）
-  duration: number;      // 持续时间（毫秒/厘秒）
-  text: string;         // 文字
 }
 
 // 歌词元数据

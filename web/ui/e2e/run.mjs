@@ -1267,6 +1267,39 @@ const tests = [
     },
   },
   {
+    name: '歌词时间按小数位数换算：三位小数的行不错序，与两位小数的翻译对得上；逐字歌词按行显示并带翻译',
+    async run({ chrome, app }) {
+      // 原来小数一律乘 10：[00:12.570] 成了 17.7 秒、[00:12.900] 成了 21 秒，排到 [00:20.050] 之后；
+      // 两位小数的翻译 [00:12.57] 是 12.57 秒，与之对不上
+      const lrc = ['[00:12.570]甲行', '[00:12.900]乙行', '[00:20.050]丙行'].join('\n');
+      const tlyric = ['[00:12.57]译甲', '[00:20.05]译丙'].join('\n');
+      const yrc = ['[1500,2000](1500,500,0)戊(2000,500,0)己', '[4000,1000](4000,500,0)庚'].join('\n');
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/netease/lyric/new?id=2', body: { code: 200, lrc: { version: 1, lyric: lrc }, tlyric: { version: 1, lyric: tlyric } } },
+          { urlPattern: '*/api/netease/lyric/new?id=4', body: { code: 200, lrc: { version: 1, lyric: '[00:01.50]戊己' }, yrc: { version: 1, lyric: yrc }, ytlrc: { version: 1, lyric: '[00:01.500]译戊己' } } },
+        ],
+        initScript: loggedIn(''),
+      });
+      const shownLines = async () => (await page.evaluate('document.body.innerText')).split('\n').map((line) => line.trim());
+
+      await page.goto(`${app}${BASE}/lyric/2`);
+      await page.waitFor(`document.body.innerText.includes('丙行')`, '歌曲 2 的歌词渲染');
+      let lines = await shownLines();
+      const order = ['甲行', '乙行', '丙行'].map((line) => lines.indexOf(line));
+      assert(order[0] < order[1] && order[1] < order[2], `行序应为甲、乙、丙，实际位置 ${order}`);
+      assert(lines.includes('译甲') && lines.includes('译丙'), `两位小数的翻译应对上三位小数的行：${JSON.stringify(lines.filter((l) => l.startsWith('译')))}`);
+
+      await page.goto(`${app}${BASE}/lyric/4`);
+      await page.waitFor(`document.body.innerText.includes('庚')`, '歌曲 4 的逐字歌词渲染');
+      lines = await shownLines();
+      assert(lines.includes('戊己') && lines.includes('译戊己'), `逐字歌词应按行显示“戊己”并带翻译：${JSON.stringify(lines.filter((l) => /戊|庚/.test(l)))}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间模式：切歌消息里的本地歌按 hlsUrl 播放，房主随后上报它的 ID 与地址',
     async run({ chrome, app, wsMessages, wsSend, backendLog }) {
       const page = await openListeningRoom(chrome, app, wsMessages);

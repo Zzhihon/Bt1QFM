@@ -14,7 +14,8 @@ import {
 import { usePlayer } from '../../contexts/PlayerContext';
 import { usePlayerProgress } from '../../contexts/playerProgress';
 import { useToast } from '../../contexts/ToastContext';
-import { LyricResponse, ParsedLyricLine, ParsedWord, LyricMetadata } from '../../types';
+import { LyricResponse, ParsedLyricLine, LyricMetadata } from '../../types';
+import { parseLyrics } from '../../utils/lyrics';
 import VinylRecord from '../ui/VinylRecord';
 import { getBackendUrl } from '../../utils/backend';
 import { neteaseSongId } from '../../utils/stream';
@@ -30,7 +31,7 @@ const LyricView: React.FC = () => {
   const [parsedLyrics, setParsedLyrics] = useState<ParsedLyricLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [lyricMode, setLyricMode] = useState<'yrc' | 'lrc' | 'translation'>('lrc');
+  const [lyricMode, setLyricMode] = useState<'lrc' | 'translation'>('lrc');
   const [fontSize, setFontSize] = useState(18);
   const [showSettings, setShowSettings] = useState(false);
   
@@ -47,112 +48,6 @@ const LyricView: React.FC = () => {
 
   const lyricContainerRef = useRef<HTMLDivElement>(null);
   const currentLineRef = useRef<HTMLDivElement>(null);
-
-  // 解析歌词函数
-  const parseLyrics = (data: LyricResponse): ParsedLyricLine[] => {
-    const lines: ParsedLyricLine[] = [];
-    
-    // 优先使用逐字歌词(yrc)，否则使用普通歌词(lrc)
-    const lyricSource = data.yrc?.lyric || data.lrc?.lyric || '';
-    const translationSource = data.ytlrc?.lyric || data.tlyric?.lyric || '';
-    
-    if (!lyricSource) return lines;
-    
-    // 解析翻译歌词映射
-    const translationMap = new Map<number, string>();
-    if (translationSource) {
-      const translationLines = translationSource.split('\n');
-      translationLines.forEach(line => {
-        const timeMatch = line.match(/\[(\d+):(\d+)\.(\d+)\]/);
-        if (timeMatch) {
-          const time = parseInt(timeMatch[1]) * 60000 + parseInt(timeMatch[2]) * 1000 + parseInt(timeMatch[3]) * 10;
-          const text = line.replace(/\[\d+:\d+\.\d+\]/, '').trim();
-          if (text) {
-            translationMap.set(time, text);
-          }
-        }
-      });
-    }
-    
-    // 解析主歌词
-    const lyricLines = lyricSource.split('\n');
-    
-    lyricLines.forEach(line => {
-      line = line.trim();
-      if (!line) return;
-      
-      try {
-        // 检查是否是逐字歌词格式 [time,duration](word_info)text
-        const yrcMatch = line.match(/^\[(\d+),(\d+)\](.*)$/);
-        if (yrcMatch) {
-          const startTime = parseInt(yrcMatch[1]);
-          const duration = parseInt(yrcMatch[2]);
-          const content = yrcMatch[3];
-          
-          // 解析逐字信息
-          const words: ParsedWord[] = [];
-          let currentText = '';
-          
-          // 匹配所有的 (time,duration,param)text 格式
-          const wordMatches = content.matchAll(/\((\d+),(\d+),(\d+)\)([^(]*)/g);
-          
-          for (const match of wordMatches) {
-            const wordTime = parseInt(match[1]);
-            const wordDuration = parseInt(match[2]) * 10; // 厘秒转毫秒
-            const wordText = match[4];
-            
-            if (wordText) {
-              words.push({
-                time: wordTime,
-                duration: wordDuration,
-                text: wordText
-              });
-              currentText += wordText;
-            }
-          }
-          
-          // 如果没有逐字信息，提取纯文本
-          if (words.length === 0) {
-            currentText = content.replace(/\([^)]+\)/g, '');
-          }
-          
-          if (currentText.trim()) {
-            lines.push({
-              time: startTime,
-              duration: duration,
-              text: currentText.trim(),
-              words: words.length > 0 ? words : undefined,
-              translation: translationMap.get(startTime)
-            });
-          }
-        } else {
-          // 标准LRC格式 [mm:ss.xxx]text
-          const lrcMatch = line.match(/^\[(\d+):(\d+)\.(\d+)\](.*)$/);
-          if (lrcMatch) {
-            const minutes = parseInt(lrcMatch[1]);
-            const seconds = parseInt(lrcMatch[2]);
-            const milliseconds = parseInt(lrcMatch[3]) * 10;
-            const text = lrcMatch[4].trim();
-            const time = minutes * 60000 + seconds * 1000 + milliseconds;
-            
-            if (text) {
-              lines.push({
-                time,
-                duration: 3000, // 默认3秒持续时间
-                text,
-                translation: translationMap.get(time)
-              });
-            }
-          }
-        }
-      } catch (error) {
-        console.warn('解析歌词行失败:', line, error);
-      }
-    });
-    
-    // 按时间排序
-    return lines.sort((a, b) => a.time - b.time);
-  };
 
   // 页面显示的正是刚才在播的歌时，播放器换歌（下一首、房间切歌）歌词页跟着换；
   // 从别处（如 Bot 回复）打开的其他歌曲的歌词页不跟随。
@@ -233,11 +128,6 @@ const LyricView: React.FC = () => {
   };
 
   // 渲染逐字歌词
-  const renderWordByWord = (line: ParsedLyricLine, isActive: boolean) => {
-    // 优先显示逐行歌词，简化渲染逻辑
-    return <span className={isActive ? 'text-cyber-primary' : 'text-cyber-text'}>{line.text}</span>;
-  };
-
   // 按 URL 里的歌曲 ID 加载歌词；ID 变化或离开页面后，迟到的响应作废
   useEffect(() => {
     if (!id) return;
@@ -706,7 +596,7 @@ const LyricView: React.FC = () => {
                             {lyricMode === 'translation' && line.translation ? (
                               line.translation
                             ) : (
-                              renderWordByWord(line, isActive)
+                              <span className={isActive ? 'text-cyber-primary' : 'text-cyber-text'}>{line.text}</span>
                             )}
                           </div>
 
