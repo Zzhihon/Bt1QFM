@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -24,9 +25,14 @@ func NewStaticHandler(cfg *config.Config) *StaticHandler {
 	return &StaticHandler{cfg: cfg}
 }
 
-// ServeHTTP 实现 http.Handler 接口
+// ServeHTTP 实现 http.Handler 接口。只提供封面（covers/ 下）：桶里还有私有曲目的流分片（streams/）与早年上传的音频原文件（audio/），
+// 原来经 /static 不用登录就能按路径下载，绕开 /streams 的处理；仓库里没有别的 /static 地址的读取方
 func (h *StaticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	objectPath := strings.TrimPrefix(r.URL.Path, "/static/")
+	objectPath := path.Clean(strings.TrimPrefix(r.URL.Path, "/static/"))
+	if !strings.HasPrefix(objectPath, coverObjectPrefix) {
+		http.Error(w, "File not found", http.StatusNotFound)
+		return
+	}
 
 	client := storage.GetMinioClient()
 	if client == nil {

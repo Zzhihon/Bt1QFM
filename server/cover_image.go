@@ -42,6 +42,9 @@ func sniffCoverImage(file io.ReadSeeker) (string, error) {
 // 每次上传一个新名字：原来按歌手、专辑、标题取名，又滤掉了全部非 ASCII 字符，
 // 中文元数据的封面都叫 _-__-_ 之类，后传的覆盖先传的，旧曲目与专辑显示的是别人的封面
 func newCoverObject(contentType string) (objectPath, servePath string) {
-	name := uuid.NewString() + coverImageExt[contentType]
-	return "covers/" + name, "/static/covers/" + name
+	objectPath = coverObjectPrefix + uuid.NewString() + coverImageExt[contentType]
+	return objectPath, "/static/" + objectPath
 }
+
+// coverObjectPrefix 是封面在 MinIO 里的前缀，也是 /static 唯一对外提供的前缀
+const coverObjectPrefix = "covers/"

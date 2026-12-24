@@ -5313,3 +5313,27 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 把 `RearmTempCleanup` 改成空函数复跑失败：一小时前写完的目录没有清理。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。
+
+## 批次 170：`/static` 只提供封面（T-SEC-16）（2026-12-25）
+
+**问题**（批次 169 之后的扫描，已核对）：`StaticHandler` 把 `/static/` 后面的路径原样当作 MinIO 对象名读出来返回，不用登录。桶里除了封面，还有：
+- 私有曲目的流分片（`streams/<id>/`）；
+- 早年上传的音频原文件（`audio/`，2025-06 之前 `file_path` 记的是 `/static/audio/<文件名>`）。
+扫描子代理用本机 MinIO 和真实的 `NewStaticHandler` 跑过，`/static/streams/7/segment_000.ts` 不带令牌回 200、3 MB。`/streams` 本身也不要求登录（T-SEC-D4，待确认），但这条旁路在 `/streams` 将来加上登录后照样能绕过去。
+
+**谁还读 `/static`**：
+- 现在生成的 `/static/` 地址只有封面（`newCoverObject`，`/static/covers/<uuid>.<ext>`）。
+- 历史上还有两种：`/static/audio/<文件名>`（`file_path` 列已删）、批次 42 之前的 `hls_playlist_path`（`/static/streams/<文件名>/playlist.m3u8`）。T-DB-02 已核实前后端都不读后者，`web/ui/e2e/run.mjs` 第 1532 行附近的专辑用例断言前端不请求 `/static/`。
+- 仓库里没有别的读取方。
+
+**改动**：
+- `ServeHTTP` 先 `path.Clean`，再只放行 `covers/` 前缀，其余回 404。拼 `..` 绕不过去，gorilla/mux 也会先清理路径重定向。
+- `covers/` 前缀定成 `coverObjectPrefix`，`newCoverObject` 与 `/static` 共用。
+- T-SEC-D4 补上扫描的新证据：本地私有曲目按自增 ID 不登录就能经 `/streams/` 下载。“本地流按主人或房间成员授权”作为③，与②一起定。
+
+**测试**：
+- 新增 `TestStaticServesOnlyCovers`：桶里放一个流的播放列表、一个音频文件，经 `/static` 请求都回 404，`/static/covers/../streams/...` 也是。
+- 换回旧的 `static_handler.go` 复跑失败：回 200 和播放列表内容。
+- 已有的三条封面测试照常通过。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。

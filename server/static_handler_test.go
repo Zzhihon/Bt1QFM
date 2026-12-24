@@ -61,3 +61,18 @@ func TestStaticNeverServesStoredSVGAsSVG(t *testing.T) {
 		t.Fatalf("应带 X-Content-Type-Options: nosniff，实际 %q", nosniff)
 	}
 }
+
+// /static 只提供封面：桶里的流分片、音频原文件即使存在也回 404，拼上 .. 也绕不过去。
+// 原来按路径照样返回，私有曲目不用登录就能经 /static/streams/<id>/ 下载
+func TestStaticServesOnlyCovers(t *testing.T) {
+	cfg := testminio.Use(t)
+	testminio.Put(t, "streams/7/playlist.m3u8", []byte("#EXTM3U\n"), "application/vnd.apple.mpegurl")
+	testminio.Put(t, "audio/private.mp3", []byte("ID3 private"), "audio/mpeg")
+	h := NewStaticHandler(cfg)
+
+	for _, path := range []string{"/static/streams/7/playlist.m3u8", "/static/audio/private.mp3", "/static/covers/../streams/7/playlist.m3u8"} {
+		if rec := getStatic(h, path); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s 不是封面，应回 404，实际 %d %q", path, rec.Code, rec.Body)
+		}
+	}
+}
