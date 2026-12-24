@@ -91,11 +91,16 @@ function fillPlayerSongMeta(state: PlayerState, meta: Map<string, SongMeta>): Pl
 }
 
 // 读取上次保存的快照；刷新后不自动播放，进度保留。旧版本保存的歌由 fromSavedTrack 转换
+// 听歌模式下 playerState 里存的是正在放的房间歌曲；进房前的个人歌曲与进度另存在这里（字段与 playerState 的同名），
+// 退出听歌模式时删除。刷新后已不在房间里，恢复的是个人状态：否则离开房间后，个人的当前歌变成房间放过的最后一首（T-WEB-37）
+const PERSONAL_SNAPSHOT_KEY = 'personalSnapshot';
+
 function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
   try {
     const raw = localStorage.getItem('playerState');
     if (raw) {
-      const { currentTime = 0, duration = 0, currentTrack, playlist, ...state } = JSON.parse(raw);
+      const personal = JSON.parse(localStorage.getItem(PERSONAL_SNAPSHOT_KEY) || 'null');
+      const { currentTime = 0, duration = 0, currentTrack, playlist, ...state } = { ...JSON.parse(raw), ...personal };
       return {
         state: {
           ...DEFAULT_PLAYER,
@@ -175,6 +180,12 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 保存快照：进度取自 progress（恢复路径挂好音源之前，元素上的 currentTime 还是 0）
   const persistPlayer = useCallback(() => {
     localStorage.setItem('playerState', JSON.stringify({ ...playerStateRef.current, ...progress.get() }));
+    const personal = personalSnapshotRef.current;
+    if (personal) {
+      localStorage.setItem(PERSONAL_SNAPSHOT_KEY, JSON.stringify({ currentTrack: personal.track, ...personal.progress }));
+    } else {
+      localStorage.removeItem(PERSONAL_SNAPSHOT_KEY);
+    }
   }, [progress]);
 
   // 防抖保存：合并同一时刻的多次改动，以及拖动进度条时连续的跳转
@@ -876,6 +887,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   // 两个入口：切换模式（RoomContext 的 switchMode，见 roomListenSync.ts）与离开、解散房间时立即调用 enterRoomMode/exitRoomMode（不等服务端确认）；
   // RoomContext 的 'room-playlist-update' 事件带来服务端确认的模式，覆盖不经过这两个调用的变化（重新加入一个我仍在听歌模式的房间、不在房间页时房间消失）。
 
+  // 快照随播放器状态的下一次保存写进 localStorage。重新加入听歌模式的房间时不改播放器状态、不会马上保存，
+  // 那时 playerState 里还是个人歌曲，刷新后恢复的结果相同
   const savePersonalSnapshot = useCallback(() => {
     personalSnapshotRef.current = { track: playerStateRef.current.currentTrack, progress: progress.get() };
   }, [progress]);

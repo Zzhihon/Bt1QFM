@@ -1426,6 +1426,27 @@ const tests = [
     },
   },
   {
+    name: '听歌模式下刷新页面：恢复进房前的个人歌曲与进度，而不是房间放过的歌',
+    async run({ chrome, app, wsMessages }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved });
+      await page.evaluate(`[...document.querySelectorAll('[draggable]')].find((el) => el.innerText.includes('room-netease')).click()`);
+      await page.waitFor(`(() => { const s = ${storedPlayer}; return s.isPlaying && s.currentTrack?.title === 'room-netease' && s.currentTime > 1; })()`, '播放房间歌曲');
+
+      // 刷新后不在房间里：播放器恢复进房前的个人歌曲与进度（音源挂上后保存，时长是本地歌 3 的 20 秒）
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`(() => { const s = ${storedPlayer}; return s.currentTrack?.title === 'personal-long' && Math.round(s.duration) === 20; })()`, '恢复个人歌曲');
+      const s = await page.evaluate(storedPlayer);
+      assert(Math.abs(s.currentTime - 7) < 0.01 && !s.isPlaying, `应停在进房前的第 7 秒：第 ${s.currentTime} 秒，isPlaying=${s.isPlaying}`);
+      assert(s.playlist.length === 1, `个人播放列表不变：${s.playlist.length} 首`);
+      // 已不在房间里，快照用过即删：否则之后换了歌再刷新，又会恢复成这份旧快照
+      assert(await page.evaluate(`localStorage.getItem('personalSnapshot') === null`), '恢复后应删除进房前的个人快照');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '听歌模式：切歌时切歌者处于暂停，只加载到切歌时的进度，不出声',
     async run({ chrome, app, wsMessages, wsSend, fixtureDelays }) {
       const path = '/streams/netease/2/playlist.m3u8';

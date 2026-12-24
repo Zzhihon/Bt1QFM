@@ -3151,3 +3151,28 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - V3：缓存不写 `song_changed_at`，原有的过时检查测试与新测试都失败。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 63/63。
+
+## 批次 77：听歌模式下刷新页面，恢复的是进房前的个人歌曲与进度（2026-12-24）
+
+**问题**（T-WEB-37，P3）：
+- 听歌模式下，localStorage 的 `playerState` 存的是正在放的房间歌曲；进房前的个人状态只在内存里（`personalSnapshotRef`）。
+- 刷新后，播放器恢复成房间放过的歌。之后重新加入房间，"进房前的个人状态"取的也是这首。离开房间后，个人的当前歌变成了房间放过的最后一首。
+
+**改动**（`web/ui/src/contexts/PlayerContext.tsx`）：
+- 进房前的个人歌曲与进度另存在 localStorage 的 `personalSnapshot`，字段与 `playerState` 同名（`currentTrack`、`currentTime`、`duration`）：
+  - 在听歌模式时，`persistPlayer` 随播放器状态一起写这个键；
+  - 不在听歌模式时，删掉它。
+- `loadSavedPlayer` 在有这个键时，用它覆盖 `playerState` 的当前歌与进度：刷新后已不在房间里，直接恢复个人状态。之后重新进房，保存的快照就是正确的个人状态。
+- `playerState` 照旧存正在放的歌，格式不变。e2e 有几十处靠它观察听歌模式下的播放器，改它的内容要连带改大量用例；新增一个键，原有数据照常能读。
+- 考虑过在 `savePersonalSnapshot` 里马上保存一次，按删除测试去掉了：重新加入听歌模式时不改播放器状态，那时 `playerState` 里还是个人歌曲，刷新后的结果相同。
+
+**测试**：e2e"听歌模式下刷新页面：恢复进房前的个人歌曲与进度，而不是房间放过的歌"：
+1. 进房前在第 7 秒，听歌模式下放房间的网易云歌曲 2；
+2. 刷新后，当前歌是个人的本地歌 3，进度第 7 秒，没有在播放，个人播放列表不变；
+3. 快照键已删除。
+
+**验证**（本机 macOS）：
+- 旧代码回放：新用例放到旧的 `PlayerContext.tsx` 上失败（等不到个人歌曲）。
+- 变异：不删快照键，新用例失败。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 64/64。
