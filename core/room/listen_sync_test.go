@@ -181,3 +181,50 @@ func TestOwnerPlayingSongSetsPlaybackOnlyWhenListening(t *testing.T) {
 		})
 	}
 }
+
+// 有人切歌后，房主路上那条切歌前的上报要丢掉（不广播、不覆盖缓存），按流（来源与 ID）比较：
+// 从本地歌 7 切到网易云歌曲 7 时 songId 都是 "7"，原来只比 songId，旧上报会通过检查，把听众拉回本地歌 7（T-ROOM-09）
+func TestStaleMasterReportIsDroppedByStream(t *testing.T) {
+	r, owner, listener, _ := newListenRoom(t, model.RoomModeListen)
+	local, netease := model.LocalStream(7).PlaylistURL(), model.NeteaseStream(7).PlaylistURL()
+
+	// 没人切过歌（版本号为 0）时以房主为准：换了歌的上报照常发给听众
+	for _, hls := range []string{model.NeteaseStream(5).PlaylistURL(), local} {
+		send(t, r, owner, MsgTypeMasterReport, MasterSyncData{SongID: "x", HlsURL: hls, Position: 3, IsPlaying: true})
+		if got := received(t, listener, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeMasterSync}) {
+			t.Fatalf("没人切过歌时房主上报 %s 应发给听众，实际 %v", hls, got)
+		}
+	}
+
+	send(t, r, listener, MsgTypeSongChange, SongChangeData{SongID: "7", SongName: "网易云 7", HlsURL: netease, IsPlaying: true})
+	for _, c := range []*Client{listener, owner} {
+		if got := received(t, c, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeSongChange}) {
+			t.Fatalf("用户 %d 应收到一次切歌，实际 %v", c.UserID, got)
+		}
+	}
+
+	send(t, r, owner, MsgTypeMasterReport, MasterSyncData{SongID: "7", SongName: "本地 7", HlsURL: local, Position: 42, IsPlaying: true})
+	if got := received(t, listener, 100*time.Millisecond); len(got) != 0 {
+		t.Fatalf("房主切歌前的旧上报（本地歌 7）不应发给听众，实际 %v", got)
+	}
+	state, err := r.m.GetPlayback(r.ctx, r.roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if song, _ := state.CurrentSong.(map[string]any); song["hlsUrl"] != netease {
+		t.Fatalf("旧上报不应覆盖房间在放的歌，缓存的播放状态 %+v", state)
+	}
+
+	send(t, r, owner, MsgTypeMasterReport, MasterSyncData{SongID: "7", SongName: "网易云 7", HlsURL: netease, Position: 1, IsPlaying: true})
+	if got := received(t, listener, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeMasterSync}) {
+		t.Fatalf("房主跟上新歌后的上报应发给听众，实际 %v", got)
+	}
+
+	// 认不出流时照常接受：先是上报里没有 hlsUrl；它写进缓存后，缓存里也认不出流，再来一条别的歌同样接受
+	for _, hls := range []string{"", local} {
+		send(t, r, owner, MsgTypeMasterReport, MasterSyncData{SongID: "7", HlsURL: hls, Position: 2, IsPlaying: true})
+		if got := received(t, listener, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeMasterSync}) {
+			t.Fatalf("认不出流时上报 %q 应照常发给听众，实际 %v", hls, got)
+		}
+	}
+}

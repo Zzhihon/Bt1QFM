@@ -958,28 +958,12 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 		currentVersion = currentState.StateVersion
 	}
 
-	// 检查房主上报的歌曲是否和缓存中的一致
-	// 默认允许上报（缓存为空或无法提取歌曲ID时都允许）
-	shouldReject := false
-	if currentState != nil && currentState.CurrentSong != nil && currentVersion > 0 {
-		// 只有当缓存中有版本号 > 0 的状态时，才进行歌曲ID比对
-		// 版本号 > 0 说明有授权用户切过歌
-		if songMap, ok := currentState.CurrentSong.(map[string]interface{}); ok {
-			if cachedSongID, ok := songMap["songId"].(string); ok && cachedSongID != "" {
-				if cachedSongID != syncData.SongID {
-					// 歌曲ID不同，说明房主上报的是过时状态
-					shouldReject = true
-					logger.Debug("房主上报被丢弃：歌曲已被其他用户切换",
-						logger.String("roomId", client.RoomID),
-						logger.String("reportedSongId", syncData.SongID),
-						logger.String("cachedSongId", cachedSongID),
-						logger.Int64("currentVersion", currentVersion))
-				}
-			}
-		}
-	}
-
-	if shouldReject {
+	if cached, superseded := supersededReport(currentState, syncData.HlsURL); superseded {
+		logger.Debug("房主上报被丢弃：歌曲已被其他用户切换",
+			logger.String("roomId", client.RoomID),
+			logger.String("reportedHlsUrl", syncData.HlsURL),
+			logger.String("cachedStream", cached.Dir()),
+			logger.Int64("currentVersion", currentVersion))
 		return
 	}
 
@@ -1011,6 +995,29 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 	// 发给听歌模式的人。前端只在房主处于听歌模式时上报（roomListenSync.ts），这里不再检查房主的模式
 	m.broadcastMasterSyncToListeners(client.RoomID, &syncData, client.UserID)
 	m.preheatNext(ctx, client.RoomID, &syncData)
+}
+
+// supersededReport 判断房主上报的歌是不是已经被别人切掉了：有授权用户切过歌（版本号 > 0），
+// 而上报的不是缓存里那首，说明这是房主那边切歌前的旧状态。
+// 按流（来源与 ID）比较：songId 不带来源，本地歌 N 与网易云歌曲 N 的 songId 相同。
+// 缓存或上报里认不出流时照常接受：宁可放过一条旧上报，也不一直丢掉房主的正常上报（旧版前端上报过绝对地址）。
+// 返回缓存里那首歌的流，供日志使用
+func supersededReport(state *model.RoomPlaybackState, reportedHlsURL string) (model.StreamKey, bool) {
+	if state == nil || state.StateVersion == 0 {
+		return model.StreamKey{}, false
+	}
+	cached, ok := currentSongStream(state.CurrentSong)
+	reported, _, err := model.ParseStreamPath(reportedHlsURL)
+	return cached, ok && err == nil && reported != cached
+}
+
+// currentSongStream 取缓存的播放状态里那首歌的流：切歌与房主上报写入的 hlsUrl 带着来源。
+// next、prev、song_play 写入的是歌单项，没有 hlsUrl（两种形状的问题见 T-ROOM-09、T-ROOM-D2），这时返回 false
+func currentSongStream(song interface{}) (model.StreamKey, bool) {
+	fields, _ := song.(map[string]interface{})
+	hlsURL, _ := fields["hlsUrl"].(string)
+	key, _, err := model.ParseStreamPath(hlsURL)
+	return key, err == nil
 }
 
 // broadcastMasterSyncToListeners 把房主的播放状态发给听歌模式的人（不发回上报的房主）
