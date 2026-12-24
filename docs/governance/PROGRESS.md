@@ -4193,3 +4193,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 78/78。本批不改 Go。
+
+## 批次 117：仓库列表方法不返回 nil，空列表在 JSON 里是 []（2026-12-24）
+
+**问题**（T-REL-27，已复核）：
+- 专辑、公告、聊天、房间仓库的 9 个列表方法用 `var x []T` 收集结果，没有行时返回 nil，`writeJSON` 写成 `null`。
+- 没有专辑的用户 `GET /api/albums` 得到 `null`，`AlbumsView` 判 `!Array.isArray(data)` 后报 “Invalid response format”。
+
+**改动**：
+- 9 处改为 `make([]T, 0)`。
+- `CreateMessage` 的 `songsJSON []byte` 不是返回值：nil 写进库是 NULL，空切片会写成空串、JSON 列拒收。所以它保持 nil，补了注释。
+- archtest `TestRepositoryListsAreNeverNil`：仓库函数返回的标识符不能是函数内不带初值的切片声明。
+
+**测试**：
+- `TestEmptyAlbumListIsJSONArray`（真实 MySQL）：没有专辑的用户回 `200 []`。换回旧专辑仓库复跑，回 `200 null`。
+- 新规则放到旧代码上，正好报出这 9 处，没有报 `songsJSON`。
+
+**验证**：
+- mac-air 的 MySQL 8.0 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0，之后已清理。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端。

@@ -413,6 +413,44 @@ func TestRepositoriesDoNotLog(t *testing.T) {
 	})
 }
 
+// TestRepositoryListsAreNeverNil：仓库函数返回的切片不能是 `var x []T` 声明的。没有行时它是 nil，
+// 处理函数写成 JSON 就是 null 而不是 []：批次 117 之前没有专辑的用户 GET /api/albums 得到 null，
+// 专辑页报 “Invalid response format”。用 make([]T, 0)。
+func TestRepositoryListsAreNeverNil(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "repository/") || isTestCode(rel) {
+			return
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			nilSlices := map[string]token.Pos{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.ValueSpec:
+					if _, isSlice := n.Type.(*ast.ArrayType); isSlice && n.Type.(*ast.ArrayType).Len == nil && len(n.Values) == 0 {
+						for _, name := range n.Names {
+							nilSlices[name.Name] = name.Pos()
+						}
+					}
+				case *ast.ReturnStmt:
+					for _, result := range n.Results {
+						if id, ok := result.(*ast.Ident); ok {
+							if pos, found := nilSlices[id.Name]; found {
+								t.Errorf("%s: %s returns %s declared as a nil slice at %s; use make([]T, 0) so JSON gets [] instead of null",
+									fset.Position(n.Pos()), fn.Name.Name, id.Name, fset.Position(pos))
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+	})
+}
+
 // TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {

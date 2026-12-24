@@ -102,3 +102,16 @@ func TestCreateAlbumWithoutReleaseTime(t *testing.T) {
 		t.Fatalf("存入的发行时间应为今天，实际 %+v（%v）", stored, err)
 	}
 }
+
+// 没有专辑的用户拿到 []：原来是 null，专辑页判 !Array.isArray 报 “Invalid response format”
+func TestEmptyAlbumListIsJSONArray(t *testing.T) {
+	conn := testmysql.Use(t)
+	h := NewAPIHandler(nil, nil, repository.NewMySQLAlbumRepository(conn), nil, nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/albums", nil)
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	w := httptest.NewRecorder()
+	h.GetUserAlbumsHandler(w, r)
+	if body := strings.TrimSpace(w.Body.String()); w.Code != http.StatusOK || body != "[]" {
+		t.Fatalf("应回 200 []，实际 %d %s", w.Code, body)
+	}
+}

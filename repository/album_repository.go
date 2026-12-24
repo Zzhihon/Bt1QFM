@@ -93,7 +93,7 @@ func (r *MySQLAlbumRepository) GetAlbumsByUserID(ctx context.Context, userID int
 	}
 	defer rows.Close()
 
-	var albums []*model.Album
+	albums := make([]*model.Album, 0)
 	for rows.Next() {
 		album, err := scanAlbum(rows)
 		if err != nil {
@@ -139,7 +139,7 @@ func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64
 	}
 	defer rows.Close()
 
-	var tracks []*model.Track
+	tracks := make([]*model.Track, 0)
 	for rows.Next() {
 		track := &model.Track{}
 		err := rows.Scan(&track.ID, &track.UserID, &track.Title, &track.Artist, &track.Album,

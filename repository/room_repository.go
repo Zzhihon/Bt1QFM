@@ -114,7 +114,7 @@ func (r *gormRoomRepository) GetMember(ctx context.Context, roomID string, userI
 // ListMembers 取房间里 userIDs 这些用户的成员记录（不含已离开的）。
 // 调用方只关心此刻在线的几个人；成员记录从不删除（见 T-SEC-D2），不按用户筛选就要把来过的人全部读出来
 func (r *gormRoomRepository) ListMembers(ctx context.Context, roomID string, userIDs []int64) ([]*model.RoomMember, error) {
-	var members []*model.RoomMember
+	members := make([]*model.RoomMember, 0)
 	err := r.db.WithContext(ctx).
 		Where("room_id = ? AND user_id IN ? AND left_at IS NULL", roomID, userIDs).
 		Find(&members).Error
@@ -205,7 +205,7 @@ func (r *gormRoomRepository) GetMessagesWithUser(ctx context.Context, roomID str
 	}
 	defer rows.Close()
 
-	var messages []*model.RoomMessageWithUser
+	messages := make([]*model.RoomMessageWithUser, 0)
 	for rows.Next() {
 		var msg model.RoomMessageWithUser
 		var songsJSON sql.NullString
@@ -255,7 +255,7 @@ func (r *gormRoomRepository) GetMessagesWithUser(ctx context.Context, roomID str
 
 // GetUserRooms 获取用户参与的房间列表
 func (r *gormRoomRepository) GetUserRooms(ctx context.Context, userID int64) ([]*model.UserRoomInfo, error) {
-	var rooms []*model.UserRoomInfo
+	rooms := make([]*model.UserRoomInfo, 0)
 	err := r.db.WithContext(ctx).
 		Table("room_members").
 		Select(`

@@ -97,7 +97,7 @@ func (r *mysqlChatRepository) getSessionByID(sessionID int64) (*model.ChatSessio
 
 // CreateMessage adds a new message to a session.
 func (r *mysqlChatRepository) CreateMessage(message *model.ChatMessage) (int64, error) {
-	// 将 songs 序列化为 JSON
+	// 将 songs 序列化为 JSON；没有歌时保持 nil，写进库是 NULL
 	var songsJSON []byte
 	var err error
 	if len(message.Songs) > 0 {
@@ -148,7 +148,7 @@ func (r *mysqlChatRepository) GetMessagesBySessionID(sessionID int64, limit int)
 	}
 	defer rows.Close()
 
-	var messages []*model.ChatMessage
+	messages := make([]*model.ChatMessage, 0)
 	for rows.Next() {
 		msg := &model.ChatMessage{}
 		var songsJSON sql.NullString

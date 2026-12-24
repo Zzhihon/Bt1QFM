@@ -29,7 +29,7 @@ func (r *AnnouncementRepository) GetAnnouncements() ([]model.Announcement, error
 	}
 	defer rows.Close()
 
-	var announcements []model.Announcement
+	announcements := make([]model.Announcement, 0)
 	for rows.Next() {
 		var announcement model.Announcement
 		var createdBy sql.NullInt64
@@ -76,7 +76,7 @@ func (r *AnnouncementRepository) GetAnnouncementsWithReadStatus(userID uint) ([]
 	}
 
 	// 构建响应数据
-	var responses []model.AnnouncementResponse
+	responses := make([]model.AnnouncementResponse, 0)
 	for _, announcement := range announcements {
 		isRead := readMap[announcement.ID]
 		responses = append(responses, announcement.ToResponse(isRead))
@@ -120,7 +120,7 @@ func (r *AnnouncementRepository) GetUnreadAnnouncements(userID uint) ([]model.An
 	}
 	defer rows.Close()
 
-	var responses []model.AnnouncementResponse
+	responses := make([]model.AnnouncementResponse, 0)
 	for rows.Next() {
 		var announcement model.Announcement
 		var createdBy sql.NullInt64
