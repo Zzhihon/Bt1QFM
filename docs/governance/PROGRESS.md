@@ -5356,3 +5356,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 去掉新加的判断复跑失败：拿到的是片段的地址。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。
+
+## 批次 172：收藏页取回全部网易云歌单，不再只有前 30 个（T-WEB-86）（2026-12-25）
+
+**问题**（批次 169 之后的扫描，已核对）：`UserPlaylists` 请求 `/user/playlist` 只带 `uid`。上游的 `limit` 默认 30，Context7 核对了 NeteaseCloudMusicApi 文档：“limit : 返回数量 , 默认为 30；offset : 偏移数量，用于分页”。自建与收藏的歌单在同一个列表里，歌单超过 30 个的用户，后面的在收藏页永远看不到。前端不分页。
+
+**改动**：
+- `UserPlaylists` 按 `limit=30`（文档里的默认值，不会撞上上游可能有的上限）、`offset` 逐页取，`playlist` 按顺序拼起来；其余字段照第一页，`more` 存在时改为 false。
+- 是否还有下一页：响应里有布尔的 `more` 就按它（文档没写这个字段，现有测试的替身带着它）；没有时按这一页是否取满。
+- 最多 30 页（900 个歌单），超出时记 Warn。
+- 没有歌单的用户照样得到 `playlist: []`，第一页没有 `playlist` 时原样返回。
+- 前端照旧读 `data.data.playlist`，不改。
+
+**测试**：
+- 新增 `core/netease/collections_test.go`：
+  - `TestUserPlaylistsFetchesEveryPage`：替身按 `limit`、`offset` 分页，共 65 个歌单，带 `more` 与不带 `more` 两种。都应按顺序拿到 65 个、请求 3 页，其余字段照第一页。
+  - `TestUserPlaylistsWithoutAnyKeepsEmptyList`：没有歌单时是空数组。
+- 已有的 `TestUserQueriesForwardTheUpstreamBody`（单页时原样转发）照常通过。
+- 换回旧的 `collections.go` 复跑失败：只拿到 30 个，查询只有 `uid=42`。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。
