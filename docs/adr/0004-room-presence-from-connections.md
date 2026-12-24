@@ -33,7 +33,8 @@
 - **人数上限**按此刻在线的人数算，只挡新成员；已有成员记录的人随时能回来。
 - `RoomManager.Connect` 查不到成员记录时返回 `ErrNotMember`，服务端以 1008（policy violation）关闭连接；
   查询出错时以 1011（internal error）关闭。这是路由层 `memberOnly` 之外的纵深防御。
-- 前端在收到 `connection_state: connected`（服务端注册好这条连接）后重新取房间信息与歌单：
+- 前端在收到 `connection_state: connected`（服务端注册好这条连接）时才算连上（`isConnected`），握手完成（`onopen`）不算：在这之前切换模式，服务端找不到这条连接，模式会丢（批次 59）。
+  这时也重新取房间信息与歌单：
   这时在线成员里才有自己，断线期间错过的成员与歌单变化也一并补上。
   取成员快照期间经 WebSocket 收到的成员增量（`join`、`leave`、`role_update`、`grant_control`）先记下来，
   快照到了以后按收到的顺序在快照上重放（`applyMemberEvent`），只采用最近一次发起的快照。

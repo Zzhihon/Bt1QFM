@@ -33,6 +33,8 @@ export function makeHlsFixtures(root, tracks) {
 // requests 记录每个请求（含请求头），供测试断言。
 // 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages；
 // send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）；openSockets() 列出仍连着的 WebSocket 的请求路径；
+// 与真实后端一样，接受连接后马上推送 connection_state: connected（服务端已把连接注册进房间）；
+// holdRegistration() 让下一条连接不自动推送，由测试用 send 在想要的时刻推送。
 // wsOpened 按顺序记录每次接受的 WebSocket 的请求路径；closeSockets(match, { abrupt }) 关闭路径匹配的连接：
 // abrupt 时直接断开 TCP（浏览器看到 1006，相当于网络中断、后端崩溃），否则先发不带状态码的关闭帧再断开
 // （浏览器看到 1005；与 gorilla 一样写完关闭帧就关闭连接，不等对方回关闭帧，只半关闭会让 preview 代理的连接一直挂着）。
@@ -72,10 +74,16 @@ export function serveStatic(root) {
   const wsMessages = [];
   const sockets = new Set();
   const wsOpened = [];
+  let held = 0;
   server.on('upgrade', (req, socket) => {
     socket.wsPath = req.url;
     wsOpened.push(req.url);
     acceptWebSocket(req, socket, sockets, (message) => wsMessages.push({ path: req.url, ...message }));
+    if (held > 0) {
+      held--;
+      return;
+    }
+    socket.write(textFrame(JSON.stringify(connectedMessage())));
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
     origin: `http://127.0.0.1:${server.address().port}`,
@@ -86,6 +94,7 @@ export function serveStatic(root) {
     send: (message) => sockets.forEach((socket) => socket.write(textFrame(JSON.stringify(message)))),
     openSockets: () => [...sockets].map((socket) => socket.wsPath),
     wsOpened,
+    holdRegistration: () => { held++; },
     closeSockets: (match, { abrupt = false } = {}) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => {
       if (abrupt) {
         socket.destroy();
@@ -109,6 +118,11 @@ function textFrame(text) {
     ? Buffer.from([0x81, payload.length])
     : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff]);
   return Buffer.concat([header, payload]);
+}
+
+// connectedMessage 是服务端注册好一条房间连接后推送的通知
+export function connectedMessage() {
+  return { type: 'connection_state', data: { state: 'connected', reason: '', lastHeartbeat: Date.now(), serverTime: Date.now() } };
 }
 
 function acceptWebSocket(req, socket, sockets, onMessage) {
@@ -280,7 +294,7 @@ class Page {
           body: Buffer.from(JSON.stringify(answer(stub.body))).toString('base64'),
         }), answer(stub.delay));
       }
-      if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type });
+      if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type, postData: params.request.postData });
       if (method === 'Runtime.exceptionThrown') this.exceptions.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
       const ready = this.#waiters.filter((w) => w.method === method);
       this.#waiters = this.#waiters.filter((w) => w.method !== method);

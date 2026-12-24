@@ -268,7 +268,6 @@ export type RoomWSMessageType =
   | 'song_search'
   | 'song_play'       // 播放歌曲（添加到歌单并播放）
   | 'playlist'
-  | 'mode_sync'
   | 'transfer_owner'
   | 'grant_control'
   | 'role_update'

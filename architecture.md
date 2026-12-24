@@ -219,7 +219,7 @@
       RH-->>U2: connection_state: connected（前端随后重新取成员与歌单）
       RH-->>U1: join（U2 的第一条连接，带成员信息）
 
-      U1->>RM: 切换到听歌模式（HTTP /api/rooms/mode；前端另发一次 WS mode_sync，见 TASKS.md T-ROOM-07）
+      U1->>RM: 切换到听歌模式（HTTP /api/rooms/mode）
       RM->>DB: 更新成员记录的模式
       RM->>RH: 更新连接的模式，广播 master_mode
 

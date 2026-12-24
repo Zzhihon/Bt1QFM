@@ -341,6 +341,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               : message.data as ConnectionStateData;
 
             if (stateData.state === 'connected') {
+              // 服务端把这条连接注册进房间之后才算连上：之前切模式、上报，服务端找不到这条连接，模式会丢
+              setIsConnected(true);
               setConnectionStatus('connected');
               setDisconnectReason(null);
               setError(null);
@@ -553,10 +555,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
+    // 握手完成不等于连上：服务端随后查成员记录、注册进房间，发来 connection_state: connected 时才算连上
     ws.onopen = () => {
-      console.log('WebSocket 连接成功');
-      setIsConnected(true);
-      setConnectionStatus('connected');
+      console.log('WebSocket 握手完成，等待服务端注册');
       setDisconnectReason(null);
       setError(null);
       // 重连成功后重置计数器
@@ -756,7 +757,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [authToken, currentRoom, resetRoom]);
 
-  // 把我在房间里的模式告诉服务端，服务端确认后才更新 myMember；播放器的切换由 useListenSync 的 switchMode 负责
+  // 把我在房间里的模式告诉服务端（只走 HTTP：失败时调用方能撤销），服务端确认后才更新 myMember；
+  // 播放器的切换由 useListenSync 的 switchMode 负责
   const postMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
     if (!authToken || !currentRoom) return false;
 
@@ -774,13 +776,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return false;
       }
       setMyMember(prev => prev ? { ...prev, mode } : null);
-      sendWSMessage('mode_sync', { mode });
       return true;
     } catch (err) {
       console.error('切换模式失败:', err);
       return false;
     }
-  }, [authToken, currentRoom, sendWSMessage]);
+  }, [authToken, currentRoom]);
 
   // 歌单操作
   const addSong = useCallback((song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => {

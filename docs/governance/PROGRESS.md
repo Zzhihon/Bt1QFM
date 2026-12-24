@@ -2325,3 +2325,49 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 采纳后只改了 Go 测试、一行注释和文档：`GOTOOLCHAIN=local make go-check` 退出码 0；新增用例 `-count=10` 通过。
 
 **未验证**：真实前后端联调下的多人一起听（e2e 的 WebSocket 由夹具服务器推送）。
+
+## 批次 59：切换模式只走 HTTP；收到服务端的注册通知才算连上（2026-12-24）
+
+**问题**（T-ROOM-07，P3，批次 58 审查指出）：前端 `postMode` 先发 `POST /api/rooms/mode`，成功后再经 WebSocket 发一次 `mode_sync`，服务端两次都执行 `SwitchMode`。后果：
+- 写两次库；
+- `master_mode` 广播两次；
+- 听众切到听歌模式时，房主收到两次 `master_request`，上报两次。
+
+**删除 `mode_sync` 时发现它兜住了一个时序问题**：
+- 前端在 WebSocket 握手完成（`onopen`）时就把 `isConnected` 置为真。
+- 进房自动切到听歌模式的 effect 随即发出 HTTP 请求。
+- 服务端握手之后还要查成员记录、把连接注册进 hub。HTTP 先到时，`UpdateClientMode` 找不到连接，这条连接停在聊天模式：收不到一起听的广播，房主也不会被当作在听歌模式。
+- 原来随后的 `mode_sync` 经同一条 WebSocket 到达，那时连接已注册，碰巧把模式补上了。
+
+**改动**：
+- 前端：
+  - `postMode` 不再发 `mode_sync`；`RoomWSMessageType` 去掉 `mode_sync`。
+  - `isConnected` 改为收到 `connection_state: connected`（服务端已把连接注册进房间）时才置为真，`onopen` 只表示握手完成。旧版后端注册后同样发这条通知（`master` 分支的 `hub.go` 已有），前端先上线不受影响。
+- 后端：删除 `HandleMessage` 的 `MsgTypeModeSync` 分支与 `MsgTypeModeSync`。旧版前端仍会发 `mode_sync`，新后端对未知消息类型不做处理，模式已经由它之前的 HTTP 请求切好。
+- e2e 夹具（`web/ui/e2e/harness.mjs`）：
+  - 与真实后端一样，接受连接后马上推送 `connection_state: connected`；
+  - 新增 `holdRegistration()`，让下一条连接不自动推送；
+  - 新增导出的 `connectedMessage()`。
+  - 页面请求记录增加 `postData`。
+- `web/ui/e2e/run.mjs`：
+  - 拆出 `enterRoom`（进房不等切模式）；新增 `postedModes(page)`。
+  - `openListeningRoom` 改为等界面上的模式按钮变成“听歌模式”，并断言是经 HTTP 切换的、没有发 `mode_sync`。
+  - 原来按 `mode_sync` 判断切回聊天的 2 处，改为按 HTTP 请求体判断。
+  - 批次 57 的两条用例改用 `enterRoom` 与 `holdRegistration`。
+- ADR 0004 补上“收到注册通知才算连上”；`architecture.md` 时序图去掉 `mode_sync`。
+
+**测试**：
+- 新增 e2e“进房后等服务端把连接注册进房间，再自动切到听歌模式……”：
+  - 扣住注册通知，800 毫秒内不应发出切换模式的请求，界面仍是聊天模式；
+  - 推送通知后切到听歌模式，且只经 HTTP 切换一次。
+
+**变异**，3 个都被抓住：
+- 仍经 WebSocket 发 `mode_sync`：`openListeningRoom` 的断言抓住。
+- 切换成功后不更新 `myMember`：等不到听歌模式。
+- 握手完成就算连上：新用例抓住，注册前就发出了切换请求。
+
+**验证**（本机 macOS）：
+- 只删 `mode_sync` 时：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 50/50。当时的夹具不推送注册通知，前端在握手完成时就算连上，所以没暴露上面的时序问题。
+- 加上“收到注册通知才算连上”与夹具改动后重跑同一命令，退出码 0，e2e 51/51。
+
+**未验证**：真实后端上 HTTP 切换与连接注册的先后（e2e 的 WebSocket 由夹具服务器应答）。

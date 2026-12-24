@@ -893,14 +893,6 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 			m.ReorderPlaylist(ctx, client.RoomID, client.UserID, reorderData.FromIndex, reorderData.ToIndex, reorderData.SongID)
 		}
 
-	case MsgTypeModeSync:
-		var modeData struct {
-			Mode string `json:"mode"`
-		}
-		if err := json.Unmarshal(data, &modeData); err == nil {
-			m.SwitchMode(ctx, client.RoomID, client.UserID, modeData.Mode)
-		}
-
 	case MsgTypeTransferOwner:
 		var controlData ControlData
 		if err := json.Unmarshal(data, &controlData); err == nil {

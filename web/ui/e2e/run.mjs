@@ -23,13 +23,14 @@
 // - 一起听的同步不随房间页卸载：听众在别的页面跟随房主，房主在别的页面上报并应答状态请求；
 //   房主在聊天模式下不跟随切歌、不应答（批次 56）
 // - 在线成员以服务端连着的 WebSocket 为准：连接注册好后重新取成员与歌单，有人上线、离开时更新列表（批次 57）
+// - 服务端发来 connection_state: connected（连接已注册进房间）才算连上；切换模式只走 HTTP，不再发 mode_sync（批次 59）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
 import { build, preview } from 'vite';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchChrome, makeHlsFixtures, makeTempDir, removeDir, serveStatic, sleep } from './harness.mjs';
+import { connectedMessage, launchChrome, makeHlsFixtures, makeTempDir, removeDir, serveStatic, sleep } from './harness.mjs';
 
 const webDir = fileURLToPath(new URL('..', import.meta.url));
 const BASE = '/1qfm';
@@ -163,6 +164,10 @@ const roomResponses = ({ asOwner = true, roomPlaylist = ROOM_PLAYLIST } = {}) =>
   ];
 };
 const sentOfType = (messages, type) => messages.filter((m) => m.type === type).map((m) => ({ ...m, data: m.data && JSON.parse(m.data) }));
+// 本页经 POST /api/rooms/mode 切换过的模式，按发出顺序
+const postedModes = (page) => page.requests
+  .filter((r) => r.method === 'POST' && r.url.endsWith('/api/rooms/mode'))
+  .map((r) => JSON.parse(r.postData).mode);
 
 // 应用内切到曲库页（点导航栏，不刷新页面）：当前页面的组件随之卸载，房间连接与播放器保留
 async function openLibraryInApp(page) {
@@ -170,11 +175,8 @@ async function openLibraryInApp(page) {
   await page.waitFor(`location.pathname === '${BASE}/music-library'`, '跳到曲库页');
 }
 
-// 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
-// 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
-// saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
-async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
-  const since = wsMessages.length;
+// 打开房间页，用加入表单进入房间
+async function enterRoom(chrome, app, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
   const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
   const page = await chrome.newPage({ blockedUrls, responses: [...responses, ...roomResponses({ asOwner, roomPlaylist })], initScript: loggedIn(seed) });
   await page.goto(`${app}${BASE}/room`);
@@ -183,12 +185,23 @@ async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, save
   await page.evaluate(`${input}.focus()`);
   await page.send('Input.insertText', { text: ROOM_ID });
   await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+  return page;
+}
+
+// 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
+// 切换只走 HTTP（批次 59 起不再另发 WebSocket 的 mode_sync）；等到服务端确认、按钮显示"听歌模式"为止
+// saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
+async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
+  const since = wsMessages.length;
+  const page = await enterRoom(chrome, app, { asOwner, saved, roomPlaylist, responses });
   if (!asOwner) {
     const toggle = `document.querySelector('button[title="聊天模式"]')`;
     await page.waitFor(`!!${toggle}`, '模式切换按钮渲染');
     await page.evaluate(`${toggle}.click()`);
   }
-  await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'listen'), '切到听歌模式');
+  await page.waitFor(`!!document.querySelector('button[title="听歌模式"]')`, '切到听歌模式');
+  assert(postedModes(page).at(-1) === 'listen', `应经 HTTP 切到听歌模式，实际 ${JSON.stringify(postedModes(page))}`);
+  assert(sentOfType(wsMessages.slice(since), 'mode_sync').length === 0, '切换模式不应再经 WebSocket 发 mode_sync');
   return page;
 }
 
@@ -784,7 +797,6 @@ const tests = [
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
       await openLibraryInApp(page);
-      const since = wsMessages.length;
 
       wsSend({
         type: 'master_sync',
@@ -805,7 +817,7 @@ const tests = [
       );
 
       wsSend({ type: 'master_mode', data: { mode: 'chat' } });
-      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'chat'), '房主退出听歌模式后跟着切回聊天模式');
+      await until(() => postedModes(page).at(-1) === 'chat', '房主退出听歌模式后跟着切回聊天模式');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -848,7 +860,7 @@ const tests = [
       const page = await openListeningRoom(chrome, app, wsMessages, { saved });
       const since = wsMessages.length;
       await page.evaluate(`document.querySelector('button[title="听歌模式"]').click()`);
-      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'chat'), '房主切回聊天模式');
+      await until(() => postedModes(page).at(-1) === 'chat', '房主切回聊天模式');
       await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'personal-long'`, '恢复房主的个人歌');
 
       // 聊天模式下放的是房主的个人歌：成员切歌不能把它顶掉，房主也不能拿它去应答听众
@@ -867,18 +879,36 @@ const tests = [
     },
   },
   {
+    name: '进房后等服务端把连接注册进房间，再自动切到听歌模式（之前切换，服务端找不到这条连接，模式会丢）',
+    async run({ chrome, app, wsSend, openSockets, holdRegistration }) {
+      holdRegistration();
+      const page = await enterRoom(chrome, app);
+      await until(() => openSockets().some((path) => path.startsWith(`/ws/room/${ROOM_ID}`)), '连上房间的 WebSocket');
+      await sleep(800);
+      assert(postedModes(page).length === 0, `服务端注册连接之前不应切换模式，实际 ${JSON.stringify(postedModes(page))}`);
+      assert(await page.evaluate(`!!document.querySelector('button[title="聊天模式"]')`), '注册之前仍是聊天模式');
+
+      wsSend(connectedMessage());
+      await page.waitFor(`!!document.querySelector('button[title="听歌模式"]')`, '注册之后自动切到听歌模式');
+      assert(JSON.stringify(postedModes(page)) === '["listen"]', `应只经 HTTP 切换一次，实际 ${JSON.stringify(postedModes(page))}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间连接注册好后重新取在线成员与歌单；有人上线、离开时按服务端的成员信息更新列表',
-    async run({ chrome, app, wsMessages, wsSend }) {
+    async run({ chrome, app, wsSend, holdRegistration }) {
+      holdRegistration();
       // 服务端以连着的 WebSocket 算在线：加入后、连接注册前取到的房间信息里还没有自己
       const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
       let roomCalls = 0;
       const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me] });
-      const page = await openListeningRoom(chrome, app, wsMessages, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room }] });
+      const page = await enterRoom(chrome, app, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room }] });
       await page.waitFor(`document.body.innerText.includes('0 人在线')`, '加入时的在线成员里还没有自己');
       const playlistLoads = () => page.requests.filter((r) => r.url.endsWith(`/api/rooms/${ROOM_ID}/playlist`)).length;
       const loadsBefore = playlistLoads();
 
-      wsSend({ type: 'connection_state', data: { state: 'connected', reason: '', lastHeartbeat: Date.now(), serverTime: Date.now() } });
+      wsSend(connectedMessage());
       await page.waitFor(`document.body.innerText.includes('1 人在线')`, '连接注册好后重新取到的在线成员里有自己');
       await until(() => playlistLoads() > loadsBefore, '连接注册好后重新取歌单', 5000);
 
@@ -900,13 +930,14 @@ const tests = [
   },
   {
     name: '房间连接注册好后取成员快照的期间有人上线、离开：快照到了以后这些变化不被盖掉',
-    async run({ chrome, app, wsMessages, wsSend }) {
+    async run({ chrome, app, wsSend, holdRegistration }) {
+      holdRegistration();
       const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
       const ghost = { userId: 7, username: 'ghost7', role: 'member', mode: 'chat', canControl: false, joinedAt: 1 };
       // 第二次取房间信息（连接注册好后的快照）晚 1.5 秒到；快照是服务端在请求到达时生成的：那时 ghost7 还在、dj 还没上线
       let roomCalls = 0;
       const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me, ghost] });
-      const page = await openListeningRoom(chrome, app, wsMessages, {
+      const page = await enterRoom(chrome, app, {
         responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room, delay: () => (roomCalls === 0 ? 0 : 1500) }],
       });
       await page.waitFor(`document.body.innerText.includes('0 人在线')`, '加入时的在线成员里还没有自己');
@@ -914,7 +945,7 @@ const tests = [
       const roomLoads = () => page.requests.filter((r) => r.url.endsWith(`/api/rooms/${ROOM_ID}`)).length;
       const loadsBefore = roomLoads();
 
-      wsSend({ type: 'connection_state', data: { state: 'connected', reason: '', lastHeartbeat: Date.now(), serverTime: Date.now() } });
+      wsSend(connectedMessage());
       await until(() => roomLoads() > loadsBefore, '连接注册好后去取成员快照', 5000);
       wsSend({ type: 'join', roomId: ROOM_ID, userId: 5, username: 'dj', timestamp: Date.now(), data: { userId: 5, username: 'dj', role: 'member', mode: 'chat', canControl: false, joinedAt: 2 } });
       wsSend({ type: 'leave', roomId: ROOM_ID, userId: 7, timestamp: Date.now() });
@@ -1696,7 +1727,7 @@ async function main() {
       chrome, app, harness,
       fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays, fixtureStatuses: fixtureServer.statuses,
       wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send, openSockets: fixtureServer.openSockets,
-      wsOpened: fixtureServer.wsOpened, closeSockets: fixtureServer.closeSockets,
+      wsOpened: fixtureServer.wsOpened, closeSockets: fixtureServer.closeSockets, holdRegistration: fixtureServer.holdRegistration,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of selected) {
