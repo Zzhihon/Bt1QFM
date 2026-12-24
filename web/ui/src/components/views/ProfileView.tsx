@@ -2,6 +2,16 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check, User } from 'lucide-react';
 import { nullableText } from '../../utils/nullableText';
+import type { User as Profile } from '../../types';
+
+// 资料的可编辑字段：进入编辑时按它填表，不编辑时两个视图都显示它
+const profileForm = (user: Profile) => ({
+  username: user.username || '',
+  email: user.email || '',
+  phone: nullableText(user.phone, ''),
+  neteaseUsername: nullableText(user.neteaseUsername, ''),
+  neteaseUID: nullableText(user.neteaseUID, '')
+});
 
 const ProfileView: React.FC = () => {
   const { currentUser, authToken, logout, refreshUser } = useAuth();
@@ -11,7 +21,7 @@ const ProfileView: React.FC = () => {
   
   // 编辑模式状态
   const [isEditing, setIsEditing] = useState(false);
-  const [editForm, setEditForm] = useState({
+  const [editForm, setEditForm] = useState<ReturnType<typeof profileForm>>({
     username: '',
     email: '',
     phone: '',
@@ -48,13 +58,7 @@ const ProfileView: React.FC = () => {
   // 进入编辑时按当前资料填表
   const startEditing = () => {
     if (!currentUser) return;
-    setEditForm({
-      username: currentUser.username || '',
-      email: currentUser.email || '',
-      phone: nullableText(currentUser.phone, ''),
-      neteaseUsername: nullableText(currentUser.neteaseUsername, ''),
-      neteaseUID: nullableText(currentUser.neteaseUID, '')
-    });
+    setEditForm(profileForm(currentUser));
     setIsEditing(true);
   };
 
@@ -152,9 +156,11 @@ const ProfileView: React.FC = () => {
     }
   };
 
+  // 取消时连同校验错误一起清掉：原来退出编辑后，错误提示还挂在显示资料的栏下面
   const handleCancelEdit = () => {
     setIsEditing(false);
     setUpdateMessage('');
+    setValidationErrors({});
   };
 
   if (!currentUser) {
@@ -168,7 +174,11 @@ const ProfileView: React.FC = () => {
     );
   }
 
-  const neteaseUsername = nullableText(currentUser.neteaseUsername, '');
+  // 编辑时显示正在改的表单，否则显示已保存的资料。原来简化视图的网易云两栏总是读 editForm：
+  // 没进过编辑时是空的（看不出已经绑定），取消编辑后留着改了一半的值
+  const shown = isEditing ? editForm : profileForm(currentUser);
+  // 与收藏页一致：用户名、UID 有一个就算绑定（UID 才是必填的那个，原来只看用户名）
+  const neteaseBound = Boolean(shown.neteaseUsername || shown.neteaseUID);
 
   if (!showFullProfile) {
     // 简化的个人资料视图
@@ -323,7 +333,7 @@ const ProfileView: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  value={editForm.neteaseUsername}
+                  value={shown.neteaseUsername}
                   onChange={(e) => {
                     setEditForm({...editForm, neteaseUsername: e.target.value});
                     setValidationErrors({...validationErrors, neteaseUsername: ''});
@@ -347,7 +357,7 @@ const ProfileView: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  value={editForm.neteaseUID}
+                  value={shown.neteaseUID}
                   onChange={(e) => {
                     setEditForm({...editForm, neteaseUID: e.target.value});
                     setValidationErrors({...validationErrors, neteaseUID: ''});
@@ -570,7 +580,7 @@ const ProfileView: React.FC = () => {
                   </label>
                   <input
                     type="text"
-                    value={isEditing ? editForm.neteaseUsername : neteaseUsername}
+                    value={shown.neteaseUsername}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUsername: e.target.value});
@@ -591,7 +601,7 @@ const ProfileView: React.FC = () => {
                       {validationErrors.neteaseUsername}
                     </p>
                   )}
-                  {!isEditing && neteaseUsername && (
+                  {!isEditing && neteaseBound && (
                     <div className="mt-2 text-xs text-green-400 flex items-center">
                       <Check className="h-3 w-3 mr-1" />
                       已绑定网易云账号
@@ -606,7 +616,7 @@ const ProfileView: React.FC = () => {
                   </label>
                   <input
                     type="text"
-                    value={isEditing ? editForm.neteaseUID : nullableText(currentUser.neteaseUID, '')}
+                    value={shown.neteaseUID}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUID: e.target.value});

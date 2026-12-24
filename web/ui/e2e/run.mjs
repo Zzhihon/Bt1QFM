@@ -1073,6 +1073,47 @@ const tests = [
     },
   },
   {
+    name: '个人资料页：没在编辑时网易云两栏显示已保存的绑定；改了一半点取消，回到已保存的值、校验错误一起清掉；只绑了 UID 也显示“已绑定”',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { ...user, email: 'e2e@example.invalid', neteaseUsername: null, neteaseUID: '123' } } }],
+        initScript: loggedIn(),
+      });
+      const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
+      const uid = `document.querySelector('input[placeholder^="输入您的网易云UID"]')`;
+      const nickname = `document.querySelector('input[placeholder^="输入您的网易云用户名"]')`;
+      const email = `document.querySelector('input[type="email"]')`;
+      const uidError = '绑定网易云账号时UID为必填项';
+      await page.goto(`${app}${BASE}/profile`);
+      await page.waitFor(`${uid}?.value === '123'`, '简化视图没在编辑时，UID 一栏显示已保存的 123');
+
+      // 填了网易云用户名、清空 UID：保存时校验不过，UID 一栏下面提示必填
+      await clickText('编辑');
+      await page.waitFor(`${email}?.value === 'e2e@example.invalid'`, '编辑表单按当前资料填好');
+      await page.evaluate(`${nickname}.focus()`);
+      await page.send('Input.insertText', { text: 'nick' });
+      await page.evaluate(`(() => {
+        const input = ${uid};
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await clickText('保存');
+      await page.waitFor(`document.body.innerText.includes('${uidError}')`, 'UID 必填的校验提示');
+      await clickText('取消');
+      await page.waitFor(`!${email}`, '退出编辑');
+      const fields = await page.evaluate(`JSON.stringify([${nickname}.value, ${uid}.value])`);
+      assert(fields === JSON.stringify(['', '123']), `取消后网易云两栏应回到已保存的 ['', '123']，实际 ${fields}`);
+      assert(!(await page.evaluate(`document.body.innerText.includes('${uidError}')`)), '取消编辑后不应还挂着校验错误');
+
+      await clickText('查看完整档案');
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '返回简化版')`, '完整档案渲染');
+      assert(await page.evaluate(`${uid}.value === '123' && document.body.innerText.includes('已绑定网易云账号')`), '只绑了 UID 时完整档案应显示 123 与“已绑定网易云账号”');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '个人资料页的完整档案里点退出：留在应用里（带 /1qfm 前缀）的登录页，不整页跳到站点根下的 /login',
     async run({ chrome, app }) {
       const page = await chrome.newPage({

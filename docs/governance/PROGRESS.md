@@ -5490,3 +5490,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回上一版 `album_handler.go`：500 “Failed to add tracks to album”，曲目没加进专辑。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 109/109。
+
+## 批次 177：个人资料页显示已保存的网易云绑定，取消编辑回到已保存的值（T-WEB-89，2026-12-25）
+
+**问题**（扫描子代理的发现 #6）：
+- 简化视图的网易云两栏 `value={editForm.…}`，不分是否在编辑。没进过编辑时 `editForm` 是初始的空串，绑定了也显示空；改了一半点取消，又显示改了一半的值。完整档案视图写的是 `isEditing ? editForm.x : 已保存的值`，两个视图不一致。
+- `handleCancelEdit` 不清 `validationErrors`，“绑定网易云账号时UID为必填项”退出编辑后还挂着。
+- 完整档案的“已绑定网易云账号”只看 `neteaseUsername`。用户名是选填、UID 才是必填，只填了 UID 的用户看不到已绑定。收藏页的判断是两者有一个就算。
+
+**改动**（`ProfileView.tsx`）：
+- 新增模块级的 `profileForm(user)`，按资料生成可编辑字段。`startEditing` 用它填表。
+- 渲染时 `shown = isEditing ? editForm : profileForm(currentUser)`，两个视图的网易云两栏都读 `shown`。原来完整档案里两个各写一遍的三元表达式没有了，`neteaseUsername` 这个局部变量也删掉了。
+- `neteaseBound` 按用户名或 UID 判断，与收藏页一致。
+- 取消时清掉校验错误。
+
+**测试**：新增 e2e“个人资料页：没在编辑时网易云两栏显示已保存的绑定……”，资料只有 UID 123，没有网易云用户名。
+1. 简化视图的 UID 栏是 123。
+2. 进入编辑，填网易云用户名、清空 UID，点保存，出现“UID 必填”。
+3. 点取消，两栏回到 `['', '123']`，校验错误消失。
+4. 完整档案显示 123 与“已绑定网易云账号”。
+
+**复跑**：
+- 上一版：卡在第 1 步，UID 栏是空的。
+- 只去掉“取消时清校验错误”：失败在“取消编辑后不应还挂着校验错误”。
+- 只把已绑定改回只看用户名：失败在最后一步。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 110/110。
