@@ -864,6 +864,32 @@ const tests = [
     },
   },
   {
+    name: '专辑页的简介：新后端的字符串照常显示，旧后端的 {String, Valid} 取出文字，没有简介显示“暂无简介”，都不显示 [object Object]',
+    async run({ chrome, app }) {
+      for (const [description, want] of [
+        ['一张专辑的简介', '一张专辑的简介'],
+        [{ String: '旧后端的简介', Valid: true }, '旧后端的简介'],
+        [{ String: '', Valid: false }, '暂无简介'],
+        [null, '暂无简介'],
+      ]) {
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [
+            { urlPattern: '*/api/albums/7', body: { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '', description } },
+            { urlPattern: '*/api/albums/7/tracks', body: [] },
+          ],
+          initScript: loggedIn(),
+        });
+        await page.goto(`${app}${BASE}/album/7`);
+        await page.waitFor(`document.body.innerText.includes('e2e-album')`, '专辑页渲染');
+        const text = await page.evaluate('document.body.innerText');
+        assert(text.includes(want) && !text.includes('[object Object]'), `简介 ${JSON.stringify(description)} 应显示“${want}”`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      }
+    },
+  },
+  {
     name: '专辑页的歌按曲目 ID 播放，不用后端存的 hlsPlaylistPath',
     async run({ chrome, app, backendLog }) {
       // 后端专辑接口的 hlsPlaylistPath 取自数据库：按文件名拼的 /static/streams/<文件名>/，而流按曲目 ID 存放

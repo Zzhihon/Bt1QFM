@@ -5,6 +5,7 @@ import { LogIn, LogOut, Music, UserCircle, ListMusic, Disc, Bot, Settings, Phone
 import AnnouncementBell from '../announcement/AnnouncementBell';
 import AnnouncementModal from '../announcement/AnnouncementModal';
 import type { Announcement } from '../../types/announcement';
+import { nullableText } from '../../utils/nullableText';
 
 const Navbar: React.FC = () => {
   const { currentUser, logout } = useAuth();
@@ -34,14 +35,6 @@ const Navbar: React.FC = () => {
   const handleAnnouncementRead = (id: string) => {
     // 可以在这里更新本地状态或重新加载数据
     console.log('公告已读:', id);
-  };
-
-  const getStringValue = (value: any): string => {
-    if (value === null || value === undefined) return 'N/A';
-    if (typeof value === 'object' && 'String' in value) {
-      return value.String || 'N/A';
-    }
-    return String(value);
   };
 
   const formatDate = (dateString: string): string => {
@@ -125,18 +118,18 @@ const Navbar: React.FC = () => {
                 <UserCircle className="w-8 h-8 text-cyber-bg-darker" />
               </div>
               <div>
-                <h3 className="text-cyber-text font-semibold">{getStringValue(currentUser.username)}</h3>
-                <p className="text-cyber-secondary text-sm">{getStringValue(currentUser.email)}</p>
+                <h3 className="text-cyber-text font-semibold">{nullableText(currentUser.username)}</h3>
+                <p className="text-cyber-secondary text-sm">{nullableText(currentUser.email)}</p>
               </div>
             </div>
             <div className="space-y-2 text-sm">
               <div className="flex items-center text-cyber-text">
                 <Phone className="w-4 h-4 mr-2 text-cyber-secondary" />
-                {getStringValue(currentUser.phone)}
+                {nullableText(currentUser.phone)}
               </div>
               <div className="flex items-center text-cyber-text">
                 <CalendarDays className="w-4 h-4 mr-2 text-cyber-secondary" />
-                {formatDate(getStringValue(currentUser.createdAt))}
+                {formatDate(nullableText(currentUser.createdAt))}
               </div>
             </div>
             <div className="mt-4 pt-4 border-t border-cyber-secondary/30">

@@ -3439,3 +3439,41 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 旧代码回放：新测试放到旧的 `netease_handler.go` 上失败（`map[/search:1 /song/dynamic/cover:20]`）。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 69/69。
+
+## 批次 87：可为 NULL 的文字列写成字符串或 null，专辑页不再显示 [object Object]（2026-12-24）
+
+**问题**（T-API-01，P2，批次 79 之后的前后端扫描发现，本批核实）：
+- `model.Album.Description` 与 `model.User` 的 `Phone`、`Preferences`、`NeteaseUsername`、`NeteaseUID` 是 `sql.NullString`，JSON 是 `{"String":…,"Valid":…}`。
+- 专辑页 `String(album.description || '暂无简介')`：对象总是真值，**每张**专辑（有没有简介）都显示 `[object Object]`。
+- 登录响应的这几个字段也是对象，前端为此在 Navbar、SettingsView、ProfileView 各写了一份 `getStringValue`，三份对空串的处理还不一样。
+- 创建专辑先按 `model.Album` 解码，前端总带 `description: ''`，所以必然失败，每次记一条 Error（还先把整个请求体记进 Debug 日志），再换第二个解码器。
+- 本批用旧代码实测：
+  - 响应为 `"description":{"String":"一张专辑","Valid":true}`；
+  - 日志 `cannot unmarshal string into Go struct field Album.description of type sql.NullString`。
+
+**改动**：
+- 后端：
+  - 新增 `model.NullString`：嵌入 `sql.NullString`，读写数据库不变（编译期断言实现 `sql.Scanner` 与 `driver.Valuer`）；`MarshalJSON` 把 NULL 写成 `null`，其余写成字符串；`NewNullString` 把空串记为 NULL。
+  - `model.Album`、`model.User` 的可为 NULL 字段改用它。注册时的 `Phone` 用 `NewNullString`。
+  - 创建专辑只解码进一个请求结构（`releaseTime` 是 `time.Time`，与原来按 `model.Album` 解码的语义相同）。删掉二次解码、请求体的重读与 Debug 日志。
+  - archtest 的外部接口方法表登记 `MarshalJSON`（`json.Marshaler`）。
+- 前端：
+  - 三份 `getStringValue` 与 ProfileView 的 `NullString` 接口合成 `utils/nullableText`，专辑页也用它。
+  - 它兼容两种形状：前后端分开发布，前端先上线时后端还在发对象；那之前登录、存在 localStorage 里的 `currentUser` 也是对象。
+  - NULL、空串与缺省都给占位文字。
+  - `User` 与 `Album` 的这些字段类型改为 `NullableText`。
+- 登录响应里没有值的字段原来是对象，前端显示“N/A”；现在是 `null`，仍显示“N/A”。
+
+**测试**：
+- Go：
+  - `model/nullstring_test.go`：JSON 为字符串或 null；`Scan([]byte)`、`Scan(nil)` 与 `Value()` 与 `sql.NullString` 一致。
+  - `server/album_create_test.go`：按 AlbumsView 的请求体创建专辑，存入的简介、用户与发行时间正确，响应的 `description` 为字符串或 `null`；发行时间不是 RFC 3339 时回 400。
+- e2e：“专辑页的简介”四种情况：新后端的字符串、旧后端的有效对象、旧后端的无效对象、null，都显示正确的文字，不显示 `[object Object]`。
+
+**验证**（本机 macOS）：
+- 旧代码回放：
+  - 在 `git archive HEAD` 的旧代码树里，用兼容旧代码的探针调用旧的创建专辑接口：响应是对象，且记 Error；
+  - 新 e2e 放到旧的 `AlbumDetailView.tsx` 上失败（旧后端的有效对象显示成 `[object Object]`）。
+- 仓库层读写这两个模型的 SQL 没有用真实 MySQL 验证（T-TOOL-06）。`Scan`/`Value` 由嵌入的 `sql.NullString` 提供，单元测试覆盖了驱动会给的 `[]byte` 与 `nil`。
+- 本批由我自查，没有另起审查代理。
+- 第一次 make check 因 archtest 报 `MarshalJSON` 没有被生产代码引用而失败：它由 `encoding/json` 经接口调用。登记后 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 70/70。

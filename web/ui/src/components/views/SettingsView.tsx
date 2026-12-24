@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Palette, ExternalLink, Music, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { nullableText } from '../../utils/nullableText';
 
 interface Theme {
   name: string;
@@ -150,14 +151,6 @@ const SettingsView: React.FC = () => {
     }
   }, [currentUser, authToken, activeTab]);
 
-  const getStringValue = (value: any): string => {
-    if (value === null || value === undefined) return 'N/A';
-    if (typeof value === 'object' && 'String' in value) {
-      return value.String || 'N/A';
-    }
-    return String(value);
-  };
-
   const formatDate = (dateString: string): string => {
     if (!dateString || dateString === 'N/A') return 'N/A';
     return new Date(dateString).toLocaleDateString();
@@ -223,28 +216,28 @@ const SettingsView: React.FC = () => {
                     <UserCircle className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">用户名:</span>
-                      <span className="ml-2 text-cyber-text">{getStringValue(profileData?.username || currentUser?.username)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.username || currentUser?.username)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <Mail className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">邮箱:</span>
-                      <span className="ml-2 text-cyber-text">{getStringValue(profileData?.email || currentUser?.email)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.email || currentUser?.email)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <Phone className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">电话:</span>
-                      <span className="ml-2 text-cyber-text">{getStringValue(profileData?.phone || currentUser?.phone)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.phone || currentUser?.phone)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <CalendarDays className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">注册时间:</span>
-                      <span className="ml-2 text-cyber-text">{formatDate(getStringValue(profileData?.createdAt || currentUser?.createdAt))}</span>
+                      <span className="ml-2 text-cyber-text">{formatDate(nullableText(profileData?.createdAt || currentUser?.createdAt))}</span>
                     </div>
                   </div>
                 </div>

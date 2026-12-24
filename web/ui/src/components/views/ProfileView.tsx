@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check, User } from 'lucide-react';
-
-interface NullString {
-  String: string;
-  Valid: boolean;
-}
+import { nullableText } from '../../utils/nullableText';
 
 const ProfileView: React.FC = () => {
   const { currentUser, authToken, logout } = useAuth();
@@ -43,14 +39,6 @@ const ProfileView: React.FC = () => {
       console.error('Error formatting date:', error);
       return 'Invalid Date';
     }
-  };
-
-  // 处理 NullString 类型
-  const getStringValue = (value: string | NullString | undefined): string => {
-    if (!value) return 'N/A';
-    if (typeof value === 'string') return value;
-    if (value.Valid) return value.String;
-    return 'N/A';
   };
 
   useEffect(() => {
@@ -450,7 +438,7 @@ const ProfileView: React.FC = () => {
             <div className="flex items-center space-x-4">
               <div className="text-right">
                 <div className="text-cyber-text font-medium text-sm">
-                  {profileData ? getStringValue(profileData.username) || getStringValue(profileData.email) : '用户'}
+                  {profileData ? nullableText(profileData.username, nullableText(profileData.email)) : '用户'}
                 </div>
                 <div className="text-cyber-secondary text-xs">
                   完整档案页面

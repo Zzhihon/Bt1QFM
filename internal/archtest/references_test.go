@@ -21,10 +21,11 @@ import (
 // externalInterfaceMethods 是模块外接口要求的方法名：实现它们的方法由标准库或框架经接口调用，代码里看不到调用点。
 // 新类型要满足别的外部接口时在这里登记。
 var externalInterfaceMethods = map[string]bool{
-	"ServeHTTP": true, // http.Handler
-	"Scan":      true, // sql.Scanner
-	"Value":     true, // driver.Valuer
-	"TableName": true, // gorm 表名约定
+	"ServeHTTP":   true, // http.Handler
+	"Scan":        true, // sql.Scanner
+	"Value":       true, // driver.Valuer
+	"MarshalJSON": true, // json.Marshaler
+	"TableName":   true, // gorm 表名约定
 }
 
 // TestExportedDeclarationsAreReferenced：导出的方法、接口方法、类型与包级常量、变量必须在生产代码里被引用。

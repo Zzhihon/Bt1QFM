@@ -5,6 +5,7 @@ import { Album, Track } from '../../types';
 import { Music2, Upload, Plus } from 'lucide-react';
 import AlbumTrackUploadForm from '../upload/AlbumTrackUploadForm';
 import TrackListItem from '../common/TrackListItem';
+import { nullableText } from '../../utils/nullableText';
 
 const AlbumDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -108,7 +109,7 @@ const AlbumDetailView: React.FC = () => {
   const albumName = String(album.name || '');
   const artistName = String(album.artist || '');
   const genre = String(album.genre || '未分类');
-  const description = String(album.description || '暂无简介');
+  const description = nullableText(album.description, '暂无简介');
   const releaseTime = album.releaseTime ? new Date(album.releaseTime).toLocaleDateString() : '未知';
 
   return (

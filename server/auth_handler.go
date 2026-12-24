@@ -113,7 +113,7 @@ func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		Username:     req.Username,
 		Email:        req.Email,
 		PasswordHash: hashedPassword,
-		Phone:        sql.NullString{String: req.Phone, Valid: req.Phone != ""},
+		Phone:        model.NewNullString(req.Phone),
 	}
 
 	userID, err := h.userRepo.CreateUser(user)

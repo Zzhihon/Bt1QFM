@@ -1,10 +1,14 @@
+// 后端可为 NULL 的文字列（model.NullString）：批次 87 起是字符串或 null。之前的后端写成 sql.NullString 的 {String, Valid}，
+// 在那之前登录、存在 localStorage 里的 currentUser 也是这样。显示时经 utils/nullableText 取出文字
+export type NullableText = string | null | { String: string; Valid: boolean };
+
 export interface User {
   id: number | string;
   username: string;
   email: string;
-  phone?: string;
-  neteaseUsername?: string;  // 网易云用户名
-  neteaseUID?: string;       // 网易云用户UID
+  phone?: NullableText;
+  neteaseUsername?: NullableText;  // 网易云用户名
+  neteaseUID?: NullableText;       // 网易云用户UID
   createdAt?: string;
 }
 
@@ -65,7 +69,7 @@ export interface Album {
   coverPath?: string;
   releaseTime: string;
   genre?: string;
-  description?: string;
+  description?: NullableText;
   createdAt: string;
   updatedAt: string;
   tracks?: Track[]; // 专辑中的歌曲
