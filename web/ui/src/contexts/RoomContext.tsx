@@ -80,6 +80,25 @@ const RoomContext = createContext<RoomContextType | undefined>(undefined);
 // 服务端拒绝接入已解散的房间时用的关闭码（core/room 的 CloseRoomClosed）：断线期间房间被解散，重连时收到它
 const ROOM_CLOSED_CLOSE_CODE = 4404;
 
+// memberChange 取出角色与权限变化消息改的是谁、改成什么；不是这两种消息时为 null。
+// 成员列表与 myMember（权限判断都读它）都按它改，两边不会改得不一样
+type MemberChange = { userId: number; patch: Partial<Pick<RoomMemberOnline, 'role' | 'canControl'>> };
+function memberChange(message: RoomWSMessage): MemberChange | null {
+  if (!message.data) return null;
+  switch (message.type) {
+    case 'role_update': {
+      const { userId, role } = message.data as Pick<RoomMemberOnline, 'userId' | 'role'>;
+      return { userId, patch: { role } };
+    }
+    case 'grant_control': {
+      const { userId, canControl } = message.data as Pick<RoomMemberOnline, 'userId' | 'canControl'>;
+      return { userId, patch: { canControl } };
+    }
+    default:
+      return null;
+  }
+}
+
 // applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化）应用到成员列表上；不是成员增量时原样返回。
 // 纯函数：重连后取成员快照期间收到的增量，要按收到的顺序在快照上重放一遍
 function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): RoomMemberOnline[] {
@@ -95,15 +114,10 @@ function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): 
     }
     case 'leave':
       return message.userId ? members.filter(m => m.userId !== message.userId) : members;
-    case 'role_update': {
-      if (!data) return members;
-      const { userId, role } = data as Pick<RoomMemberOnline, 'userId' | 'role'>;
-      return members.map(m => m.userId === userId ? { ...m, role } : m);
-    }
+    case 'role_update':
     case 'grant_control': {
-      if (!data) return members;
-      const { userId, canControl } = data as { userId: number; canControl: boolean };
-      return members.map(m => m.userId === userId ? { ...m, canControl } : m);
+      const change = memberChange(message);
+      return change ? members.map(m => m.userId === change.userId ? { ...m, ...change.patch } : m) : members;
     }
     default:
       return members;
@@ -288,10 +302,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       case 'join':
       case 'leave':
       case 'role_update':
-      case 'grant_control':
+      case 'grant_control': {
         memberEventsSinceSnapshotRef.current?.push(message);
         setMembers(prev => applyMemberEvent(prev, message));
+        // 落到我自己身上时 myMember 也要改：被授权的人不必离开再进房才能控制
+        const change = memberChange(message);
+        if (change) setMyMember(prev => prev?.userId === change.userId ? { ...prev, ...change.patch } : prev);
         break;
+      }
 
       case 'chat':
         // 聊天消息 - 通过自定义事件分发给 RoomChat 组件
@@ -375,7 +393,13 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               fetchRoomInfo(roomId)
                 .then((info) => {
                   if (info && memberEventsSinceSnapshotRef.current === events && currentRoomIdRef.current === roomId) {
-                    setMembers(events.reduce(applyMemberEvent, info.members || []));
+                    const members = events.reduce(applyMemberEvent, info.members || []);
+                    setMembers(members);
+                    // 断线期间错过的角色与权限变化：按快照里的我补上（模式以本页为准，另有 switchMode 管）
+                    setMyMember(prev => {
+                      const mine = prev && members.find(m => m.userId === prev.userId);
+                      return mine ? { ...prev, role: mine.role, canControl: mine.canControl } : prev;
+                    });
                   }
                 })
                 .catch((err) => console.error('刷新房间成员失败:', err))

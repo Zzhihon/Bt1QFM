@@ -893,6 +893,42 @@ const tests = [
     },
   },
   {
+    name: '房间里我的权限变了（授权、收回、成为房主）：歌单的操作立即按新权限显示；断线期间错过的授权按重连后的成员快照补上',
+    async run({ chrome, app, wsMessages, wsSend, closeSockets, openSockets }) {
+      // 重连后取的成员快照：granted 之后我有切歌权限
+      let granted = false;
+      const owner = { userId: 2, username: 'owner', role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
+      const info = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: 2, ownerName: 'owner', maxMembers: 10, status: 'active',
+        members: [owner, { userId: user.id, username: user.username, role: 'member', mode: 'listen', canControl: granted, joinedAt: 0 }] });
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false, responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: info }] });
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const removable = `document.querySelectorAll('button[aria-label="从房间歌单移除"]').length`;
+      await page.waitFor(`[...document.querySelectorAll('[draggable]')].some((el) => el.innerText.includes('${ROOM_PLAYLIST[0].name}'))`, '显示房间歌单');
+      assert(await page.evaluate(`${removable} === 0`), '没有切歌权限时不应显示移除按钮');
+
+      const control = (userId, data) => wsSend({ type: data.role ? 'role_update' : 'grant_control', roomId: ROOM_ID, data: { userId, ...data } });
+      control(5, { canControl: true });
+      await sleep(300);
+      assert(await page.evaluate(`${removable} === 0`), '授权给别人不应改变我的权限');
+      control(user.id, { canControl: true });
+      await page.waitFor(`${removable} > 0`, '被授权后立即显示移除按钮');
+      control(user.id, { canControl: false });
+      await page.waitFor(`${removable} === 0`, '被收回权限后不再显示移除按钮');
+      control(user.id, { role: 'owner' });
+      await page.waitFor(`${removable} > 0`, '成为房主后显示移除按钮');
+      control(user.id, { role: 'member' });
+      await page.waitFor(`${removable} === 0`, '不再是房主后不显示移除按钮');
+
+      // 断线期间被授权：错过了 grant_control，重连后的成员快照里我已有权限
+      granted = true;
+      closeSockets(isRoom, { abrupt: true });
+      await until(() => openSockets().filter(isRoom).length === 0, '房间连接已断开');
+      await page.waitFor(`${removable} > 0`, '重连后按成员快照补上授权', 10000);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间歌单：按服务端发来的完整歌单显示，删除时发送这首歌的位置与 songId；旧版后端的增量消息让前端重新取歌单',
     async run({ chrome, app, wsMessages, wsSend }) {
       const added = { songId: 'netease_4', name: 'room-added', artist: 'e2e', cover: '', duration: 5, position: 2 };
