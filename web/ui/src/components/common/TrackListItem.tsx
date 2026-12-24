@@ -10,7 +10,7 @@ interface TrackListItemProps {
 }
 
 const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
-  const { playerState, playTrack, addToPlaylist } = usePlayer();
+  const { playerState, playOrToggle, addToPlaylist } = usePlayer();
   const [showConfirm, setShowConfirm] = useState(false);
 
   // 判断是否在播放列表中
@@ -20,7 +20,7 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
   // 判断是否当前播放
   const isPlaying = isSelected && playerState.isPlaying;
 
-  const handlePlay = () => playTrack(track);
+  const handlePlay = () => playOrToggle(track);
 
   const handleDeleteClick = (e: React.MouseEvent) => {
     e.stopPropagation();

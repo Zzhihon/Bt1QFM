@@ -13,6 +13,8 @@ interface PlayerContextType {
   /** 播放一首歌：缺省从头开始、加载完即出声（见 PlayOptions）；返回是否开始播放（或按 autoplay: false 加载完成） */
   playTrack: (track: Track, options?: PlayOptions) => Promise<boolean>;
   togglePlayPause: () => void;
+  /** 点一首歌：是当前歌就在放与暂停之间切换（暂停中从显示的进度继续），否则换成这首 */
+  playOrToggle: (track: Track) => void;
   handleNext: () => void;
   handlePrevious: () => void;
   toggleMute: () => void;
@@ -614,6 +616,13 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     else resumeTrack();
   }, [pauseTrack, resumeTrack]);
 
+  // 曲库、曲目列表项、播放器面板、聊天助手的歌曲卡片都显示当前歌在放还是暂停，点它们都走这里。
+  // 原来都直接 playTrack：点显示着暂停图标的当前歌，会重新加载、从头放
+  const playOrToggle = useCallback((track: Track) => {
+    if (sameStream(playerStateRef.current.currentTrack, track)) togglePlayPause();
+    else playTrack(track);
+  }, [togglePlayPause, playTrack]);
+
   // 静音切换
   const toggleMute = () => {
     if (!audioRef.current) return;
@@ -1022,6 +1031,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         playerState,
         playTrack,
         togglePlayPause,
+        playOrToggle,
         handleNext,
         handlePrevious,
         toggleMute,

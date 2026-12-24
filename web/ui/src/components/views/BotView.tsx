@@ -45,7 +45,7 @@ const BotView: React.FC = () => {
   const { currentUser } = useAuth();
   const {
     playTrack,
-    resumeTrack,
+    togglePlayPause,
     playerState,
     addToPlaylist,
     removeFromPlaylist,
@@ -190,13 +190,10 @@ const BotView: React.FC = () => {
       currentTime: new Date().toISOString()
     });
 
-    // 已是播放器里的当前歌：在放就提示，暂停或音源没挂上就继续播放（从显示的进度）
+    // 已是播放器里的当前歌：与其他显示播放状态的地方一样（PlayerContext 的 playOrToggle），在放就暂停、暂停中就继续；
+    // 不走下面的准备提示与聊天消息
     if (sameStream(playerState.currentTrack, songToTrack(song))) {
-      if (playerState.isPlaying) {
-        addToast({ type: 'info', message: '播放中...', duration: 2000 });
-      } else {
-        resumeTrack();
-      }
+      togglePlayPause();
       return;
     }
 

@@ -35,15 +35,13 @@ export const songCardToTrack = (card: SongCardData): Track => ({
 // 聊天助手消息里的一行歌曲卡片：点击播放，加号加入个人播放列表。
 // 原来还有一个没人用的大卡片布局与 onPlay、onAdd 回调（唯一的调用方 ChatChannel 传 compact），已删除
 const SongCard: React.FC<SongCardProps> = ({ song }) => {
-  const { playerState, playTrack, addToPlaylist } = usePlayer();
+  const { playerState, playOrToggle, addToPlaylist } = usePlayer();
 
   const track = songCardToTrack(song);
   const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
   const isCurrentTrack = sameStream(playerState.currentTrack, track);
 
-  const handlePlay = () => {
-    playTrack(track);
-  };
+  const handlePlay = () => playOrToggle(track);
 
   const handleAdd = () => {
     if (!inPlaylist) {

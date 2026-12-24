@@ -674,6 +674,27 @@ const tests = [
     },
   },
   {
+    name: '曲库里点正在放的那首（显示着暂停图标）：暂停而不是从头重放，再点从原来的进度继续',
+    async run({ chrome, app }) {
+      const responses = [{ urlPattern: '*/api/tracks*', body: [{ id: 3, title: LOCAL_LONG.title, artist: 'e2e', source: 'local' }] }];
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_LONG], { responses });
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
+      await page.waitFor(`!!${button('Now Playing')} && ${storedPlayer}.currentTime > 1`, '曲库卡片显示 Now Playing，放过 1 秒');
+      await page.evaluate(`${button('Now Playing')}.click()`);
+      await page.waitFor(`!${storedPlayer}.isPlaying`, '点正在放的那首后暂停');
+      const pausedAt = await page.evaluate(`${storedPlayer}.currentTime`);
+      assert(pausedAt > 1, `暂停时应停在原来的进度，实际 ${pausedAt} 秒（从头重放了）`);
+      await page.waitFor(`!!${button('Play')}`, '暂停后卡片显示 Play');
+      await page.evaluate(`${button('Play')}.click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying`, '再点继续播放');
+      await sleep(300);
+      const resumedAt = await page.evaluate(`${storedPlayer}.currentTime`);
+      assert(resumedAt >= pausedAt, `应从 ${pausedAt} 秒继续，实际 ${resumedAt} 秒`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库批量删掉正在放的歌和它前面的歌：接着放它后面的那首，不多跳一首',
     async run({ chrome, app }) {
       // 播放列表：本地歌 1、本地歌 3（在放）、30 秒的网易云歌曲 2、网易云歌曲 4；曲库里是本地歌 1 与 3，一起删掉

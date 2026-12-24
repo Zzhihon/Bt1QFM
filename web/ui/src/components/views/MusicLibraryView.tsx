@@ -24,7 +24,7 @@ const MusicLibraryView: React.FC = () => {
   const { currentUser } = useAuth();
   const {
     playerState,
-    playTrack,
+    playOrToggle,
     showPlaylist,
     setShowPlaylist,
     refreshPlaylist,
@@ -305,7 +305,7 @@ const MusicLibraryView: React.FC = () => {
                 {!isSelectMode && (
                   <div
                     className="absolute inset-0 bg-cyber-bg-darker bg-opacity-40 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer"
-                    onClick={() => isPlayable && playTrack(track)}
+                    onClick={() => isPlayable && playOrToggle(track)}
                   >
                     {isCurrentlyPlaying ? (
                       <PauseCircle className="h-16 w-16 text-cyber-primary" />
@@ -324,7 +324,7 @@ const MusicLibraryView: React.FC = () => {
                 {!isSelectMode && (
                   <div className="mt-4 flex justify-between items-center">
                     <button
-                      onClick={() => isPlayable && playTrack(track)}
+                      onClick={() => isPlayable && playOrToggle(track)}
                       disabled={!isPlayable}
                       className={`flex items-center px-3 py-1 rounded-full text-sm font-medium transition-colors ${isPlayable ? 'bg-cyber-primary text-cyber-bg-darker hover:bg-cyber-hover-primary' : 'bg-cyber-bg text-cyber-muted cursor-not-allowed'}`}
                     >
