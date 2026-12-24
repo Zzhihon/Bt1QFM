@@ -4061,3 +4061,32 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - mac-air 的 MySQL 8.0.46 上，5 条真实 MySQL 测试全部通过。之后删掉测试容器、停掉 colima，docker context 恢复为 default。
 
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 111：主题色不依赖 color-mix；删歌删掉列表里的每一份；上传结果显示失败数（2026-12-24）
+
+批次 102–110 的独立审查没有发现高危或安全问题，本批处理其中的中低风险项。
+
+**问题**：
+- 批次 101 的 cyber 主题色用 `color-mix`，Vite 默认构建目标（Safari 14、Chrome 87）的浏览器不认它，丢掉整条颜色声明（T-WEB-57）。
+- `check-tailwind-classes.mjs` 用子串判断，`border-cyber-secondary/2` 漏报；反向检查把开头的点算进类名。
+- 从曲库删歌只删播放列表里的第一份，重复的那份留着（T-REL-25）。
+- 前端不读专辑上传返回的 `failed`；`UploadForm` 留着死属性与分支（T-WEB-58）。
+
+**改动**：
+- `theme.ts` 写入 RGB 分量（`rgbChannels`），`tailwind.config.js` 写成 `rgb(var(--x) / <alpha-value>)`，`index.css` 的默认值与 8 处 `var(--x)` 一起改。localStorage 里的主题仍存十六进制。
+- 检查脚本从产物解析出准确的类名集合再比对，并且产物里出现 `color-mix(` 就报错。
+- 新增 `cache.PurgeFromPlaylist`，删除曲目时用它；`ErrNotInPlaylist` 改为包内的 `errNotInPlaylist`。
+- `AlbumTrackUploadForm` 有失败时提示“已上传 N 首，M 首处理失败”，不再发 `isBatch`；`UploadForm` 删掉 `albumId`/`isBatch` 与对应分支，只走 `/api/upload`。
+
+**记录但不改**：
+- 从曲库删歌会整体重写播放列表，去掉过期时间：并入 T-DB-03。
+- 重复删除回 404、批次 105 之前的残留：T-REL-26。
+- 次要文字对比度：T-WEB-D2，等设计决定。
+
+**测试**：
+- `TestDeletedTrackLeavesOwnersPlaylist` 的列表里放两份曲目 1。换回只删一份的旧写法复跑失败，剩下一份 `{TrackID:1}`。
+- 主题 e2e 改为等到背景与红色文字变成目标值（`rgb(26, 26, 26)`、`rgb(248, 81, 73)`、`rgb(255, 255, 255)`），并通过。
+- 检查脚本：用旧的 `color-mix` 配置构建，新脚本报出 `color-mix(`；在页面里加 `border-cyber-secondary/2`，新脚本报出，旧脚本退出码 0。
+
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

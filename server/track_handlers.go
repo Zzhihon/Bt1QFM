@@ -545,8 +545,7 @@ func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) 
 
 	// 只有曲目的主人能把它加进播放列表（AddToPlaylistHandler），所以只需从主人的播放列表里拿掉。
 	// 曲目已经删了，拿不掉只记日志：GET /api/playlist 补全不到它的详情，只剩播放列表里存的标题
-	err = cache.RemoveTrackFromPlaylist(r.Context(), userID, model.LocalStream(trackID))
-	if err != nil && !errors.Is(err, cache.ErrNotInPlaylist) {
+	if err := cache.PurgeFromPlaylist(r.Context(), userID, model.LocalStream(trackID)); err != nil {
 		logger.Warn("从播放列表移除已删除的曲目失败", logger.Int64("trackId", trackID), logger.ErrorField(err))
 	}
 

@@ -40,7 +40,8 @@ func TestDeletedTrackLeavesOwnersPlaylist(t *testing.T) {
 		2: {ID: 2, UserID: userID, Title: "not in playlist", State: model.TrackActive},
 	}}}
 	h := &APIHandler{trackRepo: repo}
-	for _, item := range []cache.PlaylistItem{{TrackID: 1, Title: "in playlist"}, {NeteaseID: 1, Title: "netease 1"}} {
+	// 曲目 1 在列表里有两份（两个标签页各加一次），都要删掉
+	for _, item := range []cache.PlaylistItem{{TrackID: 1, Title: "in playlist"}, {NeteaseID: 1, Title: "netease 1"}, {TrackID: 1, Title: "in playlist"}} {
 		if err := cache.AddTrackToPlaylist(ctx, userID, item); err != nil {
 			t.Fatal(err)
 		}

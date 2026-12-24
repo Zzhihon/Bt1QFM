@@ -67,9 +67,7 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
       formData.append('files', file);
     }
 
-    // 添加专辑ID和批量上传标志
     formData.append('albumId', albumId.toString());
-    formData.append('isBatch', isBatch.toString());
 
     try {
       const response = await fetch('/api/albums/upload-tracks', {
@@ -81,8 +79,13 @@ const AlbumTrackUploadForm: React.FC<AlbumTrackUploadFormProps> = ({
         throw new Error('上传失败');
       }
 
-      await response.json();
-      addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
+      // 部分文件处理失败时服务端仍回 200，failed 是没加进专辑的文件数
+      const { count, failed } = (await response.json()) as { count: number; failed?: number };
+      if (failed) {
+        addToast({ type: 'warning', message: `已上传 ${count} 首，${failed} 首处理失败`, duration: 5000 });
+      } else {
+        addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
+      }
       setSelectedFiles([]);
       onUploadSuccess?.();
     } catch (error) {

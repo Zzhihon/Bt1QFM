@@ -6,8 +6,6 @@ import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/
 interface UploadFormProps {
   onUploadSuccess?: () => void;
   onCancel?: () => void;
-  albumId?: number;
-  isBatch?: boolean;
 }
 
 interface TrackMetadata {
@@ -17,7 +15,8 @@ interface TrackMetadata {
   coverFile?: File | null;
 }
 
-const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albumId, isBatch = false }) => {
+// 曲库页上传单首歌曲；上传到专辑用 AlbumTrackUploadForm
+const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) => {
   const { addToast } = useToast();
   
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -64,7 +63,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
     setSelectedFiles(validFiles);
     
     // 如果是单个文件，尝试从文件名中提取标题
-    if (validFiles.length === 1 && !isBatch) {
+    if (validFiles.length === 1) {
       const fileName = validFiles[0].name;
       const title = fileName.substring(0, fileName.lastIndexOf('.'));
       setTrackMetadata(prev => ({ ...prev, title }));
@@ -105,15 +104,8 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
       formData.append('coverFile', trackMetadata.coverFile);
     }
 
-    // 如果是专辑上传，添加专辑ID
-    if (albumId) {
-      formData.append('albumId', albumId.toString());
-      formData.append('isBatch', isBatch.toString());
-    }
-
     try {
-      const endpoint = albumId ? '/api/albums/upload-tracks' : '/api/upload';
-      const response = await fetch(endpoint, {
+      const response = await fetch('/api/upload', {
         method: 'POST',
         body: formData
       });
@@ -148,7 +140,6 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
         <div className="border-2 border-dashed border-cyber-secondary rounded-lg p-4">
           <input
             type="file"
-            multiple={isBatch}
             accept="audio/*"
             onChange={handleFileSelect}
             className="hidden"
@@ -162,68 +153,66 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
             <span className="text-cyber-secondary">
               {selectedFiles.length > 0
                 ? `已选择 ${selectedFiles.length} 个文件`
-                : isBatch ? '点击或拖拽多个文件到此处' : '点击或拖拽文件到此处'}
+                : '点击或拖拽文件到此处'}
             </span>
           </label>
         </div>
 
         {/* 元数据表单 */}
-        {!isBatch && (
-          <div className="space-y-4">
-            <div>
-              <label className="block text-cyber-secondary mb-2">歌曲标题</label>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-cyber-secondary mb-2">歌曲标题</label>
+            <input
+              type="text"
+              value={trackMetadata.title}
+              onChange={(e) => setTrackMetadata(prev => ({ ...prev, title: e.target.value }))}
+              className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-cyber-secondary mb-2">艺术家</label>
+            <input
+              type="text"
+              value={trackMetadata.artist}
+              onChange={(e) => setTrackMetadata(prev => ({ ...prev, artist: e.target.value }))}
+              className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
+            />
+          </div>
+          <div>
+            <label className="block text-cyber-secondary mb-2">专辑</label>
+            <input
+              type="text"
+              value={trackMetadata.album}
+              onChange={(e) => setTrackMetadata(prev => ({ ...prev, album: e.target.value }))}
+              className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
+            />
+          </div>
+          <div>
+            <label className="block text-cyber-secondary mb-2">封面图片</label>
+            <div className="flex items-center space-x-4">
               <input
-                type="text"
-                value={trackMetadata.title}
-                onChange={(e) => setTrackMetadata(prev => ({ ...prev, title: e.target.value }))}
-                className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
-                required
+                type="file"
+                accept={COVER_IMAGE_ACCEPT}
+                onChange={handleCoverSelect}
+                className="hidden"
+                id="cover-upload"
               />
-            </div>
-            <div>
-              <label className="block text-cyber-secondary mb-2">艺术家</label>
-              <input
-                type="text"
-                value={trackMetadata.artist}
-                onChange={(e) => setTrackMetadata(prev => ({ ...prev, artist: e.target.value }))}
-                className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
-              />
-            </div>
-            <div>
-              <label className="block text-cyber-secondary mb-2">专辑</label>
-              <input
-                type="text"
-                value={trackMetadata.album}
-                onChange={(e) => setTrackMetadata(prev => ({ ...prev, album: e.target.value }))}
-                className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
-              />
-            </div>
-            <div>
-              <label className="block text-cyber-secondary mb-2">封面图片</label>
-              <div className="flex items-center space-x-4">
-                <input
-                  type="file"
-                  accept={COVER_IMAGE_ACCEPT}
-                  onChange={handleCoverSelect}
-                  className="hidden"
-                  id="cover-upload"
-                />
-                <label
-                  htmlFor="cover-upload"
-                  className="flex items-center px-4 py-2 bg-cyber-secondary text-cyber-bg-darker rounded cursor-pointer hover:bg-cyber-hover-secondary transition-colors"
-                >
-                  <Image className="mr-2 h-5 w-5" />
-                  {trackMetadata.coverFile ? '更换封面' : '选择封面'}
-                </label>
-                {trackMetadata.coverFile && (
-                  <span className="text-cyber-text">
-                    {trackMetadata.coverFile.name}
-                  </span>
-                )}
-              </div>
+              <label
+                htmlFor="cover-upload"
+                className="flex items-center px-4 py-2 bg-cyber-secondary text-cyber-bg-darker rounded cursor-pointer hover:bg-cyber-hover-secondary transition-colors"
+              >
+                <Image className="mr-2 h-5 w-5" />
+                {trackMetadata.coverFile ? '更换封面' : '选择封面'}
+              </label>
+              {trackMetadata.coverFile && (
+                <span className="text-cyber-text">
+                  {trackMetadata.coverFile.name}
+                </span>
+              )}
             </div>
           </div>
-        )}
+        </div>
 
         {/* 已选文件列表 */}
         {selectedFiles.length > 0 && (
@@ -247,9 +236,9 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
           </button>
           <button
             onClick={handleUpload}
-            disabled={isUploading || selectedFiles.length === 0 || (!isBatch && !trackMetadata.title)}
+            disabled={isUploading || selectedFiles.length === 0 || !trackMetadata.title}
             className={`px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors ${
-              (isUploading || selectedFiles.length === 0 || (!isBatch && !trackMetadata.title)) ? 'opacity-50 cursor-not-allowed' : ''
+              (isUploading || selectedFiles.length === 0 || !trackMetadata.title) ? 'opacity-50 cursor-not-allowed' : ''
             }`}
           >
             {isUploading ? (

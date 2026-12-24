@@ -2,16 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
-/* 默认主题（极简主义）。各主题的变量由 src/utils/theme.ts 写在 <html> 上 */
+/* 默认主题（极简主义）。各主题的变量由 src/utils/theme.ts 写在 <html> 上；存的是 RGB 分量，用时写 rgb(var(--x)) */
 :root {
-  --cyber-bg: #FFFFFF;
-  --cyber-bg-darker: #F5F5F5;
-  --cyber-text: #333333;
-  --cyber-primary: #2563EB;
-  --cyber-secondary: #64748B;
-  --cyber-hover-primary: #1D4ED8;
-  --cyber-hover-secondary: #475569;
-  --cyber-red: #EF4444;
+  --cyber-bg: 255 255 255; /* #FFFFFF */
+  --cyber-bg-darker: 245 245 245; /* #F5F5F5 */
+  --cyber-text: 51 51 51; /* #333333 */
+  --cyber-primary: 37 99 235; /* #2563EB */
+  --cyber-secondary: 100 116 139; /* #64748B */
+  --cyber-hover-primary: 29 78 216; /* #1D4ED8 */
+  --cyber-hover-secondary: 71 85 105; /* #475569 */
+  --cyber-red: 239 68 68; /* #EF4444 */
 }
 
 @layer base {
@@ -35,18 +35,18 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--cyber-secondary);
+  background: rgb(var(--cyber-secondary));
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--cyber-primary);
+  background: rgb(var(--cyber-primary));
 }
 
 /* Firefox scrollbar */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--cyber-secondary) var(--cyber-bg-darker);
+  scrollbar-color: rgb(var(--cyber-secondary)) rgb(var(--cyber-bg-darker));
   transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 
@@ -83,7 +83,7 @@ nav {
   overflow-y: auto;
   height: 100%;
   scrollbar-width: thin;
-  scrollbar-color: var(--cyber-secondary) var(--cyber-bg-darker);
+  scrollbar-color: rgb(var(--cyber-secondary)) rgb(var(--cyber-bg-darker));
 }
 
 .messages-scroll-area::-webkit-scrollbar {
@@ -96,10 +96,10 @@ nav {
 }
 
 .messages-scroll-area::-webkit-scrollbar-thumb {
-  background: var(--cyber-secondary);
+  background: rgb(var(--cyber-secondary));
   border-radius: 3px;
 }
 
 .messages-scroll-area::-webkit-scrollbar-thumb:hover {
-  background: var(--cyber-primary);
+  background: rgb(var(--cyber-primary));
 }

@@ -89,12 +89,15 @@ export function storedTheme(): Theme {
   }
 }
 
-/** 把主题用到页面上：换上它的类名，写上它的 CSS 变量 */
+/** '#0A0F37' → '10 15 55'：CSS 变量存 RGB 分量，Tailwind 按 rgb(var(--x) / 透明度) 取色（见 tailwind.config.js） */
+const rgbChannels = (hex: string): string => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
+
+/** 把主题用到页面上：换上它的类名，写上它的 CSS 变量（RGB 分量） */
 export function applyTheme(theme: Theme): void {
   const root = document.documentElement;
   themes.forEach((t) => root.classList.remove(t.className));
   root.classList.add(theme.className);
-  Object.entries(theme.colors).forEach(([key, value]) => root.style.setProperty(`--${key}`, value));
+  Object.entries(theme.colors).forEach(([key, value]) => root.style.setProperty(`--${key}`, rgbChannels(value)));
 }
 
 /** 选定主题：用到页面上并保存 */

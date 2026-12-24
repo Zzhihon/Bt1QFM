@@ -1,6 +1,7 @@
-// 主题色是 CSS 变量里的十六进制（src/utils/theme.ts 按主题写入）。按 Tailwind 3 的写法 var(--x) 不能加透明度，
-// bg-cyber-bg/50 这类类名不生成样式；用 color-mix 混入透明，<alpha-value> 由 Tailwind 换成透明度
-const cyber = (name) => `color-mix(in srgb, var(--${name}) calc(<alpha-value> * 100%), transparent)`;
+// 主题色是 CSS 变量里的 RGB 分量（src/utils/theme.ts 按主题写入，如 --cyber-bg: 10 15 55），
+// <alpha-value> 由 Tailwind 换成透明度，bg-cyber-bg/50 这类带透明度的类才生成样式。
+// 不用 color-mix：Vite 默认的构建目标（Safari 14、Chrome 87）不支持它，整条颜色声明会被丢掉（批次 111）
+const cyber = (name) => `rgb(var(--${name}) / <alpha-value>)`;
 
 /** @type {import('tailwindcss').Config} */
 export default {

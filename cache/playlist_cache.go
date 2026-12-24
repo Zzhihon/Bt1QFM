@@ -105,8 +105,8 @@ func playlistItemStream(item PlaylistItem) model.StreamKey {
 	return model.LocalStream(item.TrackID)
 }
 
-// ErrNotInPlaylist 表示要删除或移动的歌不在播放列表里
-var ErrNotInPlaylist = errors.New("track not found in playlist")
+// errNotInPlaylist 表示要删除或移动的歌不在播放列表里
+var errNotInPlaylist = errors.New("track not found in playlist")
 
 // RemoveTrackFromPlaylist 从用户的播放列表中删除 stream 指定的歌曲：来源与 ID 都要相同，
 // 本地曲目与网易云歌曲的 ID 可能相同
@@ -114,9 +114,18 @@ func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.Str
 	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
 		if i < 0 {
-			return nil, ErrNotInPlaylist
+			return nil, errNotInPlaylist
 		}
 		return slices.Delete(items, i, i+1), nil
+	})
+	return err
+}
+
+// PurgeFromPlaylist 从用户的播放列表里删掉 stream 的每一项（列表里可能有重复：服务端加歌不去重，
+// 两个标签页各加一次就有两份）；不在列表里时什么也不做。用于曲目从曲库删除时
+func PurgeFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
+	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
+		return slices.DeleteFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream }), nil
 	})
 	return err
 }
@@ -127,7 +136,7 @@ func MovePlaylistItem(ctx context.Context, userID int64, stream model.StreamKey,
 	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
 		if i < 0 {
-			return nil, ErrNotInPlaylist
+			return nil, errNotInPlaylist
 		}
 		item := items[i]
 		items = slices.Delete(items, i, i+1)

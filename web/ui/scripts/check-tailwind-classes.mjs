@@ -9,6 +9,9 @@
 // 这里取 .ts/.tsx 里全部字符串字面量（含模板字符串的各段），只看以颜色、阴影等工具类前缀开头的词，
 // 在产物 CSS 里找不到对应的类选择器就报错。布局类（flex、p-4…）不检查：拼错的几率小，前缀又太泛。
 //
+// 三、构建出的 CSS 里不许有 color-mix()：Vite 默认的构建目标（Safari 14、Chrome 87）不支持它，
+// 整条颜色声明被丢掉。批次 101 用它给主题色加透明度，旧浏览器上所有 cyber 主题色随之失效（批次 111 改回 rgb 分量）。
+//
 // 二、src/index.css 自己定义的类都要有源码用到。批次 104 之前，index.css 留着 20 个没人用的类
 // （cyber-button、cyber-card、tooltip…）和只覆盖这些类的整段 .theme-minimal，读样式时分不清哪些还在生效。
 import fs from 'node:fs';
@@ -35,8 +38,9 @@ if (!css) {
   console.error(`${assets} 里没有 CSS：先运行 yarn build`);
   process.exit(1);
 }
-// CSS 选择器里的特殊字符要转义：hover:bg-x/50 → .hover\:bg-x\/50
-const selectorOf = (token) => '.' + token.replace(/[:/.[\]%#!]/g, (c) => '\\' + c);
+// 产物里的全部类名（选择器里转义过的 \: \/ 等还原）：按整个类名比较，
+// 子串比较会让 bg-cyber-bg 借 bg-cyber-bg-darker 的规则蒙混过关
+const generated = new Set([...css.matchAll(/\.((?:\\.|[\w-])+)/g)].map(([, name]) => name.replace(/\\(.)/g, '$1')));
 
 const problems = [];
 // 源码里出现过的类（去掉 hover: 等变体与 ! 前缀），供第二项检查
@@ -47,9 +51,9 @@ for (const file of files(root)) {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       for (const token of node.text.split(/\s+/)) {
         const utility = token.split(':').at(-1).replace(/^!/, '');
-        used.add(utility);
+        used.add(utility.replace(/^\./, '')); // querySelector('.x') 里的类也算用到
         if (!classLike.test(token) || !checkedPrefixes.some((p) => utility.startsWith(p))) continue;
-        if (!css.includes(selectorOf(token))) {
+        if (!generated.has(token)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart());
           problems.push(`${file}:${line + 1}: 类 ${token} 没有生成样式（Tailwind 不认识它：拼写、透明度档位或缺少的颜色定义）`);
         }
@@ -67,6 +71,8 @@ const defined = new Set(selectors.flatMap((selector) => [...selector.matchAll(/\
 for (const name of defined) {
   if (!used.has(name)) problems.push(`${stylesheet}: 类 .${name} 没有源码用到，删掉这条样式`);
 }
+
+if (css.includes('color-mix(')) problems.push(`${assets}: 产物 CSS 里有 color-mix()，Safari 14 / Chrome 87 不支持，颜色声明会被整条丢掉`);
 
 if (problems.length) {
   console.error(problems.join('\n'));

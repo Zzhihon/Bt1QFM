@@ -499,15 +499,16 @@ const tests = [
         responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: {} } }],
         initScript: loggedIn(`localStorage.setItem('selectedTheme', ${JSON.stringify(JSON.stringify(stale))});`),
       });
-      const cssVar = (name) => `getComputedStyle(document.documentElement).getPropertyValue('--${name}').trim()`;
+      // 断言用户实际看到的颜色：背景取 body 的计算值，红色取一个 text-cyber-red 元素的计算值。
+      // 全局 transition 让颜色在 0.3 秒里渐变，要等到最终值
+      const bodyBg = `getComputedStyle(document.body).backgroundColor`;
+      const redText = `(() => { const el = document.createElement('span'); el.className = 'text-cyber-red'; document.body.append(el); const c = getComputedStyle(el).color; el.remove(); return c; })()`;
       await page.goto(`${app}${BASE}/settings`);
       await page.waitFor(`document.body.innerText.includes('界面样式')`, '设置页渲染');
       assert(await page.evaluate(`document.documentElement.classList.contains('theme-dark')`), '应套用保存的 theme-dark');
-      const bg = await page.evaluate(cssVar('cyber-bg'));
-      assert(bg.toUpperCase() === '#1A1A1A', `暗夜模式的背景应为当前定义的 #1A1A1A，实际 ${bg}`);
+      await page.waitFor(`${bodyBg} === 'rgb(26, 26, 26)'`, '暗夜模式的背景是当前定义的 #1A1A1A');
       // --cyber-red 原来只由 index.css 的 .theme-dark 给出
-      const red = await page.evaluate(cssVar('cyber-red'));
-      assert(red.toUpperCase() === '#F85149', `暗夜模式的红色应为 #F85149，实际 ${red}`);
+      await page.waitFor(`${redText} === 'rgb(248, 81, 73)'`, '暗夜模式的红色是 #F85149');
 
       await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('界面样式')).click()`);
       await page.waitFor(`[...document.querySelectorAll('h3')].some((h) => h.innerText === '复古风格')`, '显示主题列表');
@@ -523,8 +524,7 @@ const tests = [
       const fresh = await chrome.newPage({ blockedUrls, initScript: loggedIn('') });
       await fresh.goto(`${app}${BASE}/music-library`);
       await fresh.waitFor(`document.documentElement.classList.contains('theme-minimal')`, '默认套用极简主义');
-      const freshBg = await fresh.evaluate(cssVar('cyber-bg'));
-      assert(freshBg.toUpperCase() === '#FFFFFF', `极简主义的背景应为 #FFFFFF，实际 ${freshBg}`);
+      await fresh.waitFor(`${bodyBg} === 'rgb(255, 255, 255)'`, '极简主义的背景是 #FFFFFF');
       await fresh.close();
     },
   },
