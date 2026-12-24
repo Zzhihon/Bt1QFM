@@ -38,93 +38,31 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setIsLoading(false);
   }, []);
 
-  const login = async (usernameOrEmail: string, password: string) => {
-    setIsLoading(true);
-    try {
-      const response = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          username: usernameOrEmail,
-          password: password,
-        }),
-      });
-
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Login failed');
-      }
-
-      const data = await response.json();
-      const { token, user } = data;
-
-      // 先清除旧的存储
-      localStorage.removeItem('currentUser');
-      localStorage.removeItem('authToken');
-
-      // 存储新的数据
-      localStorage.setItem('currentUser', JSON.stringify(user));
-      localStorage.setItem('authToken', token);
-
-      // 更新状态
-      setCurrentUser(user);
-      setAuthToken(token);
-      setSessionToken(token);
-
-      // 登录成功后的跳转交由调用方处理，以便在有路径前缀时正常工作
-    } catch (error: any) {
-      throw new Error(error.message || 'Login failed');
-    } finally {
-      setIsLoading(false);
+  // 登录与注册都换回令牌与用户：失败时以服务端的错误文字抛出，由表单显示。
+  // 不改 isLoading：它只表示启动时恢复登录态，置真会让 App 卸下整个路由，表单连同它的错误提示一起没了
+  const authenticate = async (path: string, body: object, fallbackError: string) => {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()) || fallbackError);
     }
+    const { token, user } = await response.json();
+    localStorage.setItem('currentUser', JSON.stringify(user));
+    localStorage.setItem('authToken', token);
+    setCurrentUser(user);
+    setAuthToken(token);
+    setSessionToken(token);
+    // 之后的跳转交由调用方处理，以便在有路径前缀时正常工作
   };
 
-  const register = async (username: string, email: string, password: string, phone?: string) => {
-    setIsLoading(true);
-    try {
-      const response = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          username,
-          email,
-          password,
-          phone,
-        }),
-      });
+  const login = (usernameOrEmail: string, password: string) =>
+    authenticate('/api/auth/login', { username: usernameOrEmail, password }, 'Login failed');
 
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || 'Registration failed');
-      }
-
-      const data = await response.json();
-      const { token, user } = data;
-
-      // 先清除旧的存储
-      localStorage.removeItem('currentUser');
-      localStorage.removeItem('authToken');
-
-      // 存储新的数据
-      localStorage.setItem('currentUser', JSON.stringify(user));
-      localStorage.setItem('authToken', token);
-
-      // 更新状态
-      setCurrentUser(user);
-      setAuthToken(token);
-      setSessionToken(token);
-
-      // 注册完成后的跳转交由调用方处理，兼容带有前缀的部署环境
-    } catch (error: any) {
-      throw new Error(error.message || 'Registration failed');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const register = (username: string, email: string, password: string, phone?: string) =>
+    authenticate('/api/auth/register', { username, email, password, phone }, 'Registration failed');
 
   const logout = () => {
     // 清除状态和存储

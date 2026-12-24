@@ -389,6 +389,61 @@ const tests = [
     },
   },
   {
+    name: '登录或注册失败：表单留在原处，显示服务端给的错误',
+    async run({ chrome, app }) {
+      // 与后端 http.Error 一样，错误是一段文字（替身按 JSON 序列化，多一对引号，不影响断言）
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/auth/login', status: 401, body: 'Invalid username/email or password' },
+          { urlPattern: '*/api/auth/register', status: 409, body: 'Username or email already exists' },
+        ],
+      });
+      for (const [path, fields, error] of [
+        ['login', ['username', 'password'], 'Invalid username/email or password'],
+        ['register', ['usernameReg', 'emailReg', 'passwordReg'], 'Username or email already exists'],
+      ]) {
+        await page.goto(`${app}${BASE}/${path}`);
+        await page.waitFor(`!!document.querySelector('#${fields[0]}')`, `${path} 表单渲染`);
+        for (const id of fields) {
+          await page.evaluate(`document.querySelector('#${id}').focus()`);
+          await page.send('Input.insertText', { text: id === 'emailReg' ? 'e2e@example.invalid' : 'e2e' });
+        }
+        await page.evaluate(`document.querySelector('button[type="submit"]').click()`);
+        await page.waitFor(`document.body.innerText.includes('${error}')`, `${path} 失败时显示服务端的错误`);
+        assert(await page.evaluate(`location.pathname === '${BASE}/${path}' && document.querySelector('#${fields[0]}').value === 'e2e'`),
+          `${path} 失败后应留在表单上并保留输入`);
+      }
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '注册成功即已登录：进曲库页并留在那里，不再过两秒跳回登录页',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/auth/register', body: { token: 'fresh-token', user } }],
+      });
+      await page.goto(`${app}${BASE}/register`);
+      await page.waitFor(`!!document.querySelector('#usernameReg')`, '注册表单渲染');
+      for (const [id, text] of [['usernameReg', 'e2e'], ['emailReg', 'e2e@example.invalid'], ['passwordReg', 'secret']]) {
+        await page.evaluate(`document.querySelector('#${id}').focus()`);
+        await page.send('Input.insertText', { text });
+      }
+      await page.evaluate(`document.querySelector('button[type="submit"]').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/music-library' && localStorage.getItem('authToken') === 'fresh-token'`, '注册后进入曲库页');
+      // 原来的表单在 2 秒后 navigate('/login')：用户这时可能已经去了别的页，会被拽回来
+      await page.evaluate(`[...document.querySelectorAll('a, button')].find((b) => b.innerText.trim() === 'Albums').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/albums'`, '去专辑页');
+      await sleep(2500);
+      const path = await page.evaluate('location.pathname');
+      assert(path === `${BASE}/albums`, `注册后停在专辑页，实际被带到 ${path}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
     async run({ chrome, app, fixtures, backendLog }) {
       const page = await openAsBackend(chrome, app, fixtures);

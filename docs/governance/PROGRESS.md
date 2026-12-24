@@ -3229,3 +3229,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 变异：去掉服务端解开字符串的分支，新 Go 测试失败（"字符串形式的 data 没被处理"）。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 65/65。
+
+## 批次 80：登录、注册失败时表单显示服务端的错误（2026-12-24）
+
+**问题**（T-WEB-47，P1，批次 79 之后的前端扫描发现，本批核实）：
+- `AuthContext` 的 `isLoading` 有两个用途：启动时从 localStorage 恢复登录态，以及 `login`/`register` 进行中。
+- `App` 在 `isLoading` 为真时用“Initializing System...”代替整个 `<Router>`。于是提交登录表单就卸下了表单；请求失败时表单 `catch` 里设的错误落在已卸下的组件上，回来的是一张空表单。
+- 结果：密码错了用户什么提示都看不到。`authInterceptor` 专门放过了登录接口的 401（`ownsUnauthorized`），就是要让表单处理它，但表单已经不在了。
+- 注册成功：服务端随注册返回令牌，前端随即算作已登录，`/register` 路由直接跳到曲库页；表单的“Registration successful! Please login.”从来显示不出来。它 2 秒后的 `navigate('/login')` 还会把这期间去了别的页的用户拽走。
+- `login` 与 `register` 是两份几乎一样的代码（请求、检查、存令牌、设状态）。
+
+**改动**：
+- `web/ui/src/contexts/AuthContext.tsx`：
+  - 两份合成一个 `authenticate(path, body, fallbackError)`，`login`、`register` 各一行；
+  - 不再改 `isLoading`，它只表示启动时恢复登录态；表单自己有 `isLoading` 管按钮；
+  - 删掉只把错误原样再包一层的 `try/catch` 与 `setItem` 之前多余的 `removeItem`。
+- `web/ui/src/components/auth/RegisterForm.tsx`：注册成功与登录一样 `navigate('/music-library')`；删掉显示不出来的成功提示及其状态、清空表单与 2 秒后的跳转。最终停在曲库页，与原来一样。
+
+**测试**（e2e）：
+- “登录或注册失败：表单留在原处，显示服务端给的错误”：登录 401、注册 409，表单都显示服务端的错误文字、留在原路径、保留输入。
+- “注册成功即已登录：进曲库页并留在那里，不再过两秒跳回登录页”：注册后进曲库页，随即去专辑页，2.5 秒后仍在专辑页。
+
+**验证**（本机 macOS）：
+- 旧代码回放：两个新用例放到旧的 `AuthContext.tsx`、`RegisterForm.tsx` 上都失败：
+  - 等不到登录失败的错误提示；
+  - 注册后被带到 `/1qfm/login`。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。

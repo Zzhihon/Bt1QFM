@@ -10,23 +10,16 @@ const RegisterForm: React.FC = () => {
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setMessage(null);
     setIsLoading(true);
     try {
+      // 注册成功即已登录（服务端随注册返回令牌），与登录一样进曲库页
       await register(username, email, password, phone || undefined);
-      setMessage('Registration successful! Please login.');
-      // Clear form or navigate, here we just show a message
-      setUsername('');
-      setEmail('');
-      setPassword('');
-      setPhone('');
-      setTimeout(() => navigate('/login'), 2000); // Navigate to login after a delay
+      navigate('/music-library');
     } catch (err: any) {
       setError(err.message || 'Registration failed. Please try again.');
     } finally {
@@ -95,7 +88,6 @@ const RegisterForm: React.FC = () => {
             />
           </div>
           {error && <p className="text-sm text-cyber-red text-center">{error}</p>}
-          {message && <p className="text-sm text-cyber-green text-center">{message}</p>}
           <button
             type="submit"
             disabled={isLoading}
