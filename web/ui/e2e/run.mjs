@@ -291,6 +291,26 @@ const tests = [
     },
   },
   {
+    name: '流还在准备（503 带 Retry-After）：点播时探测按间隔重试，准备好后照常播放，不提示无法播放',
+    async run({ chrome, app, backendLog, fixtureStatuses }) {
+      const path = '/streams/3/playlist.m3u8';
+      const since = backendLog.length;
+      const probes = () => backendLog.slice(since).filter((r) => r.method === 'HEAD' && r.path === path).length;
+      fixtureStatuses.set(path, 503);
+      try {
+        const page = await openPlaylistAndClickFirst(chrome, app, [LOCAL_LONG]);
+        await until(() => probes() >= 2, '收到 503 后按 Retry-After 再探测一次', 5000);
+        fixtureStatuses.delete(path); // 流准备好了
+        await page.waitFor(`${storedPlayer}.isPlaying && Math.round(${storedPlayer}.duration) === 20`, '准备好后播放本地歌 3（20 秒）');
+        assert(!(await page.evaluate(`document.body.innerText.includes('无法播放')`)), '重试期间不应提示无法播放');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      } finally {
+        fixtureStatuses.delete(path);
+      }
+    },
+  },
+  {
     name: '登出后停止出声',
     async run({ chrome, app }) {
       const page = await openResumedPlayer(chrome, app);

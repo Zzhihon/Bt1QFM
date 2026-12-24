@@ -4647,3 +4647,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `core/`、`server/` 复跑，只把测试辅助函数接到旧签名上，测试体不变。结果失败：“上线广播：userId=2 username="old-name"，应为 2 new-name”，在线成员也是旧名。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（含 `go test -race ./...`、deadcode，e2e 85/85）。改动不涉及 MySQL 仓库。
+
+## 批次 135：播放前的探测收到 503 时按 Retry-After 重试（2026-12-25）
+
+**问题**（T-WEB-68，批次 124 登记）：
+- 批次 124 起，流还在准备时后端每次请求最多等 12 秒。还不能开播就回 503，带 `Retry-After: 2`。
+- 前端 `playTrack` 的 HEAD 探测把 503 和其他失败一样处理，直接提示“无法播放《…》”。
+- 第一次点一首没缓存的网易云歌，上游下载慢于 12 秒时，用户要自己再点一次。
+
+**改动**（`web/ui/src/contexts/PlayerContext.tsx`）：
+- 探测抽成模块级的 `probeStream(url, controller)`：
+  - 收到 503 时等 `Retry-After` 秒（没有这个头时按 2 秒）再探测；
+  - 从第一次探测起最多等 `PROBE_TOTAL_MS` = 60 秒。下一次重试会超过上限时，把这次 503 原样返回，照旧提示无法播放；
+  - 其他状态码照原样返回。
+- 单次请求仍有 15 秒超时（`PROBE_TIMEOUT_MS`）。
+- 等待用 `abortableSleep`。换歌、停止播放时 `cancelLoad` 中止 controller，等待立即结束，这次加载按被取代处理，不提示。
+- **默认值说明**：60 秒是按“服务端每次等 12 秒、大约重试 4 次”定的，没有经过产品确认，改 `PROBE_TOTAL_MS` 即可调整。重试期间界面上没有“正在准备”的提示。
+
+**测试**：
+- `e2e/harness.mjs`：夹具服务器按 `statuses` 回 503 时带 `Retry-After: 1`，与后端一致，只是间隔改短。
+- 新 e2e “流还在准备（503 带 Retry-After）…”：
+  - 本地歌 3 的播放列表先回 503。点播后检查收到 503、隔一秒又探测了一次；
+  - 随后把流设为可用，检查歌曲开始播放（20 秒），也没有出现“无法播放”。
+- 换回旧的 `PlayerContext.tsx` 复跑失败：“等待超时（5000ms）：收到 503 后按 Retry-After 再探测一次”。
+- 重试中途换歌的路径没有单独写 e2e。它走现有的 `superseded` 判断：等待被中止后抛错，`catch` 里看到已被取代就直接返回。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 86/86。本批不改 Go。

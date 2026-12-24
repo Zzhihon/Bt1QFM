@@ -57,8 +57,47 @@ interface PendingLoad {
   controller: AbortController;
 }
 
-// 流地址探测（HEAD）的超时：后端首次生成网易云的流可能较慢，但连接挂住时不能让加载一直不结束
+// 流地址探测（HEAD）每次请求的超时：后端首次生成网易云的流可能较慢，但连接挂住时不能让加载一直不结束
 const PROBE_TIMEOUT_MS = 15000;
+// 流还在准备时，后端每次请求最多等 12 秒，仍不能开播就回 503 并带 Retry-After
+// （server/stream_handler.go 的 servePlaylistWhenPlayable）。按它给的间隔重试，从第一次探测起最多等这么久
+const PROBE_TOTAL_MS = 60000;
+const DEFAULT_RETRY_AFTER_S = 2;
+
+// 等 ms 毫秒；signal 中止时提前拒绝（换歌、停止播放时不再等）
+const abortableSleep = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('音频加载已取消'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+// 探测流地址：503（还在准备）时按 Retry-After 重试，其余结果原样返回；网络错误、超时与中止抛出。
+// 单次请求超时会中止整个加载（controller），与原来一样按失败处理
+async function probeStream(url: string, controller: AbortController): Promise<Response> {
+  const deadline = Date.now() + PROBE_TOTAL_MS;
+  for (;;) {
+    let probe: Response;
+    const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+    try {
+      probe = await fetch(url, { method: 'HEAD', signal: controller.signal });
+    } catch (fetchError) {
+      throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    const retryAfterMs = (Number(probe.headers.get('Retry-After')) || DEFAULT_RETRY_AFTER_S) * 1000;
+    if (probe.status !== 503 || Date.now() + retryAfterMs > deadline) return probe;
+    await abortableSleep(retryAfterMs, controller.signal);
+  }
+}
 
 // 进入房间听歌模式时保存的个人播放状态，退出时恢复；进度取播放器显示的进度（音源没挂上时元素上的 currentTime 是 0）。
 // 个人播放列表不在这里：playerState.playlist 始终就是它，听歌模式下照常增删、取回
@@ -326,15 +365,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       const playUrl = trackStreamUrl(track);
       if (!playUrl) throw new Error('无法确定播放地址：歌曲没有 ID');
-      let probe: Response;
-      const probeTimer = setTimeout(() => load.controller.abort(), PROBE_TIMEOUT_MS);
-      try {
-        probe = await fetch(playUrl, { method: 'HEAD', signal: load.controller.signal });
-      } catch (fetchError) {
-        throw new Error(`无法访问音频流: ${fetchError instanceof Error ? fetchError.message : String(fetchError)}`);
-      } finally {
-        clearTimeout(probeTimer);
-      }
+      const probe = await probeStream(playUrl, load.controller);
       if (!probe.ok) {
         throw new Error(`无法访问音频流: HLS URL不可访问: ${probe.status} ${probe.statusText}`);
       }

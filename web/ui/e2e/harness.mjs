@@ -58,7 +58,9 @@ export function serveStatic(root) {
     await sleep(Number(url.searchParams.get('delay') ?? delays.get(url.pathname) ?? 0));
     const status = url.searchParams.get('status') ?? statuses.get(url.pathname);
     if (status) {
-      res.writeHead(Number(status)).end();
+      // 与后端的 servePlaylistWhenPlayable 一样，503（流还在准备）带 Retry-After；这里取 1 秒，测试快些
+      const code = Number(status);
+      res.writeHead(code, code === 503 ? { 'Retry-After': '1' } : {}).end();
       return;
     }
     // URL 解析已消去 "..", 前缀检查再兜底
