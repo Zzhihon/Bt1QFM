@@ -98,10 +98,11 @@ const RoomChat: React.FC = () => {
     };
   }, []);
 
-  // 我的一条聊天没发出去（服务端存不下，没有广播）：原文放回输入框；已经在打下一条时不覆盖
+  // 我的一条聊天没发出去（服务端存不下，没有广播）：原文放回输入框；输入框里已经有字（正在打的下一条、
+  // 或者上一条没发出去的）时接在后面，不覆盖也不丢
   useEffect(() => {
     const restoreDraft = (event: CustomEvent<string>) => {
-      setInputValue((current) => (current.trim() ? current : event.detail));
+      setInputValue((current) => (current.trim() ? `${current}\n${event.detail}` : event.detail));
     };
     window.addEventListener('room-chat-draft', restoreDraft as EventListener);
     return () => window.removeEventListener('room-chat-draft', restoreDraft as EventListener);

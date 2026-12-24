@@ -15,6 +15,7 @@ import (
 	"Bt1QFM/core/agent"
 	"Bt1QFM/core/auth"
 	"Bt1QFM/model"
+	"Bt1QFM/repository"
 
 	"github.com/gorilla/websocket"
 )
@@ -170,7 +171,7 @@ func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordi
 }
 
 // dialChat 起一个 ChatHandler 并连上它的 /ws/chat，连接随测试结束关闭
-func dialChat(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingSearch, tune func(*ChatHandler)) *websocket.Conn {
+func dialChat(t *testing.T, llm *fakeModel, repo repository.ChatRepository, music *recordingSearch, tune func(*ChatHandler)) *websocket.Conn {
 	t.Helper()
 	tokens := auth.NewTokens("test-secret")
 	token, err := tokens.Issue(7, "erin")
@@ -327,6 +328,12 @@ func TestChatRetryReplacesTheStalledReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	readChatUntil(t, conn, "timeout")
+	// 等第一次回复的请求到了替身再重试：否则重试那次成了“第一个”流式请求，被一直卡住
+	for deadline := time.Now().Add(5 * time.Second); llm.streams.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("第一次回复的请求没有到达模型替身")
+		}
+	}
 	if err := conn.WriteJSON(model.ChatMessageRequest{Retry: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -380,5 +387,39 @@ func assertNoMoreChat(t *testing.T, conn *websocket.Conn) {
 	var msg map[string]any
 	if err := conn.ReadJSON(&msg); err == nil {
 		t.Fatalf("不应再收到消息，实际收到 %v", msg)
+	}
+}
+
+// panickyChatRepo 第一次存消息时 panic，之后照常
+type panickyChatRepo struct {
+	*memoryChatRepo
+	calls atomic.Int32
+}
+
+func (p *panickyChatRepo) CreateMessage(message *model.ChatMessage) (int64, error) {
+	if p.calls.Add(1) == 1 {
+		panic("存消息时出了意外")
+	}
+	return p.memoryChatRepo.CreateMessage(message)
+}
+
+// 回复途中 panic：只让这次回复报错，连接照常可用、下一条照常回答。
+// 批次 164 起回复在自己的协程里，没有 net/http 按连接兜底的 recover，panic 会让整个进程退出
+func TestChatReplyPanicOnlyFailsThatReply(t *testing.T) {
+	llm := &fakeModel{chunks: []string{"这次好了"}}
+	repo := &panickyChatRepo{memoryChatRepo: &memoryChatRepo{}}
+	conn := dialChat(t, llm, repo, &recordingSearch{}, nil)
+
+	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "第一句"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readChatUntil(t, conn, "error"); got.err != "Failed to get AI response" {
+		t.Fatalf("panic 的那次应收到固定的错误文案，实际 %q", got.err)
+	}
+	if err := conn.WriteJSON(model.ChatMessageRequest{Content: "第二句"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readChatUntil(t, conn, "end"); got.text != "这次好了" {
+		t.Fatalf("panic 之后下一条应照常回答，实际 %q", got.text)
 	}
 }

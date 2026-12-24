@@ -176,11 +176,11 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       isConnectingRef.current = false;
       setIsConnected(false);
       wsRef.current = null;
-      // 回复途中断线：剩下的回复不会经重连后的新连接发来（服务端只往原来的连接写，写失败就停止生成，
-      // 已生成的部分存进聊天记录），不收尾的话输入框一直禁用
+      // 回复途中断线：剩下的回复不会经重连后的新连接发来，不收尾的话输入框一直禁用。
+      // 服务端写失败也不停止生成，照样把这条回完、存进聊天记录：不提示“重新发送”，否则记录里会多一份
       if (awaitingReplyRef.current) {
         finishReply();
-        addToast({ type: 'warning', message: '与聊天助手的连接断开，这条回复没有收完，请重新发送', duration: 4000 });
+        addToast({ type: 'warning', message: '与聊天助手的连接断开，这条回复没有收完；完整的回复会存进聊天记录，重新打开聊天助手即可看到', duration: 5000 });
       }
 
       // 尝试重连，只有在有 authToken 且不在连接中时才重连

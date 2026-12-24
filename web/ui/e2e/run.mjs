@@ -1633,7 +1633,7 @@ const tests = [
     },
   },
   {
-    name: '房间聊天没发出去（notice 带着 draft）：原文放回已清空的输入框；已经在打下一条时不覆盖',
+    name: '房间聊天没发出去（notice 带着 draft）：原文放回已清空的输入框；输入框里已经有字时接在后面，不覆盖也不丢',
     async run({ chrome, app, wsSend, wsMessages }) {
       const since = wsMessages.length;
       const page = await enterRoom(chrome, app);
@@ -1656,7 +1656,8 @@ const tests = [
       wsSend(notice);
       await page.waitFor(`document.body.textContent.split('消息没有发出去').length - 1 >= 1`, '提示照样弹出');
       await sleep(200);
-      assert(await page.evaluate(`${textarea}.value === '下一条'`), `已经在打下一条时不应被覆盖，实际 ${await page.evaluate(`${textarea}.value`)}`);
+      const expected = `下一条\n${text}`;
+      assert(await page.evaluate(`${textarea}.value === ${JSON.stringify(expected)}`), `已经在打下一条时应接在后面，实际 ${await page.evaluate(`${textarea}.value`)}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

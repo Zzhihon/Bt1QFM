@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -260,13 +261,14 @@ func TestAddTrackToPlaylistKeepsOneCopy(t *testing.T) {
 		t.Fatalf("再加网易云歌曲 5 应返回 ErrAlreadyInPlaylist，实际 %v", err)
 	}
 
+	// 每个协程的标题不同：重复加进去的几份 JSON 不同，不会在有序集合里合并成一个成员，列表里看得出来
 	var wg sync.WaitGroup
 	errs := make([]error, 8)
 	for i := range errs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: 9, Title: "local-9"})
+			errs[i] = AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: 9, Title: fmt.Sprintf("local-9 #%d", i)})
 		}()
 	}
 	wg.Wait()
@@ -279,7 +281,8 @@ func TestAddTrackToPlaylistKeepsOneCopy(t *testing.T) {
 			t.Fatalf("并发加歌: %v", err)
 		}
 	}
-	if got := fmt.Sprint(playlistTitles(t, ctx, userID)); added != 1 || got != "[local-5 netease-5 local-9]" {
-		t.Fatalf("并发加同一首应只成功一次、列表为 [local-5 netease-5 local-9]，实际成功 %d 次、列表 %s", added, got)
+	titles := playlistTitles(t, ctx, userID)
+	if added != 1 || len(titles) != 3 || !strings.HasPrefix(titles[2], "local-9 #") {
+		t.Fatalf("并发加同一首应只成功一次、列表为 local-5、netease-5 与一份 local-9，实际成功 %d 次、列表 %q", added, titles)
 	}
 }

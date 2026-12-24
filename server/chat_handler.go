@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -213,6 +214,9 @@ func readChatRequests(conn *websocket.Conn, out *chatConn, userID int64, request
 			continue
 		}
 		requests <- req
+		// 主循环取消上一次回复、等它退出期间这里阻塞着，pong 没人处理；读超时从交出去之后重新算，
+		// 否则那次回复正处在搜歌这类取消不掉的阶段时，下一次读会因为超时直接失败、断开连接
+		conn.SetReadDeadline(time.Now().Add(pongWait))
 	}
 }
 
@@ -249,6 +253,13 @@ func (h *ChatHandler) nextTurn(conn *chatConn, session *model.ChatSession, userI
 	go func() {
 		defer close(next.done)
 		defer cancel(nil)
+		// 回复跑在自己的协程里，没有 net/http 按连接兜底的 recover：panic 只让这次回复报错，不让整个进程退出
+		defer func() {
+			if p := recover(); p != nil {
+				logger.Error("回复时 panic", logger.Int64("userID", userID), logger.Any("panic", p), logger.String("stack", string(debug.Stack())))
+				conn.sendError("Failed to get AI response")
+			}
+		}()
 		next.cutOff = h.handleChatMessage(ctx, conn, session, userID, next)
 	}()
 	return next
