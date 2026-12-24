@@ -226,6 +226,9 @@ export async function launchChrome(profileDir) {
   const args = [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
     '--mute-audio', '--autoplay-policy=no-user-gesture-required',
+    // 页面默认按桌面端宽度渲染：不指定时视口只有 756px，低于 md 断点（768px），房间页渲染的是移动端布局；
+    // 要测移动端的用例自己用 Emulation.setDeviceMetricsOverride 改宽度
+    '--window-size=1280,900',
     `--user-data-dir=${profileDir}`, '--remote-debugging-pipe',
   ];
   // GitHub Actions 的 Ubuntu 镜像限制非特权用户命名空间，Chrome 沙箱起不来；页面只加载本机夹具

@@ -188,18 +188,18 @@ async function enterRoom(chrome, app, { asOwner = true, saved, roomPlaylist, res
   return page;
 }
 
-// 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
-// 切换只走 HTTP（批次 59 起不再另发 WebSocket 的 mode_sync）；等到服务端确认、按钮显示"听歌模式"为止
+// 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点模式按钮（title 为“切换到一起听模式”）。
+// 切换只走 HTTP（批次 59 起不再另发 WebSocket 的 mode_sync）；等到服务端确认、按钮的 title 变成“切换到聊天模式”为止
 // saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
 async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
   const since = wsMessages.length;
   const page = await enterRoom(chrome, app, { asOwner, saved, roomPlaylist, responses });
   if (!asOwner) {
-    const toggle = `document.querySelector('button[title="聊天模式"]')`;
+    const toggle = `document.querySelector('button[title="切换到一起听模式"]')`;
     await page.waitFor(`!!${toggle}`, '模式切换按钮渲染');
     await page.evaluate(`${toggle}.click()`);
   }
-  await page.waitFor(`!!document.querySelector('button[title="听歌模式"]')`, '切到听歌模式');
+  await page.waitFor(`!!document.querySelector('button[title="切换到聊天模式"]')`, '切到听歌模式');
   assert(postedModes(page).at(-1) === 'listen', `应经 HTTP 切到听歌模式，实际 ${JSON.stringify(postedModes(page))}`);
   assert(sentOfType(wsMessages.slice(since), 'mode_sync').length === 0, '切换模式不应再经 WebSocket 发 mode_sync');
   return page;
@@ -939,6 +939,44 @@ const tests = [
     },
   },
   {
+    name: '房间页只渲染当前宽度的布局：桌面端与移动端各只取一次聊天记录，一条聊天消息只显示一次；窗口变窄后换成移动端的标签页',
+    async run({ chrome, app, wsSend, openSockets }) {
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const historyFetches = (page) => page.requests.filter((r) => r.url.includes(`/api/rooms/${ROOM_ID}/messages`)).length;
+      // textContent 连 CSS 藏起来的元素也算：原来移动端那棵也挂着，消息在两份 RoomChat 里各有一份
+      const shown = (text) => `document.body.textContent.split('${text}').length - 1`;
+      // 移动端的标签页里有一个只写着“聊天”的按钮，桌面端没有（桌面端的“聊天”是标题，按钮是“聊天模式”）
+      const mobileTabs = `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '聊天')`;
+      for (const [width, mobile] of [[1280, false], [390, true]]) {
+        const page = await chrome.newPage({ blockedUrls, responses: roomResponses(), initScript: loggedIn('') });
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile });
+        await page.goto(`${app}${BASE}/room`);
+        const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
+        await page.waitFor(`!!${input}`, '加入房间表单渲染');
+        await page.evaluate(`${input}.focus()`);
+        await page.send('Input.insertText', { text: ROOM_ID });
+        await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+        await until(() => openSockets().filter(isRoom).length === 1, `${width}px：进房后连着一条房间连接`);
+        await page.waitFor(`!!document.querySelector('textarea[placeholder="发送消息..."]')`, `${width}px：聊天框渲染`);
+        await sleep(300);
+        assert(historyFetches(page) === 1, `${width}px：应只取一次聊天记录，实际 ${historyFetches(page)} 次`);
+        const text = `hello-${width}`;
+        wsSend({ type: 'chat', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { content: text } });
+        await page.waitFor(`${shown(text)} > 0`, `${width}px：显示聊天消息`);
+        await sleep(200);
+        assert(await page.evaluate(`${shown(text)} === 1`), `${width}px：一条聊天消息应只出现一次，实际 ${await page.evaluate(shown(text))} 次`);
+        if (!mobile) {
+          // 窗口变窄：换成移动端的标签页
+          await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+          await page.waitFor(mobileTabs, '变窄后显示移动端的聊天、歌单、成员标签');
+        }
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+        await until(() => openSockets().filter(isRoom).length === 0, '关页后房间连接断开');
+      }
+    },
+  },
+  {
     name: '房间里我的权限变了（授权、收回、成为房主）：歌单的操作立即按新权限显示；断线期间错过的授权按重连后的成员快照补上',
     async run({ chrome, app, wsMessages, wsSend, closeSockets, openSockets }) {
       // 重连后取的成员快照：granted 之后我有切歌权限
@@ -1246,7 +1284,7 @@ const tests = [
       const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [personal] };
       const page = await openListeningRoom(chrome, app, wsMessages, { saved });
       const since = wsMessages.length;
-      await page.evaluate(`document.querySelector('button[title="听歌模式"]').click()`);
+      await page.evaluate(`document.querySelector('button[title="切换到聊天模式"]').click()`);
       await until(() => postedModes(page).at(-1) === 'chat', '房主切回聊天模式');
       await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'personal-long'`, '恢复房主的个人歌');
 
@@ -1377,10 +1415,10 @@ const tests = [
       await until(() => openSockets().some((path) => path.startsWith(`/ws/room/${ROOM_ID}`)), '连上房间的 WebSocket');
       await sleep(800);
       assert(postedModes(page).length === 0, `服务端注册连接之前不应切换模式，实际 ${JSON.stringify(postedModes(page))}`);
-      assert(await page.evaluate(`!!document.querySelector('button[title="聊天模式"]')`), '注册之前仍是聊天模式');
+      assert(await page.evaluate(`!!document.querySelector('button[title="切换到一起听模式"]')`), '注册之前仍是聊天模式');
 
       wsSend(connectedMessage());
-      await page.waitFor(`!!document.querySelector('button[title="听歌模式"]')`, '注册之后自动切到听歌模式');
+      await page.waitFor(`!!document.querySelector('button[title="切换到聊天模式"]')`, '注册之后自动切到听歌模式');
       assert(JSON.stringify(postedModes(page)) === '["listen"]', `应只经 HTTP 切换一次，实际 ${JSON.stringify(postedModes(page))}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
@@ -1760,7 +1798,7 @@ const tests = [
           data: { songId: '2', songName: 'room-netease', artist: 'e2e', cover: '', duration: 30000, hlsUrl: path, position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
         });
         await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'room-netease'`, '开始加载房间歌曲');
-        await page.evaluate(`document.querySelector('button[title="听歌模式"]').click()`);
+        await page.evaluate(`document.querySelector('button[title="切换到聊天模式"]').click()`);
         await page.waitFor(`${storedPlayer}.currentTrack?.title === 'personal-long'`, '切回聊天模式，恢复个人歌曲');
         await sleep(4500); // 越过房间歌曲的加载：探测与 playlist 请求各慢 1.5 秒
         const s = await page.evaluate(storedPlayer);

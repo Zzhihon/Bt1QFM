@@ -10,6 +10,7 @@ import RoomCreate from './RoomCreate';
 import RoomJoin from './RoomJoin';
 import MyRoomList from './MyRoomList';
 import ConnectionStatusIndicator from '../common/ConnectionStatusIndicator';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import {
   Users,
   Music2,
@@ -21,6 +22,51 @@ import {
   Headphones,
   MessageCircle,
 } from 'lucide-react';
+
+// 房间的同步状态、模式切换与离开按钮：移动端信息栏与桌面端聊天标题栏共用一份，compact 是移动端的紧凑样式。
+// 按钮的 title 写点了会怎样（切换到哪个模式），按钮上的字写现在是什么模式
+const RoomActions: React.FC<{
+  compact?: boolean;
+  listening: boolean;
+  syncing: boolean;
+  onSwitchMode: () => void;
+  onLeave: () => void;
+}> = ({ compact = false, listening, syncing, onSwitchMode, onLeave }) => (
+  <div className="flex items-center space-x-2 flex-shrink-0">
+    {/* 同步状态指示 - 只在同步时显示，平时不显示避免闪烁 */}
+    {syncing && (
+      <div className="flex items-center space-x-1 px-2 py-1 rounded-lg text-xs bg-yellow-500/20 text-yellow-400">
+        <div className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" />
+        <span className={compact ? 'hidden sm:inline' : undefined}>同步中</span>
+      </div>
+    )}
+
+    {/* 模式切换 */}
+    <button
+      onClick={onSwitchMode}
+      className={`flex items-center rounded-lg transition-colors ${compact ? 'space-x-1 px-2 py-1' : 'space-x-1.5 px-2.5 py-1.5'} ${
+        listening
+          ? 'bg-cyber-primary/20 text-cyber-primary'
+          : 'bg-cyber-secondary/10 text-cyber-secondary hover:text-cyber-primary'
+      }`}
+      title={listening ? '切换到聊天模式' : '切换到一起听模式'}
+    >
+      {listening ? <Headphones className="w-4 h-4" /> : <MessageCircle className="w-4 h-4" />}
+      <span className={compact ? 'text-xs' : 'text-xs font-medium'}>
+        {listening ? '一起听' : compact ? '聊天' : '聊天模式'}
+      </span>
+    </button>
+
+    {/* 离开房间 */}
+    <button
+      onClick={onLeave}
+      className="p-1.5 rounded-lg text-cyber-secondary hover:text-red-400 hover:bg-red-500/10 transition-colors"
+      title="离开房间"
+    >
+      <LogOut className="w-4 h-4" />
+    </button>
+  </div>
+);
 
 const RoomView: React.FC = () => {
   useAuth();
@@ -42,6 +88,9 @@ const RoomView: React.FC = () => {
     requestMasterPlayback,
   } = useRoom();
 
+  const isDesktop = useMediaQuery('(min-width: 768px)'); // Tailwind 的 md 断点
+  const listening = myMember?.mode === 'listen';
+  const syncing = listening && !isOwner && isSyncing;
   const [leftTab, setLeftTab] = useState<'playlist' | 'members'>('playlist');
   const [mobileTab, setMobileTab] = useState<'chat' | 'playlist' | 'members'>('chat'); // 移动端当前标签
   const [copied, setCopied] = useState(false);
@@ -93,7 +142,7 @@ const RoomView: React.FC = () => {
 
   // 切换模式
   const handleSwitchMode = async () => {
-    const newMode = myMember?.mode === 'listen' ? 'chat' : 'listen';
+    const newMode = listening ? 'chat' : 'listen';
     if (!(await switchMode(newMode))) return;
 
     // 如果切换到听歌模式且不是房主，请求房主当前播放状态
@@ -153,139 +202,114 @@ const RoomView: React.FC = () => {
         </div>
       )}
 
-      {/* 移动端顶部信息栏 */}
-      <div className="md:hidden flex-shrink-0 p-3 border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2 flex-1 min-w-0">
-            {/* 连接状态 - 使用新组件 */}
-            <ConnectionStatusIndicator className="flex-shrink-0" />
-            {/* 房间名称 */}
-            <h2 className="text-sm font-semibold text-cyber-text truncate">{currentRoom.name}</h2>
-            {/* 房主标识 */}
-            {isOwner && (
-              <span className="px-1.5 py-0.5 rounded text-[10px] bg-cyber-primary/20 text-cyber-primary flex-shrink-0">房主</span>
-            )}
-          </div>
-
-          <div className="flex items-center space-x-2 flex-shrink-0">
-            {/* 同步状态指示 - 只在同步时显示，平时不显示避免闪烁 */}
-            {myMember?.mode === 'listen' && !isOwner && isSyncing && (
-              <div className="flex items-center space-x-1 px-2 py-1 rounded-lg text-xs bg-yellow-500/20 text-yellow-400">
-                <div className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" />
-                <span className="hidden sm:inline">同步中</span>
+      {/* 只渲染当前宽度的布局：两棵都挂载时，CSS 藏起的那棵也取一次聊天记录、多听一份聊天消息 */}
+      {isDesktop ? (
+        <>
+          {/* 桌面端：主内容区域 - 左右分栏 */}
+          <div className="flex flex-1 overflow-hidden">
+            {/* 左侧面板 - 房间信息 + 歌单/成员 */}
+            <div className="w-72 flex-shrink-0 border-r border-cyber-secondary/20 flex flex-col bg-cyber-bg-darker/30">
+              {/* 房间信息 - 固定在顶部 */}
+              <div className="flex-shrink-0 p-3 border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
+                <div className="flex items-center space-x-2 mb-2">
+                  {/* 连接状态 - 使用新组件 */}
+                  <ConnectionStatusIndicator />
+                  {/* 房间名称 */}
+                  <h2 className="text-sm font-semibold text-cyber-text truncate flex-1">{currentRoom.name}</h2>
+                  {/* 房主标识 */}
+                  {isOwner && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-cyber-primary/20 text-cyber-primary">房主</span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-xs text-cyber-secondary/70">
+                  <button
+                    onClick={handleCopyRoomId}
+                    className="flex items-center space-x-1 hover:text-cyber-primary transition-colors"
+                  >
+                    <span>#{currentRoom.id}</span>
+                    {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                  <span>{members.length} 人在线</span>
+                </div>
               </div>
-            )}
 
-            {/* 模式切换 */}
-            <button
-              onClick={handleSwitchMode}
-              className={`flex items-center space-x-1 px-2 py-1 rounded-lg transition-colors ${
-                myMember?.mode === 'listen'
-                  ? 'bg-cyber-primary/20 text-cyber-primary'
-                  : 'bg-cyber-secondary/10 text-cyber-secondary hover:text-cyber-primary'
-              }`}
-              title={myMember?.mode === 'listen' ? '听歌模式' : '聊天模式'}
-            >
-              {myMember?.mode === 'listen' ? (
-                <>
-                  <Headphones className="w-4 h-4" />
-                  <span className="text-xs">一起听</span>
-                </>
-              ) : (
-                <>
-                  <MessageCircle className="w-4 h-4" />
-                  <span className="text-xs">聊天</span>
-                </>
-              )}
-            </button>
+              {/* 左侧标签切换 */}
+              <div className="flex-shrink-0 flex border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
+                <button
+                  onClick={() => setLeftTab('playlist')}
+                  className={`flex-1 py-2 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
+                    leftTab === 'playlist'
+                      ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
+                      : 'text-cyber-secondary/70 hover:text-cyber-text'
+                  }`}
+                >
+                  <Music2 className="w-4 h-4" />
+                  <span>歌单</span>
+                  <span className="text-xs opacity-60">({playlist.length})</span>
+                </button>
+                <button
+                  onClick={() => setLeftTab('members')}
+                  className={`flex-1 py-2 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
+                    leftTab === 'members'
+                      ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
+                      : 'text-cyber-secondary/70 hover:text-cyber-text'
+                  }`}
+                >
+                  <Users className="w-4 h-4" />
+                  <span>成员</span>
+                  <span className="text-xs opacity-60">({members.length})</span>
+                </button>
+              </div>
 
-            {/* 离开房间 */}
-            <button
-              onClick={() => setShowLeaveConfirm(true)}
-              className="p-1.5 rounded-lg text-cyber-secondary hover:text-red-400 hover:bg-red-500/10 transition-colors"
-              title="离开房间"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* 房间号和在线人数 */}
-        <div className="flex items-center justify-between text-xs text-cyber-secondary/70 mt-2">
-          <button
-            onClick={handleCopyRoomId}
-            className="flex items-center space-x-1 hover:text-cyber-primary transition-colors"
-          >
-            <span>#{currentRoom.id}</span>
-            {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-          </button>
-          <span>{members.length} 人在线</span>
-        </div>
-      </div>
-
-      {/* 移动端标签切换 */}
-      <div className="md:hidden flex-shrink-0 flex border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
-        <button
-          onClick={() => setMobileTab('chat')}
-          className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
-            mobileTab === 'chat'
-              ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
-              : 'text-cyber-secondary/70'
-          }`}
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span>聊天</span>
-        </button>
-        <button
-          onClick={() => setMobileTab('playlist')}
-          className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
-            mobileTab === 'playlist'
-              ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
-              : 'text-cyber-secondary/70'
-          }`}
-        >
-          <Music2 className="w-4 h-4" />
-          <span>歌单</span>
-          <span className="text-xs opacity-60">({playlist.length})</span>
-        </button>
-        <button
-          onClick={() => setMobileTab('members')}
-          className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
-            mobileTab === 'members'
-              ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
-              : 'text-cyber-secondary/70'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>成员</span>
-          <span className="text-xs opacity-60">({members.length})</span>
-        </button>
-      </div>
-
-      {/* 移动端内容区域 */}
-      <div className="md:hidden flex-1 overflow-hidden">
-        {mobileTab === 'chat' && <RoomChat />}
-        {mobileTab === 'playlist' && <RoomPlaylist />}
-        {mobileTab === 'members' && <RoomMembers />}
-      </div>
-
-      {/* 桌面端：主内容区域 - 左右分栏 */}
-      <div className="hidden md:flex flex-1 overflow-hidden">
-        {/* 左侧面板 - 房间信息 + 歌单/成员 */}
-        <div className="w-72 flex-shrink-0 border-r border-cyber-secondary/20 flex flex-col bg-cyber-bg-darker/30">
-          {/* 房间信息 - 固定在顶部 */}
-          <div className="flex-shrink-0 p-3 border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
-            <div className="flex items-center space-x-2 mb-2">
-              {/* 连接状态 - 使用新组件 */}
-              <ConnectionStatusIndicator />
-              {/* 房间名称 */}
-              <h2 className="text-sm font-semibold text-cyber-text truncate flex-1">{currentRoom.name}</h2>
-              {/* 房主标识 */}
-              {isOwner && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] bg-cyber-primary/20 text-cyber-primary">房主</span>
-              )}
+              {/* 左侧内容 - 可滚动 */}
+              <div className="flex-1 overflow-y-auto">
+                {leftTab === 'playlist' && <RoomPlaylist />}
+                {leftTab === 'members' && <RoomMembers />}
+              </div>
             </div>
-            <div className="flex items-center justify-between text-xs text-cyber-secondary/70">
+
+            {/* 右侧面板 - 聊天 */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {/* 聊天标题栏 - 固定在顶部，包含操作按钮 */}
+              <div className="flex-shrink-0 px-4 py-2 border-b border-cyber-secondary/20 bg-cyber-bg-darker/30">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <MessageSquare className="w-4 h-4 text-cyber-primary" />
+                    <span className="text-sm font-medium text-cyber-text">聊天</span>
+                  </div>
+
+                  <RoomActions listening={listening} syncing={syncing} onSwitchMode={handleSwitchMode} onLeave={() => setShowLeaveConfirm(true)} />
+                </div>
+              </div>
+
+              {/* 聊天内容 - 可滚动 */}
+              <div className="flex-1 overflow-hidden">
+                <RoomChat />
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* 移动端顶部信息栏 */}
+          <div className="flex-shrink-0 p-3 border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2 flex-1 min-w-0">
+                {/* 连接状态 - 使用新组件 */}
+                <ConnectionStatusIndicator className="flex-shrink-0" />
+                {/* 房间名称 */}
+                <h2 className="text-sm font-semibold text-cyber-text truncate">{currentRoom.name}</h2>
+                {/* 房主标识 */}
+                {isOwner && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] bg-cyber-primary/20 text-cyber-primary flex-shrink-0">房主</span>
+                )}
+              </div>
+
+              <RoomActions compact listening={listening} syncing={syncing} onSwitchMode={handleSwitchMode} onLeave={() => setShowLeaveConfirm(true)} />
+            </div>
+
+            {/* 房间号和在线人数 */}
+            <div className="flex items-center justify-between text-xs text-cyber-secondary/70 mt-2">
               <button
                 onClick={handleCopyRoomId}
                 className="flex items-center space-x-1 hover:text-cyber-primary transition-colors"
@@ -297,14 +321,25 @@ const RoomView: React.FC = () => {
             </div>
           </div>
 
-          {/* 左侧标签切换 */}
+          {/* 移动端标签切换 */}
           <div className="flex-shrink-0 flex border-b border-cyber-secondary/20 bg-cyber-bg-darker/50">
             <button
-              onClick={() => setLeftTab('playlist')}
-              className={`flex-1 py-2 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
-                leftTab === 'playlist'
+              onClick={() => setMobileTab('chat')}
+              className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
+                mobileTab === 'chat'
                   ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
-                  : 'text-cyber-secondary/70 hover:text-cyber-text'
+                  : 'text-cyber-secondary/70'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>聊天</span>
+            </button>
+            <button
+              onClick={() => setMobileTab('playlist')}
+              className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
+                mobileTab === 'playlist'
+                  ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
+                  : 'text-cyber-secondary/70'
               }`}
             >
               <Music2 className="w-4 h-4" />
@@ -312,11 +347,11 @@ const RoomView: React.FC = () => {
               <span className="text-xs opacity-60">({playlist.length})</span>
             </button>
             <button
-              onClick={() => setLeftTab('members')}
-              className={`flex-1 py-2 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
-                leftTab === 'members'
+              onClick={() => setMobileTab('members')}
+              className={`flex-1 py-2.5 flex items-center justify-center space-x-1.5 text-sm font-medium transition-colors ${
+                mobileTab === 'members'
                   ? 'text-cyber-primary border-b-2 border-cyber-primary bg-cyber-primary/5'
-                  : 'text-cyber-secondary/70 hover:text-cyber-text'
+                  : 'text-cyber-secondary/70'
               }`}
             >
               <Users className="w-4 h-4" />
@@ -325,73 +360,14 @@ const RoomView: React.FC = () => {
             </button>
           </div>
 
-          {/* 左侧内容 - 可滚动 */}
-          <div className="flex-1 overflow-y-auto">
-            {leftTab === 'playlist' && <RoomPlaylist />}
-            {leftTab === 'members' && <RoomMembers />}
-          </div>
-        </div>
-
-        {/* 右侧面板 - 聊天 */}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* 聊天标题栏 - 固定在顶部，包含操作按钮 */}
-          <div className="flex-shrink-0 px-4 py-2 border-b border-cyber-secondary/20 bg-cyber-bg-darker/30">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <MessageSquare className="w-4 h-4 text-cyber-primary" />
-                <span className="text-sm font-medium text-cyber-text">聊天</span>
-              </div>
-
-              <div className="flex items-center space-x-2">
-                {/* 同步状态指示 - 只在同步时显示，平时不显示避免闪烁 */}
-                {myMember?.mode === 'listen' && !isOwner && isSyncing && (
-                  <div className="flex items-center space-x-1 px-2 py-1 rounded-lg text-xs bg-yellow-500/20 text-yellow-400">
-                    <div className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse" />
-                    <span>同步中</span>
-                  </div>
-                )}
-
-                {/* 模式切换 */}
-                <button
-                  onClick={handleSwitchMode}
-                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg transition-colors ${
-                    myMember?.mode === 'listen'
-                      ? 'bg-cyber-primary/20 text-cyber-primary'
-                      : 'bg-cyber-secondary/10 text-cyber-secondary hover:text-cyber-primary'
-                  }`}
-                  title={myMember?.mode === 'listen' ? '切换到聊天模式' : '切换到一起听模式'}
-                >
-                  {myMember?.mode === 'listen' ? (
-                    <>
-                      <Headphones className="w-4 h-4" />
-                      <span className="text-xs font-medium">一起听</span>
-                    </>
-                  ) : (
-                    <>
-                      <MessageCircle className="w-4 h-4" />
-                      <span className="text-xs font-medium">聊天模式</span>
-                    </>
-                  )}
-                </button>
-
-                {/* 离开房间 */}
-                <button
-                  onClick={() => setShowLeaveConfirm(true)}
-                  className="p-1.5 rounded-lg text-cyber-secondary hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                  title="离开房间"
-                >
-                  <LogOut className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 聊天内容 - 可滚动 */}
+          {/* 移动端内容区域 */}
           <div className="flex-1 overflow-hidden">
-            <RoomChat />
+            {mobileTab === 'chat' && <RoomChat />}
+            {mobileTab === 'playlist' && <RoomPlaylist />}
+            {mobileTab === 'members' && <RoomMembers />}
           </div>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* 加载遮罩 */}
       {isLoading && (
