@@ -1,8 +1,10 @@
 package netease
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -71,11 +73,38 @@ func (c *Client) getJSON(acc access, path string, query url.Values, out any) err
 	}
 	defer resp.Body.Close()
 
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("%s 返回 HTTP %d", path, resp.StatusCode)
-		}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("读取 %s 响应失败: %w", path, err)
+	}
+	if err := upstreamFailure(path, resp.StatusCode, body); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(body, out); err != nil {
 		return fmt.Errorf("解析 %s 响应失败: %w", path, err)
 	}
 	return nil
+}
+
+// upstreamFailure 检查代理是否报告了失败：HTTP 状态不是 200，或响应里的业务码 code 不是 200
+// （代理把网易云的业务码同时放进 HTTP 状态与响应体，限流、风控时是 -460、405 等）。
+// 原来只在响应解析不了时看 HTTP 状态：失败的响应也是 JSON，解析成功后字段全空，
+// 搜索、用户歌单、歌单详情把它当成“没有结果”，前端提示“没有找到”，不提示失败
+func upstreamFailure(path string, status int, body []byte) error {
+	var reply struct {
+		Code    *int   `json:"code"`
+		Msg     string `json:"msg"`
+		Message string `json:"message"`
+	}
+	// 只为读出业务码：响应不是对象（或不是 JSON）时 code 为空，按 HTTP 状态判断，解析失败由调用方报告
+	_ = json.Unmarshal(body, &reply)
+	failed := status != http.StatusOK || reply.Code != nil && *reply.Code != http.StatusOK
+	if !failed {
+		return nil
+	}
+	code := status
+	if reply.Code != nil {
+		code = *reply.Code
+	}
+	return fmt.Errorf("%s 返回失败: HTTP %d, code %d, %s", path, status, code, cmp.Or(reply.Msg, reply.Message))
 }

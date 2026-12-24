@@ -325,3 +325,44 @@ func TestUpstreamFailureDoesNotLeakTheProxyAddress(t *testing.T) {
 		}
 	}
 }
+
+// 代理报告失败（限流、风控时 HTTP 200 而业务码是 -460；或 HTTP 状态本身出错）时，每个接口都按失败回应。
+// 原来只在响应解析不了时看 HTTP 状态：失败的响应也是 JSON，字段全空，搜索回“成功、0 首”（前端提示没有找到），
+// 用户歌单、昵称查询回 success 带着错误体，单首详情回“没有这首歌”
+func TestUpstreamRefusalIsAFailureNotAnEmptyResult(t *testing.T) {
+	const refusal = `{"code":-460,"msg":"Cheating"}`
+	refusing := func(status int) *netease.Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			w.Write([]byte(refusal))
+		}))
+		t.Cleanup(srv.Close)
+		return netease.NewClient(srv.URL, "")
+	}
+	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
+		h := newNeteaseHandler(refusing(status))
+
+		rec := serve(h.search, "/api/netease/search?q=x")
+		var resp searchResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Success || resp.Error != "搜索失败，请稍后再试" {
+			t.Errorf("HTTP %d 搜索：%d %s，want success=false 与失败提示", status, rec.Code, rec.Body)
+		}
+		for _, tc := range []struct {
+			handler http.HandlerFunc
+			target  string
+		}{
+			{h.userPlaylists, "/api/netease/user/playlist?uid=1"},
+			{h.userIDs, "/api/netease/get/userids?nicknames=a"},
+			{h.playlistDetail, "/api/netease/playlist/detail?id=1"},
+			{h.songDetail, "/api/netease/song/detail?ids=1"},
+			{h.songDetails, "/api/netease/song/details?ids=1,2"},
+			{h.dynamicCover, "/api/netease/song/dynamic/cover?id=1"},
+			{h.lyric, "/api/netease/lyric/new?id=1"},
+		} {
+			if rec := serve(tc.handler, tc.target); rec.Code != http.StatusInternalServerError {
+				t.Errorf("HTTP %d %s：%d %s，want 500", status, tc.target, rec.Code, rec.Body)
+			}
+		}
+	}
+}

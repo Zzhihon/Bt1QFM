@@ -23,16 +23,12 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 		Data []struct {
 			URL string `json:"url"`
 		} `json:"data"`
-		Code int    `json:"code"`
-		Msg  string `json:"msg,omitempty"`
 	}
 	query := url.Values{"id": {songID}, "level": {"lossless"}}
 	if err := c.getJSON(asPCAccount, "/song/url/v1", query, &result); err != nil {
 		return "", err
 	}
 	switch {
-	case result.Code != 200:
-		return "", fmt.Errorf("API返回错误: %s (code: %d)", result.Msg, result.Code)
 	case len(result.Data) == 0:
 		return "", fmt.Errorf("未找到歌曲数据")
 	case result.Data[0].URL == "":
@@ -83,13 +79,14 @@ func (c *Client) RecordSong(songID, fileURL string) error {
 	return nil
 }
 
-// GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。没有这首歌时返回 ErrSongNotFound
+// GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。
+// 代理正常应答、没有这首歌时返回 ErrSongNotFound；代理报告失败（限流等）是普通错误，不算没有这首歌
 func (c *Client) GetSongDetail(ids string) (*model.NeteaseSong, error) {
-	songs, code, err := c.songDetail(ids)
+	songs, err := c.songDetail(ids)
 	if err != nil {
 		return nil, err
 	}
-	if code != 200 || len(songs) == 0 {
+	if len(songs) == 0 {
 		return nil, ErrSongNotFound
 	}
 	return &songs[0], nil
@@ -101,24 +98,16 @@ func (c *Client) GetSongDetails(ids []int64) ([]model.NeteaseSong, error) {
 	for i, id := range ids {
 		parts[i] = strconv.FormatInt(id, 10)
 	}
-	songs, code, err := c.songDetail(strings.Join(parts, ","))
-	if err != nil {
-		return nil, err
-	}
-	if code != 200 {
-		return nil, fmt.Errorf("song/detail 返回 code %d", code)
-	}
-	return songs, nil
+	return c.songDetail(strings.Join(parts, ","))
 }
 
-// songDetail 请求上游 /song/detail（ids 逗号分隔），返回歌曲与上游的 code
-func (c *Client) songDetail(ids string) ([]model.NeteaseSong, int, error) {
+// songDetail 请求上游 /song/detail（ids 逗号分隔），返回其中的歌曲
+func (c *Client) songDetail(ids string) ([]model.NeteaseSong, error) {
 	var result struct {
 		Songs []model.NeteaseSong `json:"songs"`
-		Code  int                 `json:"code"`
 	}
 	err := c.getJSON(asAccount, "/song/detail", url.Values{"ids": {ids}}, &result)
-	return result.Songs, result.Code, err
+	return result.Songs, err
 }
 
 // SearchSongs 搜索歌曲
@@ -227,17 +216,12 @@ func (c *Client) SearchSongCards(keyword string, limit int) ([]model.SongCard, e
 // GetDynamicCover 获取歌曲动态封面的视频地址；歌曲没有动态封面时返回空串
 func (c *Client) GetDynamicCover(songID string) (string, error) {
 	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    struct {
+		Data struct {
 			VideoPlayURL string `json:"videoPlayUrl"`
 		} `json:"data"`
 	}
 	if err := c.getJSON(asAccount, "/song/dynamic/cover", url.Values{"id": {songID}}, &result); err != nil {
 		return "", err
-	}
-	if result.Code != 200 {
-		return "", fmt.Errorf("API返回错误: %s (code: %d)", result.Message, result.Code)
 	}
 	return result.Data.VideoPlayURL, nil
 }

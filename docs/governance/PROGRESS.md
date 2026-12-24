@@ -4828,3 +4828,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `track_handlers.go`、`cover_image.go` 复跑失败：曲库上传读了 127 MB、回 400；封面上传读了 27 MB、回 400；满额音频带封面回 413。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
+
+## 批次 143：网易云代理报告失败时按失败处理（T-REL-34）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，已复现）：`core/netease` 的 `getJSON` 只在响应解析不了时才看 HTTP 状态。代理的失败响应也是 JSON（限流、风控时 HTTP 200，业务码 -460；或 HTTP 502 带同样的体），解析成功后字段全空：
+- 搜索回 `{success: true, data: []}`，前端提示没有找到，不提示失败；
+- 用户歌单、昵称查询回 `success: true`，`data` 是代理的错误体；
+- 单首详情回“没有这首歌”（`{success: false, data: null}`）。
+业务码检查散在 `GetSongURL`、`GetDynamicCover`、`GetLyric`、`songDetail` 的调用方四处，搜索、歌单、用户查询没有。
+
+**改动**：
+- `getJSON` 读完响应后先经 `upstreamFailure` 检查：HTTP 状态或响应里的 `code` 不是 200 都返回错误（带路径、状态、业务码与 `msg`/`message`），再解析。响应不是对象时只看 HTTP 状态。
+- 删掉四处各自的业务码检查与只为它存在的 `Code`/`Msg` 字段（`LyricResponse.Code` 原样转发给前端，保留）。`songDetail` 不再返回业务码。
+- `GetSongDetail` 只在代理正常应答、没有这首歌时返回 `ErrSongNotFound`；代理报告失败是普通错误，`/api/netease/song/detail` 回 500，与批量详情一致。前端不调用单首详情接口。
+- 前端：搜索失败显示服务端的“搜索失败，请稍后再试”；绑定账号查不到 UID 的提示不变（原来拿到错误体里没有这个昵称，现在请求失败，两条路径都返回 null）。
+
+**测试**：新增 `TestUpstreamRefusalIsAFailureNotAnEmptyResult`。代理分别以 HTTP 200 与 502 回 `{"code":-460,"msg":"Cheating"}`，搜索应回失败提示，其余 7 个接口应回 500。
+- 换回旧的 `client.go`、`song.go`、`lyric.go` 复跑失败 8 处：两种状态下搜索都回成功 0 首；用户歌单、昵称查询回 200 且带错误体；单首详情回 200“没有这首歌”。
+- 原有的 netease 测试（业务码 -460 的批量详情回 500、歌词失败保持结构）不改照样通过。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。

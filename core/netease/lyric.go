@@ -1,9 +1,6 @@
 package netease
 
-import (
-	"fmt"
-	"net/url"
-)
+import "net/url"
 
 // LyricUser 歌词贡献者信息
 type LyricUser struct {
@@ -43,9 +40,6 @@ func (c *Client) GetLyric(songID string) (*LyricResponse, error) {
 	var lyric LyricResponse
 	if err := c.getJSON(anonymous, "/lyric/new", url.Values{"id": {songID}}, &lyric); err != nil {
 		return nil, err
-	}
-	if lyric.Code != 200 {
-		return nil, fmt.Errorf("歌词API返回错误: code=%d", lyric.Code)
 	}
 	return &lyric, nil
 }
