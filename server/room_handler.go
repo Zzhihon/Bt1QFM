@@ -68,8 +68,7 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 
 	room, err := h.manager.CreateRoom(ctx, userID, username, req.Name)
 	if err != nil {
-		logger.Error("创建房间失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "创建房间失败")
 		return
 	}
 
@@ -111,8 +110,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 
 	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username)
 	if err != nil {
-		logger.Warn("加入房间失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "加入房间失败")
 		return
 	}
 
@@ -141,8 +139,7 @@ func (h *RoomHandler) LeaveRoomHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.manager.LeaveRoom(ctx, req.RoomID, userID); err != nil {
-		logger.Warn("离开房间失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "离开房间失败")
 		return
 	}
 
@@ -157,7 +154,7 @@ func (h *RoomHandler) GetRoomHandler(w http.ResponseWriter, r *http.Request) {
 
 	roomInfo, err := h.manager.GetRoomInfo(ctx, roomID, "")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		writeRoomError(w, err, "获取房间信息失败")
 		return
 	}
 
@@ -172,7 +169,7 @@ func (h *RoomHandler) GetPlaylistHandler(w http.ResponseWriter, r *http.Request)
 
 	playlist, err := h.manager.GetPlaylist(ctx, roomID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "获取房间歌单失败")
 		return
 	}
 
@@ -187,7 +184,7 @@ func (h *RoomHandler) GetPlaybackHandler(w http.ResponseWriter, r *http.Request)
 
 	state, err := h.manager.GetPlayback(ctx, roomID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "获取播放状态失败")
 		return
 	}
 
@@ -244,8 +241,7 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := h.manager.AddSong(ctx, roomID, userID, songData); err != nil {
-		logger.Error("添加歌曲失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "添加歌曲失败")
 		return
 	}
 
@@ -290,7 +286,7 @@ func (h *RoomHandler) SwitchModeHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.manager.SwitchMode(ctx, req.RoomID, userID, req.Mode); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "切换模式失败")
 		return
 	}
 
@@ -320,7 +316,7 @@ func (h *RoomHandler) TransferOwnerHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := h.manager.TransferOwner(ctx, req.RoomID, userID, req.TargetUserID); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "转让房主失败")
 		return
 	}
 
@@ -351,7 +347,7 @@ func (h *RoomHandler) GrantControlHandler(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := h.manager.GrantControl(ctx, req.RoomID, userID, req.TargetUserID, req.CanControl); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "修改控制权限失败")
 		return
 	}
 
@@ -379,7 +375,7 @@ func (h *RoomHandler) GetMessagesHandler(w http.ResponseWriter, r *http.Request)
 
 	messages, err := h.manager.GetMessages(ctx, roomID, limit, offset)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "获取聊天记录失败")
 		return
 	}
 
@@ -398,8 +394,7 @@ func (h *RoomHandler) GetMyRoomsHandler(w http.ResponseWriter, r *http.Request) 
 
 	rooms, err := h.manager.GetUserRooms(ctx, userID)
 	if err != nil {
-		logger.Warn("获取用户房间列表失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		writeRoomError(w, err, "获取房间列表失败")
 		return
 	}
 
@@ -433,8 +428,7 @@ func (h *RoomHandler) DisbandRoomHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	if err := h.manager.DisbandRoom(ctx, req.RoomID, userID); err != nil {
-		logger.Warn("解散房间失败", logger.ErrorField(err))
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		writeRoomError(w, err, "解散房间失败")
 		return
 	}
 
@@ -578,4 +572,24 @@ func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware
 
 	logger.Info("房间系统API端点注册完成",
 		logger.String("endpoints", "POST /api/rooms, GET /api/rooms/my, POST /api/rooms/join, POST /api/rooms/leave, POST /api/rooms/disband, GET /api/rooms/{id}, POST /api/rooms/{id}/playlist, WS /ws/room/{id}"))
+}
+
+// roomErrorStatus 是 core/room 给用户看的错误类别对应的状态码
+var roomErrorStatus = map[room.Kind]int{
+	room.NotFound:  http.StatusNotFound,
+	room.Forbidden: http.StatusForbidden,
+	room.Conflict:  http.StatusConflict,
+	room.Invalid:   http.StatusBadRequest,
+}
+
+// writeRoomError 回应房间操作的错误：给用户看的错误（*room.Error）按类别回状态码与它的消息；
+// 其余是内部错误（MySQL、Redis），记日志、回 500 与 failure，不把原文（可能带着数据库地址）发给客户端
+func writeRoomError(w http.ResponseWriter, err error, failure string) {
+	var userErr *room.Error
+	if errors.As(err, &userErr) {
+		http.Error(w, userErr.Message, roomErrorStatus[userErr.Kind])
+		return
+	}
+	logger.Error(failure, logger.ErrorField(err))
+	http.Error(w, failure, http.StatusInternalServerError)
 }

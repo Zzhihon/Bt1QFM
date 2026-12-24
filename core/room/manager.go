@@ -107,7 +107,7 @@ func (m *RoomManager) generateUniqueRoomID(ctx context.Context) (string, error) 
 		}
 	}
 
-	return "", fmt.Errorf("无法生成唯一房间ID")
+	return "", errors.New("无法生成唯一房间ID")
 }
 
 // JoinRoom 加入房间
@@ -118,7 +118,7 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 		return nil, nil, fmt.Errorf("获取房间失败: %w", err)
 	}
 	if room == nil {
-		return nil, nil, fmt.Errorf("房间不存在")
+		return nil, nil, ErrRoomClosed
 	}
 
 	// 已经是成员（离开过、刷新过页面）的直接回来，不做人数检查
@@ -132,7 +132,7 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 
 	// 新成员：人数按此刻连着的人算（谁在线以 hub 里的连接为准）
 	if len(m.hub.GetRoomClients(roomID)) >= room.MaxMembers {
-		return nil, nil, fmt.Errorf("房间已满")
+		return nil, nil, userError(Conflict, "房间已满")
 	}
 	member := &model.RoomMember{
 		RoomID:     roomID,
@@ -189,12 +189,10 @@ func (m *RoomManager) DisbandRoom(ctx context.Context, roomID string, userID int
 		return fmt.Errorf("获取房间失败: %w", err)
 	}
 	if room == nil {
-		return fmt.Errorf("房间不存在")
+		return ErrRoomClosed
 	}
-
-	// 验证是否是房主
 	if room.OwnerID != userID {
-		return fmt.Errorf("只有房主可以解散房间")
+		return userError(Forbidden, "只有房主可以解散房间")
 	}
 
 	// 先关闭房间，成功后再通知并断开房间里的连接：原来先广播解散、再改库，改库失败时大家已经离开了一个还在的房间
@@ -242,7 +240,7 @@ func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string, ownerName 
 		return nil, err
 	}
 	if room == nil {
-		return nil, fmt.Errorf("房间不存在")
+		return nil, ErrRoomClosed
 	}
 
 	// 出错时返回错误而不是空列表：前端重连后用这份列表整体替换，空列表会清掉所有人
@@ -316,13 +314,35 @@ func (m *RoomManager) memberOf(ctx context.Context, roomID string, userID int64)
 
 // ========== 权限管理 ==========
 
+// requireOwner 确认 userID 是房间的房主；不是成员或不是房主时返回 Forbidden（message 给用户看），
+// 查库出错时原样返回内部错误（原来查库出错也说成“只有房主可以…”）
+func (m *RoomManager) requireOwner(ctx context.Context, roomID string, userID int64, message string) error {
+	member, err := m.memberOf(ctx, roomID, userID)
+	if err != nil && !errors.Is(err, ErrNotMember) {
+		return err
+	}
+	if member == nil || member.Role != model.RoomRoleOwner {
+		return userError(Forbidden, message)
+	}
+	return nil
+}
+
+// requireTarget 确认被操作的用户是房间成员：不是时请求本身不成立（Invalid），而不是操作者没有权限
+func (m *RoomManager) requireTarget(ctx context.Context, roomID string, userID int64) error {
+	_, err := m.memberOf(ctx, roomID, userID)
+	if errors.Is(err, ErrNotMember) {
+		return userError(Invalid, "目标用户不是房间成员")
+	}
+	return err
+}
+
 // TransferOwner 转让房主
 func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUserID, toUserID int64) error {
-	if operator, err := m.memberOf(ctx, roomID, fromUserID); err != nil || operator.Role != model.RoomRoleOwner {
-		return fmt.Errorf("只有房主可以转让权限")
+	if err := m.requireOwner(ctx, roomID, fromUserID, "只有房主可以转让权限"); err != nil {
+		return err
 	}
-	if _, err := m.memberOf(ctx, roomID, toUserID); err != nil {
-		return fmt.Errorf("目标用户: %w", err)
+	if err := m.requireTarget(ctx, roomID, toUserID); err != nil {
+		return err
 	}
 
 	// 执行转让
@@ -345,12 +365,12 @@ func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUser
 
 // GrantControl 授予/撤销播放控制权限
 func (m *RoomManager) GrantControl(ctx context.Context, roomID string, operatorID, targetUserID int64, canControl bool) error {
-	if operator, err := m.memberOf(ctx, roomID, operatorID); err != nil || operator.Role != model.RoomRoleOwner {
-		return fmt.Errorf("只有房主可以授权")
+	if err := m.requireOwner(ctx, roomID, operatorID, "只有房主可以授权"); err != nil {
+		return err
 	}
 	// 成员记录不存在时数据库更新 0 行、不报错，不先查的话会照样广播一条授权
-	if _, err := m.memberOf(ctx, roomID, targetUserID); err != nil {
-		return fmt.Errorf("目标用户: %w", err)
+	if err := m.requireTarget(ctx, roomID, targetUserID); err != nil {
+		return err
 	}
 
 	// 更新数据库
@@ -374,7 +394,7 @@ func (m *RoomManager) GrantControl(ctx context.Context, roomID string, operatorI
 // SwitchMode 切换用户模式
 func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int64, mode string) error {
 	if mode != model.RoomModeChat && mode != model.RoomModeListen {
-		return fmt.Errorf("无效的模式: %s", mode)
+		return userError(Invalid, "无效的模式: "+mode)
 	}
 	// 不是成员时数据库更新 0 行、不报错；不先查的话会回"切换成功"，切到听歌模式时还会以他的名义请房主上报
 	if _, err := m.memberOf(ctx, roomID, userID); err != nil {
@@ -449,7 +469,7 @@ func (m *RoomManager) UpdatePlayback(ctx context.Context, roomID string, userID 
 	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
 		return err
 	} else if !ok {
-		return fmt.Errorf("没有播放控制权限")
+		return userError(Forbidden, "没有播放控制权限")
 	}
 
 	state.UpdatedAt = time.Now().UnixMilli()
@@ -500,7 +520,7 @@ func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int6
 	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
 		return err
 	} else if !ok {
-		return fmt.Errorf("没有删除权限")
+		return userError(Forbidden, "没有删除权限")
 	}
 
 	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
@@ -518,7 +538,7 @@ func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID
 	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
 		return err
 	} else if !ok {
-		return fmt.Errorf("没有排序权限")
+		return userError(Forbidden, "没有排序权限")
 	}
 
 	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
@@ -867,13 +887,6 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 		m.handleSongChange(ctx, client, data)
 	}
 }
-
-// ErrNotMember：用户没有这个房间的成员记录
-var ErrNotMember = errors.New("用户不是房间成员")
-
-// ErrRoomClosed：房间不存在或已解散。解散不删成员记录，断线期间房间被解散的成员重连时，
-// 成员检查照样通过，靠这个错误拒绝（WebSocketHandler 据此以 CloseRoomClosed 关闭）
-var ErrRoomClosed = errors.New("房间不存在或已解散")
 
 // CloseRoomClosed 是 ErrRoomClosed 对应的 WebSocket 关闭码（4000–4999 留给应用自定义）。
 // 前端收到它就不再重连，按房间解散处理（web/ui/src/contexts/RoomContext.tsx 的 ROOM_CLOSED_CLOSE_CODE）

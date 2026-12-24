@@ -17,6 +17,7 @@ import (
 	"Bt1QFM/internal/testredis"
 	"Bt1QFM/internal/testrepo"
 	"Bt1QFM/model"
+	"Bt1QFM/repository"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -33,7 +34,7 @@ type roomRoutes struct {
 	tokens *auth.Tokens
 }
 
-func newRoomRoutes(t *testing.T, repo *testrepo.Rooms) *roomRoutes {
+func newRoomRoutes(t *testing.T, repo repository.RoomRepository) *roomRoutes {
 	t.Helper()
 	hub := room.NewRoomHub()
 	go hub.Run()
@@ -280,5 +281,48 @@ func TestDisbandDisconnectsMembersAndClosesRoomRoutes(t *testing.T) {
 	}
 	if playlist, err := cache.NewRoomCache().GetRoomPlaylist(ctx, roomID); err != nil || len(playlist) != 0 {
 		t.Fatalf("解散后的加歌请求重新写出了房间歌单：%v err=%v", playlist, err)
+	}
+}
+
+// brokenUserRooms 在列出“我的房间”时报一个带数据库地址的错误，其余照 testrepo.Rooms
+type brokenUserRooms struct{ *testrepo.Rooms }
+
+func (brokenUserRooms) GetUserRooms(context.Context, int64) ([]*model.UserRoomInfo, error) {
+	return nil, errors.New("dial tcp 10.0.0.5:3306: connect: connection refused")
+}
+
+// 房间接口按 core/room 的错误类别回状态码，内部错误回 500 与固定文案（T-API-05）。原来每个处理函数把
+// err.Error() 配一个写死的状态码：加入不存在的房间、非房主解散都回 400，数据库出错时回 400 或 404 并带出原文
+func TestRoomErrorsMapToStatusCodes(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient)
+	roomID := fmt.Sprintf("api05-%d", time.Now().UnixNano()) // CI 的 Redis 是共用的
+	fullRoomID := roomID + "-full"
+	t.Cleanup(func() {
+		cache.NewRoomCache().ClearRoom(context.Background(), roomID)
+		cache.NewRoomCache().ClearRoom(context.Background(), fullRoomID)
+	})
+	repo := brokenUserRooms{testrepo.NewRooms()}
+	repo.AddRoom(roomID, 1, 10)
+	repo.AddRoom(fullRoomID, 1, 0) // 上限 0：任何新成员都进不去
+	rr := newRoomRoutes(t, repo)
+	owner, stranger := rr.token(t, 1, "owner"), rr.token(t, 9, "stranger")
+
+	for _, tc := range []struct {
+		name, token, method, path, body string
+		status                          int
+		text                            string
+	}{
+		{"加入不存在的房间", stranger, http.MethodPost, "/api/rooms/join", `{"roomId":"` + roomID + `-missing"}`, http.StatusNotFound, "房间不存在或已解散"},
+		{"加入已满的房间", stranger, http.MethodPost, "/api/rooms/join", `{"roomId":"` + fullRoomID + `"}`, http.StatusConflict, "房间已满"},
+		{"不是房主解散房间", stranger, http.MethodPost, "/api/rooms/disband", `{"roomId":"` + roomID + `"}`, http.StatusForbidden, "只有房主可以解散房间"},
+		{"不是成员切换模式", stranger, http.MethodPost, "/api/rooms/mode", `{"roomId":"` + roomID + `","mode":"listen"}`, http.StatusForbidden, "用户不是房间成员"},
+		{"无效的模式", owner, http.MethodPost, "/api/rooms/mode", `{"roomId":"` + roomID + `","mode":"karaoke"}`, http.StatusBadRequest, "无效的模式: karaoke"},
+		{"授权给不是成员的人", owner, http.MethodPost, "/api/rooms/control", `{"roomId":"` + roomID + `","targetUserId":9,"canControl":true}`, http.StatusBadRequest, "目标用户不是房间成员"},
+		{"数据库出错", owner, http.MethodGet, "/api/rooms/my", "", http.StatusInternalServerError, "获取房间列表失败"},
+	} {
+		status, body := rr.do(t, tc.token, tc.method, tc.path, tc.body)
+		if status != tc.status || strings.TrimSpace(body) != tc.text {
+			t.Errorf("%s：应回 %d %q，实际 %d %q", tc.name, tc.status, tc.text, status, strings.TrimSpace(body))
+		}
 	}
 }

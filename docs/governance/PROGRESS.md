@@ -4232,3 +4232,31 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端。
+
+## 批次 119：房间错误按类别回状态码，内部错误不带原文（2026-12-24）
+
+**问题**（T-API-05，已复核）：
+- `core/room` 的错误除 `ErrNotMember`、`ErrRoomClosed` 外都是 `fmt.Errorf` 字符串。13 个处理函数把 `err.Error()` 配一个写死的状态码返回：
+  - 加入不存在或已满的房间、非房主解散都回 400；
+  - `GET /api/rooms/{id}` 出任何错都回 404；
+  - 数据库出错时把原文（如 `dial tcp …:3306`）发给客户端。
+- `TransferOwner`、`GrantControl` 查库出错时也说成“只有房主可以…”。授权对象不是成员时，回的是 “目标用户: 用户不是房间成员”。
+
+**改动**：
+- 新增 `core/room/errors.go`：
+  - `Error{Kind, Message}`，类别为 `NotFound`、`Forbidden`、`Conflict`、`Invalid`；
+  - `ErrNotMember`、`ErrRoomClosed` 移到这里，也改用这个类型（`errors.Is` 照常可用）；
+  - 原来的“房间不存在”统一成 `ErrRoomClosed`（“房间不存在或已解散”）。
+- `requireOwner` 与 `requireTarget` 取代两份“查成员再判断房主”的写法。查库出错时原样返回内部错误；对象不是成员时回 `Invalid`（“目标用户不是房间成员”）。
+- `server.writeRoomError` 按类别回 404/403/409/400 与消息；其余错误记日志，回 500 与固定文案。它取代 13 处 `http.Error(w, err.Error(), …)` 及其前面重复的日志。
+- archtest `TestServerDoesNotEchoErrors`：server 包不许把 `.Error()` 写进 `http.Error`、`writeJSON`、`sendError`。
+  - `parseSongIDs` 改为返回说明字符串而不是 error，规则因此没有例外。
+  - 规则放到批次 117 的代码上报出 19 处：房间 13、网易云 5（含 `songDetails` 的上游错误）、聊天 1。
+
+**测试**：
+- `TestRoomErrorsMapToStatusCodes`（真实路由、Redis、内存房间仓库）覆盖 7 种情况：不存在、已满、非房主解散、非成员切换模式、无效模式、授权给非成员、数据库出错。
+- 换回旧代码复跑，6 种失败：状态码都是 400，或带出 `dial tcp 10.0.0.5:3306…`。
+- `TestModeAndControlChangesRequireMembership` 里“授权给非成员”的断言按新契约改为 `Invalid`，“报错且不广播”的要求不变。
+
+
+**验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端，e2e 拦截全部后端接口，没有重跑。

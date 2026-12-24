@@ -451,6 +451,54 @@ func TestRepositoryListsAreNeverNil(t *testing.T) {
 	})
 }
 
+// TestServerDoesNotEchoErrors：server 包不把 err.Error() 写进响应（http.Error、writeJSON、WebSocket 的 sendError）。
+// 错误原文可能带着数据库地址、网易云代理与 AI 接口的内网地址（批次 118、119）：内部错误记日志、回固定文案，
+// 给用户看的错误用各自的类型（如 room.Error），参数校验的说明是字符串（如 parseSongIDs 的 problem）。
+func TestServerDoesNotEchoErrors(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "server/") || isTestCode(rel) {
+			return
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || !writesResponse(call.Fun) {
+					return true
+				}
+				for _, arg := range call.Args {
+					ast.Inspect(arg, func(n ast.Node) bool {
+						if inner, ok := n.(*ast.CallExpr); ok && len(inner.Args) == 0 {
+							if sel, ok := inner.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
+								t.Errorf("%s: %s writes an error's text to the client; log it and send a fixed message", fset.Position(inner.Pos()), fn.Name.Name)
+							}
+						}
+						return true
+					})
+				}
+				return true
+			})
+		}
+	})
+}
+
+// writesResponse 判断调用的是不是往客户端写内容的函数：http.Error、writeJSON、xxx.sendError
+func writesResponse(fun ast.Expr) bool {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f.Name == "writeJSON"
+	case *ast.SelectorExpr:
+		if pkg, ok := f.X.(*ast.Ident); ok && pkg.Name == "http" {
+			return f.Sel.Name == "Error"
+		}
+		return f.Sel.Name == "sendError"
+	}
+	return false
+}
+
 // TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {

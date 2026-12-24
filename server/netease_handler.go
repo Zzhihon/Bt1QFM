@@ -103,9 +103,9 @@ func (h *neteaseHandler) songDetail(w http.ResponseWriter, r *http.Request) {
 // songDetails 处理 GET /api/netease/song/details?ids=1,2,3：一次返回多首歌的详情（data 是数组，
 // 上游查不到的歌不在其中），至多 maxSongDetailIDs 首。前端补全封面、歌手用它，代替逐首请求 /song/detail
 func (h *neteaseHandler) songDetails(w http.ResponseWriter, r *http.Request) {
-	ids, err := parseSongIDs(r.URL.Query().Get("ids"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	ids, problem := parseSongIDs(r.URL.Query().Get("ids"))
+	if problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}
 	songs, err := h.client.GetSongDetails(ids)
@@ -122,24 +122,24 @@ func (h *neteaseHandler) songDetails(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": data})
 }
 
-// parseSongIDs 解析逗号分隔的歌曲 ID：1～maxSongDetailIDs 个正整数
-func parseSongIDs(raw string) ([]int64, error) {
+// parseSongIDs 解析逗号分隔的歌曲 ID：1～maxSongDetailIDs 个正整数。不合法时 problem 是回给客户端的说明
+func parseSongIDs(raw string) (ids []int64, problem string) {
 	if raw == "" {
-		return nil, errors.New("Missing required parameter: ids")
+		return nil, "Missing required parameter: ids"
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) > maxSongDetailIDs {
-		return nil, fmt.Errorf("Too many ids: at most %d", maxSongDetailIDs)
+		return nil, fmt.Sprintf("Too many ids: at most %d", maxSongDetailIDs)
 	}
-	ids := make([]int64, len(parts))
+	ids = make([]int64, len(parts))
 	for i, part := range parts {
 		id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 		if err != nil || id <= 0 {
-			return nil, fmt.Errorf("Invalid id: %q", part)
+			return nil, fmt.Sprintf("Invalid id: %q", part)
 		}
 		ids[i] = id
 	}
-	return ids, nil
+	return ids, ""
 }
 
 // dynamicCover 处理 GET /api/netease/song/dynamic/cover?id=

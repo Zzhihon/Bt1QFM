@@ -304,8 +304,10 @@ func TestModeAndControlChangesRequireMembership(t *testing.T) {
 		t.Fatalf("不是成员的人切到听歌模式不应请房主上报，房主收到 %v", got)
 	}
 
-	if err := r.m.GrantControl(r.ctx, r.roomID, 1, stranger, true); !errors.Is(err, ErrNotMember) {
-		t.Fatalf("给不是成员的人授权应返回 ErrNotMember，实际 %v", err)
+	// 被授权的人不是成员：请求本身不成立（Invalid，回 400），不是操作者没有权限
+	var userErr *Error
+	if err := r.m.GrantControl(r.ctx, r.roomID, 1, stranger, true); !errors.As(err, &userErr) || userErr.Kind != Invalid {
+		t.Fatalf("给不是成员的人授权应返回 Invalid，实际 %v", err)
 	}
 	if got := received(t, listener, 100*time.Millisecond); len(got) != 0 {
 		t.Fatalf("给不是成员的人授权不应广播，成员收到 %v", got)
