@@ -46,7 +46,9 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   const [slowHint, setSlowHint] = useState('');      // 慢响应提示
   const [showRetry, setShowRetry] = useState(false); // 显示重试按钮
   const [lastMessage, setLastMessage] = useState(''); // 保存最后发送的消息用于重试
-  const [, setPendingSongs] = useState<SongCardData[]>([]); // 待附加到消息的歌曲
+  // 待附加到这条回复的歌曲卡片：只在 end 时读一次、不参与渲染，与 streamingContentRef 一样放在 ref 里。
+  // 原来是一个没人读的 state，在它的更新函数里调用 setMessages：StrictMode 会调用两次更新函数，开发时每条回复出现两遍
+  const pendingSongsRef = useRef<SongCardData[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -120,7 +122,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
             streamingContentRef.current = '';
             setSlowHint('');      // 清除慢响应提示
             setShowRetry(false);  // 隐藏重试按钮
-            setPendingSongs([]);  // 清除待附加的歌曲
+            pendingSongsRef.current = [];
             break;
           case 'content':
             setSlowHint('');      // 收到内容后清除慢响应提示
@@ -131,23 +133,22 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
           case 'songs':
             // 收到歌曲卡片，暂存等待 end 消息
             if (msg.songs && msg.songs.length > 0) {
-              setPendingSongs(msg.songs);
+              pendingSongsRef.current = msg.songs;
             }
             break;
           case 'end':
             // 将流式内容添加到消息列表（包含歌曲）
             const finalContent = streamingContentRef.current + (msg.content || '');
-            setPendingSongs(currentSongs => {
-              setMessages(prev => [...prev, {
-                id: Date.now(),
-                sessionId: 0,
-                role: 'assistant',
-                content: finalContent,
-                createdAt: new Date().toISOString(),
-                songs: currentSongs.length > 0 ? currentSongs : undefined,
-              }]);
-              return [];
-            });
+            const songs = pendingSongsRef.current;
+            pendingSongsRef.current = [];
+            setMessages(prev => [...prev, {
+              id: Date.now(),
+              sessionId: 0,
+              role: 'assistant',
+              content: finalContent,
+              createdAt: new Date().toISOString(),
+              songs: songs.length > 0 ? songs : undefined,
+            }]);
             setStreamingContent('');
             streamingContentRef.current = '';
             setIsStreaming(false);

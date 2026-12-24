@@ -1810,6 +1810,35 @@ const tests = [
     },
   },
   {
+    name: '聊天助手：回复与随后的歌曲卡片合成一条消息，各出现一次',
+    async run({ chrome, app, fixtures, wsSend, openSockets }) {
+      const isChat = (path) => path.startsWith('/ws/chat');
+      const page = await chrome.newPage({
+        blockedUrls: [...blockedUrls, '*/config/env-config.js'],
+        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
+        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/bot`);
+      const toggle = `document.querySelector('button[title="聊天助手"]')`;
+      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
+      await page.evaluate(`${toggle}.click()`);
+      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+
+      // 与后端 ChatHandler 的顺序相同：start、content…、songs、end
+      const card = { id: '186016', name: '晴天-e2e', artists: ['周杰伦'], album: '叶惠美', duration: 269000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '给你找了一首' });
+      wsSend({ type: 'songs', songs: [card] });
+      wsSend({ type: 'end' });
+      await page.waitFor(`document.body.innerText.includes('晴天-e2e')`, '歌曲卡片渲染');
+      const count = (text) => page.evaluate(`document.body.innerText.split(${JSON.stringify(text)}).length - 1`);
+      assert(await count('给你找了一首') === 1 && await count('晴天-e2e') === 1,
+        `回复与卡片应各出现一次，实际 ${await count('给你找了一首')}、${await count('晴天-e2e')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '离开聊天助手后不再连回聊天 WebSocket',
     async run({ chrome, app, fixtures, wsOpened, openSockets }) {
       const isChat = (path) => path.startsWith('/ws/chat');

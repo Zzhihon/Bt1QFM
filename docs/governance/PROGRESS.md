@@ -4330,3 +4330,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 79/79。本批不改 Go。
+
+## 批次 123：聊天助手的歌曲卡片不再经状态更新函数附加（2026-12-25）
+
+**问题**（T-WEB-65，已复核）：
+- `ChatChannel` 用一个没人读的 state 暂存歌曲卡片。收到 `end` 时，在 `setPendingSongs` 的更新函数里调用 `setMessages`。
+- 更新函数应当没有副作用：StrictMode（`main.tsx` 开着）在开发环境会调用两次，每条回复出现两遍。生产构建不调用两次，线上不出现。
+
+**改动**：
+- 卡片放进 `pendingSongsRef`，与 `streamingContentRef` 同法。`start` 时清空，`songs` 时写入，`end` 时取出并调用一次 `setMessages`。
+
+**测试**：
+- 新 e2e “聊天助手：回复与随后的歌曲卡片合成一条消息…”：夹具按后端顺序推 start、content、songs、end，正文与卡片各出现一次。
+- e2e 用生产构建，旧代码在这里也通过。所以这条测试只保证改动没有弄丢卡片，开发环境下回复重复两遍的问题没有自动化复现。
+
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 80/80。本批不改 Go。
