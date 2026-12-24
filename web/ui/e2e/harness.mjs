@@ -274,9 +274,10 @@ class Page {
   #closed;
 
   // blockedUrls：拦下这些 URL（CDP 通配符，* 匹配任意串），请求以 BlockedByClient 失败；
-  // responses：[{ urlPattern, body, status, delay }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls；
-  // status 默认 200，delay（推迟应答的毫秒数）默认 0。三者都可以是函数，按请求的 URL 与方法返回：
-  // delay 在请求到达时求值，body 与 status 在应答时求值。带令牌的跨源请求先发 OPTIONS 预检，同样经过这里。
+  // responses：[{ urlPattern, body, status, delay, fail }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls；
+  // status 默认 200，delay（推迟应答的毫秒数）默认 0；fail 为真时请求以断网失败（fetch 抛错），默认 false。
+  // 四者都可以是函数，按请求的 URL 与方法返回：delay 在请求到达时求值，其余在应答时求值。
+  // 带令牌的跨源请求先发 OPTIONS 预检，同样经过这里。
   // 两者都经 Fetch 域实现：Network.setBlockedURLs 会在 Fetch 之前拦下请求，替身就无从应答。
   static async open(cdp, { initScript, blockedUrls = [], responses = [] } = {}) {
     const { browserContextId } = await cdp.send('Target.createBrowserContext');
@@ -296,7 +297,7 @@ class Page {
     this.cdp = cdp;
     this.sessionId = sessionId;
     this.browserContextId = browserContextId;
-    const stubs = responses.map(({ urlPattern, body, status = 200, delay = 0 }) => ({ match: wildcard(urlPattern), body, status, delay }));
+    const stubs = responses.map(({ urlPattern, body, status = 200, delay = 0, fail = false }) => ({ match: wildcard(urlPattern), body, status, delay, fail }));
     cdp.onEvent(sessionId, ({ method, params }) => {
       if (method === 'Fetch.requestPaused') {
         const stub = stubs.find(({ match }) => match.test(params.request.url));
@@ -305,18 +306,25 @@ class Page {
           return;
         }
         const answer = (value) => (typeof value === 'function' ? value(new URL(params.request.url), params.request.method) : value);
-        setTimeout(() => this.send('Fetch.fulfillRequest', {
-          requestId: params.requestId,
-          responseCode: answer(stub.status),
-          // 与后端的 CORS 中间件一致：应用与后端不同源，带令牌的请求还要先过预检
-          responseHeaders: [
-            { name: 'Content-Type', value: 'application/json' },
-            { name: 'Access-Control-Allow-Origin', value: '*' },
-            { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, DELETE, OPTIONS, HEAD' },
-            { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
-          ],
-          body: Buffer.from(JSON.stringify(answer(stub.body))).toString('base64'),
-        }), answer(stub.delay));
+        const respond = () => {
+          if (answer(stub.fail)) {
+            this.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'InternetDisconnected' });
+            return;
+          }
+          this.send('Fetch.fulfillRequest', {
+            requestId: params.requestId,
+            responseCode: answer(stub.status),
+            // 与后端的 CORS 中间件一致：应用与后端不同源，带令牌的请求还要先过预检
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Access-Control-Allow-Origin', value: '*' },
+              { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, DELETE, OPTIONS, HEAD' },
+              { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
+            ],
+            body: Buffer.from(JSON.stringify(answer(stub.body))).toString('base64'),
+          });
+        };
+        setTimeout(respond, answer(stub.delay));
       }
       if (method === 'Network.requestWillBeSent') this.requests.push({ url: params.request.url, method: params.request.method, type: params.type, postData: params.request.postData, headers: params.request.headers });
       if (method === 'Runtime.exceptionThrown') this.exceptions.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);

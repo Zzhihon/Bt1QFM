@@ -188,10 +188,10 @@ const RoomPlaylist: React.FC = () => {
     e.preventDefault();
     const fromIndex = draggedIndex;
     if (fromIndex !== null && fromIndex !== toIndex) {
-      // 按服务端的结果提示（失败时 reorderPlaylist 已恢复成服务端的顺序）
+      // 按服务端的结果提示（失败时 reorderPlaylist 已退回拖动前的顺序，并重取房间歌单）
       reorderPlaylist(fromIndex, toIndex).then((ok) => addToast(ok
         ? { type: 'info', message: '已调整歌曲顺序', duration: 1500 }
-        : { type: 'error', message: '调整顺序失败，已恢复成最新的歌单', duration: 3000 }));
+        : { type: 'error', message: '调整顺序失败，歌单没有改动', duration: 3000 }));
     }
     setDraggedIndex(null);
     setDragOverIndex(null);

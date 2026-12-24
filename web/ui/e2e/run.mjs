@@ -674,6 +674,50 @@ const tests = [
     },
   },
   {
+    name: '曲库批量删掉正在放的歌和它前面的歌：接着放它后面的那首，不多跳一首',
+    async run({ chrome, app }) {
+      // 播放列表：本地歌 1、本地歌 3（在放）、30 秒的网易云歌曲 2、网易云歌曲 4；曲库里是本地歌 1 与 3，一起删掉
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e', source: 'netease' };
+      const local = [LOCAL_SHORT, LOCAL_LONG];
+      const deleted = new Set();
+      const responses = [
+        {
+          urlPattern: '*/api/tracks*',
+          body: (url, method) => {
+            if (method === 'DELETE') {
+              deleted.add(url.pathname.split('/').pop());
+              return {};
+            }
+            return local.filter((t) => !deleted.has(t.id)).map((t) => ({ id: Number(t.id), title: t.title, artist: 'e2e', source: 'local' }));
+          },
+        },
+        // 与服务端一样：删曲目时把它从主人的播放列表里删掉（cache.PurgeFromPlaylist）
+        { urlPattern: '*/api/playlist', body: () => ({ playlist: [...local.filter((t) => !deleted.has(t.id)), netease2, netease4].map((t, position) => ({ ...t, position })) }) },
+      ];
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_SHORT, LOCAL_LONG, netease2, netease4], { responses });
+      await page.evaluate(`[...document.querySelectorAll('[data-playlist-item] .cursor-pointer')][1].click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${LOCAL_LONG.title}'`, '在放第二首本地歌 3');
+      await page.evaluate(`window.confirm = () => true`);
+      const clickButton = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
+      const hasButton = (text) => `[...document.querySelectorAll('button')].some((b) => b.innerText.includes(${JSON.stringify(text)}))`;
+      await page.waitFor(`document.body.innerText.includes('${LOCAL_SHORT.title}')`, '曲库列出两首本地歌');
+      await clickButton('批量操作');
+      await page.waitFor(hasButton('全选'), '进入批量操作');
+      await clickButton('全选');
+      await page.waitFor(hasButton('删除 2 首'), '选中两首');
+      await clickButton('删除 2 首');
+      await page.waitFor(`document.body.innerText.includes('成功删除 2 首歌曲')`, '提示删除成功');
+      await page.waitFor(`${storedPlayer}.playlist.map((t) => t.title).join() === 'room-netease,short-netease'`, '播放列表只剩两首网易云歌曲');
+      await page.waitFor(`${storedPlayer}.currentTrack?.title !== '${LOCAL_LONG.title}'`, '换掉已删除的本地歌 3');
+      const now = await page.evaluate(`${storedPlayer}.currentTrack?.title`);
+      assert(now === 'room-netease', `应接着放本地歌 3 后面的网易云歌曲 2，实际 ${now}`);
+      assert([...deleted].sort().join() === '1,3', `应删除曲目 1 与 3，实际 ${[...deleted].join()}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库批量加入播放列表：按实际结果提示一次（已在列表的跳过），只重取一次播放列表',
     async run({ chrome, app }) {
       const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
@@ -1557,9 +1601,10 @@ const tests = [
     },
   },
   {
-    name: '房间歌单删歌与拖动排序经 HTTP 按结果提示：服务端拒绝（歌单已被别人改过）时提示失败，按服务端重取的歌单显示',
+    name: '房间歌单删歌与拖动排序经 HTTP 按结果提示：服务端拒绝（歌单已被别人改过）时提示失败，按服务端重取的歌单显示；断网时退回拖动前的顺序',
     async run({ chrome, app, wsMessages }) {
       let status = 409;
+      let offline = false;
       let fetches = 0;
       const changes = []; // 删歌与排序请求：方法、路径与请求体
       const page = await openListeningRoom(chrome, app, wsMessages, {
@@ -1567,6 +1612,7 @@ const tests = [
         responses: [{
           urlPattern: `*/api/rooms/${ROOM_ID}/playlist*`,
           status: (url, method) => (method === 'GET' ? 200 : status),
+          fail: () => offline,
           body: (url, method) => {
             if (method === 'GET') { fetches++; return ROOM_PLAYLIST; }
             changes.push({ method, path: url.pathname + url.search });
@@ -1583,6 +1629,16 @@ const tests = [
       await page.waitFor(`document.body.innerText.includes('移除 "room-local" 失败')`, '服务端拒绝删歌时提示失败');
       await until(() => fetches > before, '删歌失败后重取房间歌单');
       assert(!(await page.evaluate(`document.body.innerText.includes('已移除')`)), '删歌失败时不应提示已移除');
+
+      // 断网：排序请求与之后的重取都失败，界面要退回拖动前的顺序，不停在服务端没有的顺序上
+      offline = true;
+      before = fetches;
+      await dragPlaylistRow(page, 0, 1, '[draggable]');
+      await page.waitFor(`document.body.innerText.includes('调整顺序失败')`, '断网时提示排序失败');
+      await page.waitFor(`${rows}.join() === 'local,netease'`, '断网时退回拖动前的顺序');
+      assert(fetches === before, '断网时重取不应成功');
+      offline = false;
+      await page.waitFor(`!document.body.innerText.includes('调整顺序失败')`, '断网的失败提示消失');
 
       before = fetches;
       await dragPlaylistRow(page, 0, 1, '[draggable]');

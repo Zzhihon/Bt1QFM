@@ -509,23 +509,24 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setPlayerState(prev => ({ ...prev, isPlaying: false }));
   };
 
-  // 删掉正在放的歌之后接着放什么：按删除后的列表 remaining 选，removedIndex 是被删的歌原来的位置。
-  // 原位置上的那首（循环到头回到第一首），随机播放任选一首；顺序播放删的是最后一首、或列表空了就停。
+  // 删掉正在放的歌之后接着放什么：按删除后的列表 remaining 选，nextIndex 是被删的歌后面那首在 remaining 里的位置。
+  // 放这个位置上的那首（循环到头回到第一首），随机播放任选一首；顺序播放删的是最后一首、或列表空了就停。
   // 原来按删除前的列表选下一首：循环或随机播放时删掉唯一的一首，会把刚删的歌再放一遍
-  const playAfterRemoval = (remaining: Track[], removedIndex: number) => {
-    if (remaining.length === 0 || (playerState.playMode === PlayMode.SEQUENTIAL && removedIndex >= remaining.length)) {
+  const playAfterRemoval = (remaining: Track[], nextIndex: number) => {
+    if (remaining.length === 0 || (playerState.playMode === PlayMode.SEQUENTIAL && nextIndex >= remaining.length)) {
       stopPlayback();
       return;
     }
     const index = playerState.playMode === PlayMode.SHUFFLE
       ? Math.floor(Math.random() * remaining.length)
-      : removedIndex % remaining.length;
+      : nextIndex % remaining.length;
     playTrack(remaining[index]);
   };
 
   // 重新取回个人播放列表：服务端改过它（删歌；曲库删除曲目时也把它从播放列表删掉）。
   // 正在放的歌不在取回的列表里了，就按 playAfterRemoval 接着放；原来曲库删掉正在放的歌后列表里找不到它，
-  // 放完时从第一首重新放起。取回期间换了歌、或听歌模式下（放的是房间的歌）不动
+  // 放完时从第一首重新放起。取回期间换了歌、或听歌模式下（放的是房间的歌）不动。
+  // 它后面那首在取回的列表里的位置，是它前面还留着的歌数：前面的歌可能一起被删了（曲库批量删除、连着删）
   const refreshPlaylist = async () => {
     const { playlist: before, currentTrack } = playerStateRef.current;
     const removedIndex = before.findIndex(track => sameStream(track, currentTrack));
@@ -533,7 +534,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (!playlist || removedIndex < 0 || isInRoomMode()) return;
     const now = playerStateRef.current.currentTrack;
     if (!sameStream(now, currentTrack) || playlist.some(track => sameStream(track, now))) return;
-    playAfterRemoval(playlist, removedIndex);
+    const kept = before.slice(0, removedIndex).filter(track => playlist.some(t => sameStream(t, track)));
+    playAfterRemoval(playlist, kept.length);
   };
 
   // 个人播放列表 - 上一首

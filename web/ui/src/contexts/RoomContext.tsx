@@ -792,19 +792,22 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const moved = playlist[fromIndex];
     if (!roomId || fromIndex === toIndex || !moved) return false;
 
-    setPlaylist(prev => {
-      const newList = [...prev];
-      const [removed] = newList.splice(fromIndex, 1);
-      newList.splice(toIndex, 0, removed);
-      return newList.map((item, index) => ({ ...item, position: index }));
-    });
+    const reordered = [...playlist];
+    reordered.splice(toIndex, 0, ...reordered.splice(fromIndex, 1));
+    const optimistic = reordered.map((item, index) => ({ ...item, position: index }));
+    setPlaylist(optimistic);
 
     const ok = await sendRoomChange(`/api/rooms/${roomId}/playlist`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fromIndex, toIndex, songId: moved.songId }),
     });
-    if (!ok) refreshRoomPlaylist(roomId);
+    if (!ok) {
+      // 先退回拖动前的歌单（这期间没收到新的歌单才退），再重取：断网时重取也会失败，
+      // 原来界面就一直停在服务端没有的顺序上
+      setPlaylist(prev => (prev === optimistic ? playlist : prev));
+      refreshRoomPlaylist(roomId);
+    }
     return ok;
   }, [currentRoom, playlist, sendRoomChange, refreshRoomPlaylist]);
 
