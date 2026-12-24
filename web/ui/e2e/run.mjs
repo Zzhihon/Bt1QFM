@@ -163,7 +163,7 @@ const roomResponses = ({ asOwner = true, roomPlaylist = ROOM_PLAYLIST } = {}) =>
     { urlPattern: '*/api/rooms/my', body: [] },
   ];
 };
-const sentOfType = (messages, type) => messages.filter((m) => m.type === type).map((m) => ({ ...m, data: m.data && JSON.parse(m.data) }));
+const sentOfType = (messages, type) => messages.filter((m) => m.type === type);
 // 本页经 POST /api/rooms/mode 切换过的模式，按发出顺序
 const postedModes = (page) => page.requests
   .filter((r) => r.method === 'POST' && r.url.endsWith('/api/rooms/mode'))

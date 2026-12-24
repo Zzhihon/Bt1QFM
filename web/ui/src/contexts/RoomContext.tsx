@@ -210,7 +210,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         roomId: currentRoom?.id,
         userId: currentUser?.id as number,
         username: currentUser?.username,
-        data: data ? JSON.stringify(data) : undefined,
+        data,
         timestamp: Date.now(),
       };
       wsRef.current.send(JSON.stringify(message));

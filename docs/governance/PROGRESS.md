@@ -3206,3 +3206,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 旧代码回放：新用例与新夹具放到旧的 `RoomContext.tsx`（HEAD `cee84ae`）上失败（等待超时（5000ms）：心跳超时后立即重连）。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 65/65。
+
+## 批次 79：房间 WebSocket 消息的 data 直接发对象，不再先序列化成字符串（2026-12-24）
+
+**问题**（T-WEB-44，P3，批次 72 发现）：
+- 前端 `sendWSMessage` 把 `data` 先 `JSON.stringify` 一次再放进消息，整条消息又序列化一次：协议里的 `data` 是"JSON 里套着的 JSON 字符串"。
+- 服务端 `HandleMessage` 开头专门把字符串形式的 `data` 解开；e2e 的 `sentOfType` 也要再 `JSON.parse` 一次。
+- 服务端发出的 `data` 一直是对象：两个方向的形状不一致，以后接别的客户端（移动端、机器人）也得照抄这个怪规矩。
+
+**改动**：
+- `web/ui/src/contexts/RoomContext.tsx`：`sendWSMessage` 直接放 `data`（`undefined` 时 `JSON.stringify` 自然省掉这个字段）。
+- `web/ui/e2e/run.mjs`：`sentOfType` 只按类型筛选，不再解第二层。
+- `core/room/manager.go`：服务端解开字符串的分支**保留**。前端用 scp 单独发布，打开着的旧页面不刷新就一直发字符串，它们是真实的调用方。注释写明保留原因，删除任务记为 T-WEB-46（要看部署状态，与 T-ROOM-04 同类）。
+- 批次 72 记录的打算是"单改前端不删代码，等别的改动经过时一起做"。现在任务池里能独立做的已不多；而且不先改前端，服务端这个分支永远删不掉。所以把它作为两步删除的第一步先做。
+
+**测试**：
+- Go：`TestStringEncodedDataFromOldFrontendIsDecoded`（`core/room/listen_sync_test.go`）：按旧前端的形状发字符串形式的切歌消息，切歌的人收到 `s1` 的切歌。守着兼容分支直到 T-WEB-46 删除。
+- e2e：原有用例经 `sentOfType` 读前端发出的 `data` 字段，现在要求它是对象。
+
+**验证**（本机 macOS）：
+- 旧代码回放：旧的 `RoomContext.tsx`（HEAD `962a1dc`）配新的 e2e，房间相关的 27 个用例里 5 个失败（读到的 `data` 是字符串）。
+- 变异：去掉服务端解开字符串的分支，新 Go 测试失败（"字符串形式的 data 没被处理"）。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 65/65。

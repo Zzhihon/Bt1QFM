@@ -709,10 +709,10 @@ func (m *RoomManager) broadcastPlaylist(roomID string, playlist []cache.Playlist
 
 // HandleMessage 处理 WebSocket 消息
 func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WSMessage) {
-	// 处理前端双重序列化的 data 字段
+	// 批次 79 之前的前端把 data 先序列化成 JSON 字符串再放进消息。打开着的旧页面不刷新就一直这样发，
+	// 先解开它；旧页面都刷新以后删掉（T-WEB-46）
 	data := msg.Data
 	if len(data) > 0 && data[0] == '"' {
-		// data 是一个 JSON 字符串，需要先解码
 		var decoded string
 		if err := json.Unmarshal(data, &decoded); err == nil {
 			data = json.RawMessage(decoded)

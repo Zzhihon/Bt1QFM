@@ -112,6 +112,30 @@ func TestSongChangeReachesEachListenerOnce(t *testing.T) {
 	}
 }
 
+// 批次 79 之前的前端把 data 序列化成 JSON 字符串再发：打开着的旧页面不刷新就一直这样发，服务端照样处理
+func TestStringEncodedDataFromOldFrontendIsDecoded(t *testing.T) {
+	r, _, listener, _ := newListenRoom(t, model.RoomModeListen)
+	inner, err := json.Marshal(SongChangeData{SongID: "s1", SongName: "next", IsPlaying: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, r, listener, MsgTypeSongChange, string(inner))
+
+	select {
+	case raw := <-listener.send:
+		var msg WSMessage
+		var change SongChangeData
+		if err := json.Unmarshal(raw, &msg); err != nil || json.Unmarshal(msg.Data, &change) != nil {
+			t.Fatalf("收到的切歌消息解不开：%q", raw)
+		}
+		if msg.Type != MsgTypeSongChange || change.SongID != "s1" {
+			t.Fatalf("应收到 s1 的切歌，实际 %s %+v", msg.Type, change)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("字符串形式的 data 没被处理：切歌的人没收到切歌")
+	}
+}
+
 // 房主上报的播放状态发给听歌模式的人，不发回房主，也不发给聊天模式的人
 func TestMasterSyncReachesListenersExceptReporter(t *testing.T) {
 	r, owner, listener, chatter := newListenRoom(t, model.RoomModeListen)
