@@ -779,7 +779,8 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 				keyword = strings.TrimSpace(keyword)
 				if keyword != "" {
 					// 不在读循环里等上游（一次最长 30 秒）：等的时候读不到浏览器的 pong 帧，读超时得不到延长。
-					// ctx 随连接结束，发起人这时已离开，结果不发也无妨
+					// ctx 不随连接结束（room_handler 给 ReadPump 的是 context.Background()）：发起人搜完前离开，
+					// 搜到的结果照样广播给房间、存进聊天记录；只发给他的提示找不到人就作废
 					go m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
 				}
 			} else if err := m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content); err != nil {

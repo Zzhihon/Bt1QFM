@@ -5,6 +5,7 @@
 package archtest
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -398,49 +399,106 @@ func TestServerRoutesDeclareMethods(t *testing.T) {
 	})
 }
 
-// TestSQLOrderEndsWithID：排序的最后一个键是 id（自增主键，与写入顺序一致）。只按时间、优先级、位置排，
+// TestSQLOrderEndsWithID：排序的最后一个键是 id，并列的几行顺序固定；自增主键的表上它也与写入顺序一致
+// （公告的 id 是 UUID，只保证顺序固定，不保证后写的在前）。只按时间、优先级、位置排，
 // 并列的几行谁先谁后由执行计划决定：批次 151 之前房间消息只按 created_at 翻页，真实 MySQL 上同一时刻的
 // 三条逐页读到 third、second、third，first 一次也读不到；批量上传的一张专辑同一秒写入，曲库每次刷新顺序可能不同。
-// 认 SQL 字符串里的 ORDER BY 子句与 GORM 的 Order("...") 参数
+// 认 SQL 字符串里的 ORDER BY 子句与 GORM 的 Order("...") 参数；排序列靠拼接补上、或者 Order 的参数不是字面量时
+// 看不出最后一个键，同样判失败，而不是放过。不认子查询与窗口函数里的 ORDER BY，也看不出 xxx.id 是不是唯一的
 func TestSQLOrderEndsWithID(t *testing.T) {
-	orderBy := regexp.MustCompile(`(?is)\bORDER\s+BY\s+(.+?)\s*(?:\bLIMIT\b|\bOFFSET\b|$)`)
-	idKey := regexp.MustCompile(`(?i)^(\w+\.)?id(\s+(ASC|DESC))?$`)
-	check := func(pos token.Position, keys string) {
-		parts := strings.Split(keys, ",")
-		if last := strings.TrimSpace(parts[len(parts)-1]); !idKey.MatchString(last) {
-			t.Errorf("%s: ORDER BY %q ends with %q; add id as the last key so rows that tie keep a fixed order", pos, keys, last)
-		}
-	}
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
 		if isTestCode(rel) {
 			return
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.BasicLit:
-				if n.Kind != token.STRING {
-					return true
-				}
-				value, err := strconv.Unquote(n.Value)
-				if err != nil {
-					return true
-				}
-				for _, m := range orderBy.FindAllStringSubmatch(value, -1) {
-					check(fset.Position(n.Pos()), m[1])
-				}
-			case *ast.CallExpr:
-				sel, ok := n.Fun.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "Order" || len(n.Args) != 1 {
-					return true
-				}
-				if lit, ok := n.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					value, _ := strconv.Unquote(lit.Value)
-					check(fset.Position(lit.Pos()), value)
-				}
-			}
-			return true
-		})
+		for _, problem := range sqlOrderProblems(fset, file) {
+			t.Error(problem)
+		}
 	})
+}
+
+// 规则本身：看得出最后一个键的放过，看不出的（拼接、非字面量）与不以 id 收尾的都报出来
+func TestSQLOrderRuleCatchesHiddenKeys(t *testing.T) {
+	const src = "package p\n" +
+		"func f(db *gorm.DB, col string) {\n" +
+		"\t_ = \"SELECT * FROM t ORDER BY created_at DESC, id DESC LIMIT 10\"\n" + // 3 放过
+		"\t_ = \"SELECT * FROM t ORDER BY created_at DESC LIMIT 10\"\n" + // 4 不以 id 收尾
+		"\t_ = \"SELECT * FROM t ORDER BY \" + col\n" + // 5 拼接
+		"\tdb.Order(col)\n" + // 6 非字面量
+		"\tdb.Order(\"joined_at DESC, room_members.id DESC\")\n" + // 7 放过
+		"\t_ = \"SELECT * FROM t ORDER BY a, `id` FOR UPDATE\"\n" + // 8 放过
+		"\t_ = \"SELECT * FROM t ORDER BY a, id;\"\n" + // 9 放过
+		"}\n"
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []int
+	for _, problem := range sqlOrderProblems(fset, file) {
+		line, _ := strconv.Atoi(strings.Split(problem, ":")[1])
+		lines = append(lines, line)
+	}
+	if fmt.Sprint(lines) != "[4 5 6]" {
+		t.Fatalf("应只报第 4、5、6 行，实际 %v：%q", lines, sqlOrderProblems(fset, file))
+	}
+}
+
+var (
+	sqlOrderBy     = regexp.MustCompile(`(?is)\bORDER\s+BY\s+(.+?)\s*(?:\bLIMIT\b|\bOFFSET\b|\bFOR\s+UPDATE\b|;|$)`)
+	sqlOrderByTail = regexp.MustCompile(`(?is)\bORDER\s+BY\s*$`)
+	sqlIDKey       = regexp.MustCompile("(?i)^(\\w+\\.)?`?id`?(\\s+(ASC|DESC))?$")
+)
+
+// sqlOrderProblems 列出 file 里排序不以 id 收尾、或者看不出最后一个键的地方，每条以 “文件:行:列: ” 开头
+func sqlOrderProblems(fset *token.FileSet, file *ast.File) []string {
+	var problems []string
+	report := func(pos token.Pos, format string, args ...any) {
+		problems = append(problems, fmt.Sprintf("%s: %s", fset.Position(pos), fmt.Sprintf(format, args...)))
+	}
+	checkKeys := func(pos token.Pos, keys string) {
+		parts := strings.Split(keys, ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); !sqlIDKey.MatchString(last) {
+			report(pos, "ORDER BY %q ends with %q; add id as the last key so rows that tie keep a fixed order", keys, last)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BasicLit:
+			value, ok := stringLiteral(n)
+			if !ok {
+				return true
+			}
+			if sqlOrderByTail.MatchString(value) {
+				report(n.Pos(), "ORDER BY is completed by concatenation; write the whole clause in one literal so its last key can be checked")
+			}
+			for _, m := range sqlOrderBy.FindAllStringSubmatch(value, -1) {
+				checkKeys(n.Pos(), m[1])
+			}
+		case *ast.CallExpr:
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Order" || len(n.Args) != 1 {
+				return true
+			}
+			value, ok := stringLiteral(n.Args[0])
+			if !ok {
+				report(n.Args[0].Pos(), "Order takes a non-literal argument; pass the whole clause as one string literal so its last key can be checked")
+				return true
+			}
+			checkKeys(n.Args[0].Pos(), value)
+		}
+		return true
+	})
+	return problems
+}
+
+// stringLiteral 是字符串字面量 e 的值；e 不是字符串字面量时返回 false
+func stringLiteral(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	return value, err == nil
 }
 
 // TestRepositoriesDoNotLog：仓库层不打日志，只返回带上下文的错误（fmt.Errorf … %w），由调用方记一次。

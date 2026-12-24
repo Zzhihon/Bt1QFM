@@ -5217,3 +5217,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `SongCard.tsx`、`BotView.tsx` 复跑，两条都失败：等待超时，看不到“暂停”按钮。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 105/105。这批只改前端，没有跑 go-check。
+
+## 批次 166：排序规则看不出最后一个键时判失败；改正两处注释（T-TOOL-08、T-DB-07）（2026-12-25）
+
+**问题**（批次 151–162 的独立审查，已核对）：
+- `TestSQLOrderEndsWithID` 有两种漏报：
+  - 以 `ORDER BY ` 结尾、排序列靠拼接补上的字面量，正则匹配不上；
+  - `Order(变量)` 的参数不是字面量。
+  两种都直接放过，规则最该拦的写法反而看不见。另有误报：`FOR UPDATE`、`;` 收尾，以及反引号包着的 `` `id` ``。
+- 规则注释写“id（自增主键，与写入顺序一致）”，公告的 id 是 UUID，这个前提不成立。
+- `core/room/manager.go` 搜歌处的注释写“ctx 随连接结束”，实际 `room_handler` 给 `ReadPump` 的是 `context.Background()`。
+
+**改动**：
+- 规则抽成 `sqlOrderProblems(fset, file)`：
+  - 拼接补上排序列、`Order` 的参数不是字面量，都判失败，提示写成一个字面量；
+  - 子句可以以 `FOR UPDATE` 或 `;` 结束；
+  - 最后一个键可以写成 `` `id` ``。
+- 子查询、窗口函数里的 ORDER BY 和链式 `.Order().Order()` 仍会误报，看不出 `xxx.id` 是不是唯一的。仓库里没有这些写法，出现时测试会失败、不会悄悄放过，写进了规则注释。
+- 注释改为：id 收尾保证并列行顺序固定，自增表上也与写入顺序一致，公告只保证固定。公告真要按写入先后，需要加一个单调列，要改表，另议。
+- 搜歌处的注释改成实际情况：发起人离开后，结果照样广播、存档，只发给他的提示作废。这里不该让 ctx 随连接取消，否则结果会被丢掉，其余成员本来看得到。
+
+**测试**：
+- 新增 `TestSQLOrderRuleCatchesHiddenKeys`：在一段手写的 Go 代码上跑规则，应只报不以 id 收尾、拼接、非字面量这三行，其余四种写法放过。
+- 去掉新加的两个判失败分支复跑：只报出第 4 行，失败。
+- 仓库现有的排序全部通过。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改 Go 测试与注释，没有跑前端检查。
