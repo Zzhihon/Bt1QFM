@@ -3973,3 +3973,18 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 在远端副本里把查询换回旧的（不按用户筛选）：返回 `[1 2 3]`，测试失败。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 107：不带发行时间也能创建专辑（2026-12-24）
+
+**问题**（T-REL-23，批次 105 的真实 MySQL 测试发现）：`POST /api/albums` 不带 `releaseTime` 时写入零值时间。MySQL 8 默认的 `NO_ZERO_DATE` 拒绝 `'0000-00-00'`，回 500。前端总是带上发行时间（默认今天），只影响其他调用方。
+
+**改动**：`CreateAlbumHandler` 在没带发行时间时取当前时间，与专辑页的默认值一致。列可为 NULL，但读取时扫进 `time.Time`，所以不写 NULL。
+
+**测试**：`server/album_create_test.go` 的 `TestCreateAlbumWithoutReleaseTime`，经真实专辑仓库与 MySQL 创建专辑，不带发行时间：回 201，读回的发行时间是今天。
+
+**验证**（mac-air，MySQL 8.0.46）：
+- 新代码：`TEST_MYSQL_DSN="root:test@tcp(127.0.0.1:3306)/" go test -count=1 -run TestCreateAlbum -v ./server/` 通过。
+- 去掉缺省值复跑：回 `500 Failed to create album`，测试失败。
+- 第一次复跑无效：在 mac-air 上调用 python3 改文件，但 mac-air 没有 Xcode CLT，`/usr/bin/python3` 只是占位程序，没有执行，反而弹出了安装开发者工具的对话框。改为在本机生成修改后的文件，经 ssh 写过去，再复跑。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

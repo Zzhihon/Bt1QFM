@@ -214,6 +214,10 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	// 没带发行时间时取今天，与专辑页的默认值一致：零值时间被 MySQL 8 默认的 NO_ZERO_DATE 拒绝，原来回 500
+	if input.ReleaseTime.IsZero() {
+		input.ReleaseTime = time.Now()
+	}
 	album := model.Album{
 		Artist:      input.Artist,
 		Name:        input.Name,

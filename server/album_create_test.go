@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"Bt1QFM/core/auth"
+	"Bt1QFM/internal/testmysql"
 	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
@@ -73,4 +75,30 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// 不带 releaseTime 创建专辑（其他调用方）也能成功，发行时间取今天：原来写入零值时间，
+// MySQL 8 默认的 NO_ZERO_DATE 拒绝 '0000-00-00'，回 500。走真实的专辑仓库与 MySQL
+func TestCreateAlbumWithoutReleaseTime(t *testing.T) {
+	conn := testmysql.Use(t)
+	if _, err := conn.Exec("INSERT INTO users (id, username, email, password_hash) VALUES (9, 'e2e', 'e2e@example.invalid', 'x')"); err != nil {
+		t.Fatal(err)
+	}
+	albums := repository.NewMySQLAlbumRepository(conn)
+	h := NewAPIHandler(nil, nil, albums, nil, nil)
+	r := httptest.NewRequest(http.MethodPost, "/api/albums", strings.NewReader(`{"artist":"a","name":"n"}`))
+	r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: 9, Username: "e2e"}))
+	w := httptest.NewRecorder()
+	h.CreateAlbumHandler(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("不带发行时间创建专辑应为 201，实际 %d：%s", w.Code, w.Body)
+	}
+	var created model.Album
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := albums.GetAlbumByID(context.Background(), created.ID)
+	if err != nil || stored == nil || time.Since(stored.ReleaseTime) > 24*time.Hour {
+		t.Fatalf("存入的发行时间应为今天，实际 %+v（%v）", stored, err)
+	}
 }
