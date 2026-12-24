@@ -854,6 +854,60 @@ const tests = [
     },
   },
   {
+    name: '创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求还没回来时再点“创建”也只建一个',
+    async run({ chrome, app }) {
+      const created = { id: 9, userId: 1, name: 'e2e-new', artist: 'e2e', coverPath: '/static/covers/x.png', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+      let coverFails = true;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks*', body: [] },
+          { urlPattern: '*/api/upload/cover', status: () => (coverFails ? 500 : 200), body: () => (coverFails ? { error: 'Failed to upload cover' } : { coverPath: created.coverPath }) },
+          { urlPattern: '*/api/albums', delay: (_url, method) => (method === 'POST' ? 800 : 0), body: (_url, method) => (method === 'POST' ? { album: created } : []) },
+          { urlPattern: '*/api/albums/9', body: { ...created, tracks: [] } },
+          { urlPattern: '*/api/albums/9/tracks', body: [] },
+        ],
+        initScript: loggedIn(''),
+      });
+      const posts = (path) => page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === path).length;
+      const submit = `document.querySelector('button[type="submit"]')`;
+      await page.goto(`${app}${BASE}/albums`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('创建新专辑'))`, '专辑页渲染');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('创建新专辑')).click()`);
+      await page.waitFor(`!!document.querySelector('#cover-upload')`, '创建表单展开');
+      for (const [index, text] of [[0, 'e2e'], [1, 'e2e-new']]) {
+        await page.evaluate(`document.querySelectorAll('form input[type="text"]')[${index}].focus()`);
+        await page.send('Input.insertText', { text });
+      }
+      await page.evaluate(`(() => {
+        const input = document.querySelector('#cover-upload');
+        const files = new DataTransfer();
+        files.items.add(new File(['x'], 'cover.png', { type: 'image/png' }));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+
+      await page.evaluate(`${submit}.click()`);
+      await page.waitFor(`document.body.innerText.includes('封面上传失败，专辑没有创建')`, '封面上传失败的提示');
+      await sleep(300);
+      assert(posts('/api/albums') === 0, `封面没传上去不应创建专辑，实际发了 ${posts('/api/albums')} 次 POST /api/albums`);
+      assert(await page.evaluate(`!${submit}.disabled && document.querySelector('form').innerText.includes('cover.png')
+        && document.querySelectorAll('form input[type="text"]')[1].value === 'e2e-new'`), '失败后表单、已选封面和填好的字段都应留着，可以直接再点创建');
+
+      coverFails = false;
+      await page.evaluate(`${submit}.click()`);
+      await until(() => posts('/api/albums') === 1, '第二次点创建发出 POST /api/albums');
+      assert(await page.evaluate(`${submit}.disabled && ${submit}.innerText.includes('创建中')`), '专辑请求进行中提交按钮应禁用并显示“创建中…”');
+      await page.evaluate(`${submit}.click()`);
+      await page.waitFor(`location.pathname === '${BASE}/album/9'`, '创建成功后进入新专辑页');
+      await sleep(300);
+      assert(posts('/api/albums') === 1, `请求进行中再点创建不应再建一个专辑，实际发了 ${posts('/api/albums')} 次 POST /api/albums`);
+      assert(posts('/api/upload/cover') === 2, `封面应上传两次（失败一次、成功一次），实际 ${posts('/api/upload/cover')} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP；选 SVG 当场提示，不等上传后被拒',
     async run({ chrome, app }) {
       const page = await chrome.newPage({ blockedUrls, responses: [{ urlPattern: '*/api/tracks*', body: [] }], initScript: loggedIn('') });

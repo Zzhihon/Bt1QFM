@@ -21,7 +21,8 @@ const AlbumsView: React.FC = () => {
     releaseTime: new Date().toISOString().split('T')[0],
   });
   const [selectedCover, setSelectedCover] = useState<File | null>(null);
-  const [isUploadingCover, setIsUploadingCover] = useState(false);
+  // 上传封面加创建专辑整段期间为真：提交按钮禁用，连点或连按回车只建一个专辑
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (currentUser) {
@@ -58,43 +59,39 @@ const AlbumsView: React.FC = () => {
     }
   };
 
-  const handleCoverUpload = async (file: File) => {
-    if (!file) return null;
-    
-    setIsUploadingCover(true);
-    try {
-      const formData = new FormData();
-      formData.append('cover', file);
-      formData.append('artist', newAlbum.artist);
-      formData.append('album', newAlbum.name);
-      formData.append('targetDir', 'static/cover');
+  // 失败时抛错，由 handleCreateAlbum 决定不再创建专辑
+  const uploadCover = async (file: File): Promise<string> => {
+    const formData = new FormData();
+    formData.append('cover', file);
+    formData.append('artist', newAlbum.artist);
+    formData.append('album', newAlbum.name);
+    formData.append('targetDir', 'static/cover');
 
-      const response = await fetch('/api/upload/cover', {
-        method: 'POST',
-        body: formData
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to upload cover');
-      }
-
-      const data = await response.json();
-      return data.coverPath;
-    } catch (error) {
-      console.error('Error uploading cover:', error);
-      addToast({ type: 'error', message: '封面上传失败', duration: 3000 });
-      return null;
-    } finally {
-      setIsUploadingCover(false);
+    const response = await fetch('/api/upload/cover', {
+      method: 'POST',
+      body: formData
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to upload cover: ${response.status}`);
     }
+    const data = await response.json();
+    return data.coverPath;
   };
 
   const handleCreateAlbum = async (e: React.FormEvent) => {
     e.preventDefault();
+    setIsSubmitting(true);
     try {
       let coverPath = '';
       if (selectedCover) {
-        coverPath = await handleCoverUpload(selectedCover) || '';
+        try {
+          coverPath = await uploadCover(selectedCover);
+        } catch (error) {
+          // 选了封面却没传上去：不建一个没有封面的专辑，表单原样留着，可以直接再点创建
+          console.error('Error uploading cover:', error);
+          addToast({ type: 'error', message: '封面上传失败，专辑没有创建，请重试', duration: 3000 });
+          return;
+        }
       }
 
       const albumData = {
@@ -134,6 +131,8 @@ const AlbumsView: React.FC = () => {
     } catch (error) {
       console.error('Error creating album:', error);
       addToast({ type: 'error', message: '创建专辑失败', duration: 3000 });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -274,10 +273,10 @@ const AlbumsView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={isUploadingCover}
-                className={`px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors ${isUploadingCover ? 'opacity-50 cursor-not-allowed' : ''}`}
+                disabled={isSubmitting}
+                className={`px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors ${isSubmitting ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
-                {isUploadingCover ? '上传中...' : '创建'}
+                {isSubmitting ? '创建中…' : '创建'}
               </button>
             </div>
           </form>

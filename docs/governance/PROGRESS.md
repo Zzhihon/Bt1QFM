@@ -5405,3 +5405,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `dialChat` 的仓库参数放宽为 `repository.ChatRepository`。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 107/107。
+
+## 批次 174：专辑页“创建”只建一个，封面上传失败时不建（T-WEB-87，2026-12-25）
+
+**问题**（扫描子代理的发现 #4）：
+- 提交按钮只在上传封面期间禁用。专辑请求进行中再点一次，或没选封面时连点，会建出两个同样的专辑。
+- 选了封面但上传失败时，`handleCoverUpload` 提示失败后返回 `null`，`handleCreateAlbum` 照样建出一个没有封面的专辑，紧接着提示“专辑创建成功”。
+
+**改动**（`web/ui/src/components/views/AlbumsView.tsx`）：
+- `isUploadingCover` 换成 `isSubmitting`，覆盖上传封面加创建专辑的整个过程。期间提交按钮禁用，显示“创建中…”。按钮禁用后回车也不会隐式提交。
+- `uploadCover` 失败时抛错。`handleCreateAlbum` 接到后提示“封面上传失败，专辑没有创建，请重试”，然后返回，不发 `POST /api/albums`。表单、已选封面和填好的字段都留着，可以直接再点“创建”。
+
+**测试**：新增 e2e“创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求还没回来时再点‘创建’也只建一个”。流程如下：
+1. 第一次上传封面返回 500，检查 0 次 `POST /api/albums`，表单与已选封面都在。
+2. 第二次上传成功。专辑请求晚 800ms 应答，期间断言按钮禁用、显示“创建中”，再点一次。
+3. 最后检查只有 1 次 `POST /api/albums`、2 次封面上传，并进入新专辑页。
+
+**复跑**：
+- 换回上一版 `AlbumsView.tsx`：卡在第一步，没有“专辑没有创建”的提示，接着就建出了专辑。
+- 只把提交按钮改回不禁用：失败在“专辑请求进行中提交按钮应禁用”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 108/108。
