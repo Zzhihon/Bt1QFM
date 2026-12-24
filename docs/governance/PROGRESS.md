@@ -4420,3 +4420,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧代码复跑失败：等待“保存的登录用户更新”超时。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 81/81。本批不改 Go。
+
+## 批次 127：进房取不到房间信息时报失败；删掉在放的歌后按删除后的列表接着放（2026-12-25）
+
+**问题**（T-WEB-67 两项，都已复核）：
+- `RoomContext.joinRoom`：`GET /api/rooms/:id` 失败时照样连 WebSocket 并返回 true。界面提示“加入房间成功”，`currentRoom` 却还是空的或上一个房间，页面停在加入表单。
+- `PlayerContext.removeFromPlaylist`：删掉正在放的歌后调用 `handleNext`，它读的是删除前的列表。循环、单曲循环或随机播放时删掉唯一的一首，会把刚删的歌再加载、播放一遍。
+
+**改动**：
+- `joinRoom` 取不到房间信息时抛错“获取房间信息失败，请重试”，不连 WebSocket，返回 false。`myMember` 也等房间信息到了再写。
+- `removeFromPlaylist` 删除前在本地算出删除后的列表，与服务端 `cache.PurgeFromPlaylist` 一样去掉这首的所有副本，交给新的 `playAfterRemoval` 选下一首：
+  - 循环与单曲循环放原位置上的那首，到头回到第一首；
+  - 随机播放任选一首；
+  - 顺序播放删的是最后一首、或列表空了，就停下。
+- 停止播放的两行抽成 `stopPlayback`，顺序播放放完最后一首时也用它。
+- e2e 辅助函数 `openPlaylistAndClickFirst` 加 `playMode` 选项。
+
+**测试**：
+- 新 e2e “循环播放时删掉列表里唯一在放的歌…”：删除后停下，1.5 秒后仍未播放，列表为空。
+- 新 e2e “加入房间时取不到房间信息…”：房间信息接口回 500 时提示失败，不提示加入成功，留在加入表单。
+- 换回旧代码复跑，两条都失败：一条等“停止播放”超时，另一条等“提示获取房间信息失败”超时。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 83/83。本批不改 Go。

@@ -412,14 +412,31 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const current = currentPersonalIndex();
     // 顺序播放模式，播放完最后一首后停止
     if (playerState.playMode === PlayMode.SEQUENTIAL && current === playlist.length - 1) {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        setPlayerState(prev => ({ ...prev, isPlaying: false }));
-      }
+      stopPlayback();
       return false;
     }
     playTrack(playlist[(current + 1) % playlist.length]);
     return true;
+  };
+
+  // 停在当前歌：顺序播放放完最后一首、删掉了列表里唯一在放的歌
+  const stopPlayback = () => {
+    audioRef.current?.pause();
+    setPlayerState(prev => ({ ...prev, isPlaying: false }));
+  };
+
+  // 删掉正在放的歌之后接着放什么：按删除后的列表 remaining 选，removedIndex 是被删的歌原来的位置。
+  // 原位置上的那首（循环到头回到第一首），随机播放任选一首；顺序播放删的是最后一首、或列表空了就停。
+  // 原来按删除前的列表选下一首：循环或随机播放时删掉唯一的一首，会把刚删的歌再放一遍
+  const playAfterRemoval = (remaining: Track[], removedIndex: number) => {
+    if (remaining.length === 0 || (playerState.playMode === PlayMode.SEQUENTIAL && removedIndex >= remaining.length)) {
+      stopPlayback();
+      return;
+    }
+    const index = playerState.playMode === PlayMode.SHUFFLE
+      ? Math.floor(Math.random() * remaining.length)
+      : removedIndex % remaining.length;
+    playTrack(remaining[index]);
   };
 
   // 个人播放列表 - 上一首
@@ -632,6 +649,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       addToast({ message: '无效的歌曲ID', type: 'error', duration: 3000 });
       return;
     }
+    // 服务端删掉这首的所有副本（cache.PurgeFromPlaylist），本地按同样的规则算出删除后的列表
+    const removedIndex = playerState.playlist.findIndex(item => sameStream(item, track));
+    const remaining = playerState.playlist.filter(item => !sameStream(item, track));
     try {
       const response = await fetch(`${backendUrl}/api/playlist?${playlistStreamQuery(stream)}`, {
         method: 'DELETE',
@@ -648,9 +668,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         duration: 3000,
       });
 
-      // 删的是正在放的歌就切到下一首；听歌模式下正在放的是房间的歌，与个人播放列表无关
+      // 删的是正在放的歌就接着放删除后列表里的歌；听歌模式下正在放的是房间的歌，与个人播放列表无关
       if (!isInRoomMode() && sameStream(playerState.currentTrack, track)) {
-        handleNext();
+        playAfterRemoval(remaining, removedIndex);
       }
     } catch (error) {
       console.error('Failed to remove track from playlist:', error);

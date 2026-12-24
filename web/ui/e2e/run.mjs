@@ -66,11 +66,11 @@ const ROOM_PLAYLIST = [
 const LOCAL_SHORT = { id: '1', title: 'room-local', artist: 'e2e', source: 'local' };
 const LOCAL_LONG = { id: '3', title: 'personal-long', artist: 'e2e', source: 'local' };
 
-// 以 tracks 为个人播放列表（顺序播放）打开曲库页，展开播放列表并点第一首；记录派发的 player-song-change
+// 以 tracks 为个人播放列表（默认顺序播放）打开曲库页，展开播放列表并点第一首；记录派发的 player-song-change
 // responses：替身接口，默认没有（播放列表接口被拦下，播放器沿用 localStorage 里的列表）
-async function openPlaylistAndClickFirst(chrome, app, tracks, { responses = [] } = {}) {
+async function openPlaylistAndClickFirst(chrome, app, tracks, { responses = [], playMode = 'sequential' } = {}) {
   const playlist = tracks.map((track, position) => ({ ...track, position }));
-  const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist };
+  const saved = { currentTrack: null, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode, playlist };
   const page = await chrome.newPage({
     blockedUrls,
     responses,
@@ -657,6 +657,42 @@ const tests = [
       })()`);
       await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
       await page.waitFor(`[...document.querySelectorAll('h3')].some((h) => h.innerText === 'e2e' && h.parentElement.innerText.includes('new@example.invalid'))`, '档案卡显示新邮箱');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '循环播放时删掉列表里唯一在放的歌：停下，不把刚删的歌再放一遍',
+    async run({ chrome, app }) {
+      let deleted = false;
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_LONG], {
+        playMode: 'repeat_all',
+        responses: [{
+          urlPattern: '*/api/playlist*',
+          body: (_url, method) => {
+            if (method === 'DELETE') deleted = true;
+            return method === 'DELETE' ? {} : { playlist: deleted ? [] : [{ ...LOCAL_LONG, position: 0 }] };
+          },
+        }],
+      });
+      await page.evaluate(`document.querySelector('button[aria-label="从播放列表移除"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('已从播放列表移除')`, '提示已移除');
+      await page.waitFor(`!${storedPlayer}.isPlaying`, '停止播放');
+      await sleep(1500); // 旧代码在这段时间里重新加载并播放刚删的歌
+      assert(await page.evaluate(`!${storedPlayer}.isPlaying`), '不应再播放刚删掉的歌');
+      assert(await page.evaluate(`${storedPlayer}.playlist.length === 0`), '播放列表应为空');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '加入房间时取不到房间信息：提示失败、留在加入表单，不提示“加入房间成功”',
+    async run({ chrome, app }) {
+      const page = await enterRoom(chrome, app, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, status: 500, body: 'boom' }] });
+      await page.waitFor(`document.body.innerText.includes('获取房间信息失败')`, '提示获取房间信息失败');
+      const text = await page.evaluate(`document.body.innerText`);
+      assert(!text.includes('加入房间成功'), '取不到房间信息时不应提示加入成功');
+      assert(await page.evaluate(`!!document.querySelector('input[placeholder="输入 6 位房间号"]')`), '应留在加入房间表单');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

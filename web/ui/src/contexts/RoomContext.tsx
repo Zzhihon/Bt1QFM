@@ -687,14 +687,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       const data = await response.json();
-      setMyMember(data.member);
 
-      // 获取房间详情
+      // 取不到房间信息就不算进了房间：原来照样连 WebSocket、返回 true（界面提示“加入房间成功”），
+      // currentRoom 却还是空的或上一个房间
       const roomData = await fetchRoomInfo(roomId);
-      if (roomData) {
-        setCurrentRoom(roomData);
-        setMembers(roomData.members || []);
-      }
+      if (!roomData) throw new Error('获取房间信息失败，请重试');
+      setMyMember(data.member);
+      setCurrentRoom(roomData);
+      setMembers(roomData.members || []);
 
       const roomPlaylist = await fetchRoomPlaylist(roomId);
       if (roomPlaylist) setPlaylist(roomPlaylist);
