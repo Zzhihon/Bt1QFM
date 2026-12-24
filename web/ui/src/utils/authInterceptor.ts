@@ -9,6 +9,7 @@ let sessionToken: string | null = null;
 export const setSessionToken = (token: string | null): void => {
   sessionToken = token;
 };
+export const getSessionToken = (): string | null => sessionToken;
 
 // 本页是否已经为 401 跳去登录页
 let leftForLogin = false;

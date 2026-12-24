@@ -4,8 +4,7 @@ import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check,
 import { nullableText } from '../../utils/nullableText';
 
 const ProfileView: React.FC = () => {
-  const { currentUser, authToken, logout } = useAuth();
-  const [profileData, setProfileData] = useState<any>(null);
+  const { currentUser, authToken, logout, refreshUser } = useAuth();
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateMessage, setUpdateMessage] = useState('');
   const [validationErrors, setValidationErrors] = useState<{[key: string]: string}>({});
@@ -41,56 +40,22 @@ const ProfileView: React.FC = () => {
     }
   };
 
+  // 打开时取一次最新资料：显示与编辑都读 currentUser（与顶栏同一份）
   useEffect(() => {
-    fetchUserProfile();
-  }, [currentUser, authToken]);
+    refreshUser();
+  }, [refreshUser]);
 
-  const fetchUserProfile = async () => {
-    try {
-      if (!authToken) {
-        return;
-      }
-
-      // 直接请求统一的 API 路径，避免在正式环境下出现 " /1qfm/profile " 的错误端点
-      const response = await fetch('/api/user/profile');
-
-      if (response.ok) {
-        const result = await response.json();
-        
-        if (result.success && result.data) {
-          const data = result.data;
-          setProfileData(data);
-          
-          // 确保正确初始化编辑表单，处理所有可能的数据格式
-          const initializeFormData = {
-            username: data.username || '',
-            email: data.email || '',
-            phone: data.phone || '',
-            neteaseUsername: data.neteaseUsername || '',
-            neteaseUID: data.neteaseUID || ''
-          };
-          
-          setEditForm(initializeFormData);
-        } else {
-          console.warn('⚠️ 用户资料响应格式异常');
-        }
-      } else {
-        const errorText = await response.text();
-        console.error('❌ 用户资料请求失败:', {
-          status: response.status,
-          statusText: response.statusText,
-          errorText: errorText,
-          url: response.url
-        });
-      }
-    } catch (error) {
-      console.error('❌ 获取用户资料失败 - 网络错误:', {
-        error: error,
-        message: error instanceof Error ? error.message : 'Unknown error',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: new Date().toISOString()
-      });
-    }
+  // 进入编辑时按当前资料填表
+  const startEditing = () => {
+    if (!currentUser) return;
+    setEditForm({
+      username: currentUser.username || '',
+      email: currentUser.email || '',
+      phone: nullableText(currentUser.phone, ''),
+      neteaseUsername: nullableText(currentUser.neteaseUsername, ''),
+      neteaseUID: nullableText(currentUser.neteaseUID, '')
+    });
+    setIsEditing(true);
   };
 
   // 表单验证函数
@@ -156,8 +121,8 @@ const ProfileView: React.FC = () => {
         if (result.success) {
           setUpdateMessage('资料更新成功！');
           setIsEditing(false);
-          // 重新获取用户资料
-          await fetchUserProfile();
+          // 顶栏、设置页、收藏页读的都是 currentUser
+          await refreshUser();
           // 3秒后清除成功消息
           setTimeout(() => setUpdateMessage(''), 3000);
         } else {
@@ -189,16 +154,6 @@ const ProfileView: React.FC = () => {
 
   const handleCancelEdit = () => {
     setIsEditing(false);
-    // 重置表单数据 - 确保使用最新的 profileData
-    if (profileData) {
-      setEditForm({
-        username: profileData.username || '',
-        email: profileData.email || '',
-        phone: profileData.phone || '',
-        neteaseUsername: profileData.neteaseUsername || '',
-        neteaseUID: profileData.neteaseUID || ''
-      });
-    }
     setUpdateMessage('');
   };
 
@@ -212,6 +167,8 @@ const ProfileView: React.FC = () => {
       </div>
     );
   }
+
+  const neteaseUsername = nullableText(currentUser.neteaseUsername, '');
 
   if (!showFullProfile) {
     // 简化的个人资料视图
@@ -234,7 +191,7 @@ const ProfileView: React.FC = () => {
             <h2 className="text-3xl font-bold text-cyber-primary animate-pulse">用户资料</h2>
             {!isEditing ? (
               <button
-                onClick={() => setIsEditing(true)}
+                onClick={startEditing}
                 className="flex items-center px-3 py-2 bg-cyber-secondary text-cyber-text rounded-md hover:bg-cyber-accent transition-colors"
               >
                 <Edit3 className="h-4 w-4 mr-1" />
@@ -299,7 +256,7 @@ const ProfileView: React.FC = () => {
               ) : (
                 <div className="flex items-center space-x-3 p-3 bg-cyber-bg rounded-md">
                   <UserCircle className="h-6 w-6 text-cyber-secondary" />
-                  <span>{profileData?.username || '未设置'}</span>
+                  <span>{nullableText(currentUser.username, '未设置')}</span>
                 </div>
               )}
             </div>
@@ -318,7 +275,7 @@ const ProfileView: React.FC = () => {
               ) : (
                 <div className="flex items-center space-x-3 p-3 bg-cyber-bg rounded-md">
                   <Mail className="h-6 w-6 text-cyber-secondary" />
-                  <span>{profileData?.email || '未设置'}</span>
+                  <span>{nullableText(currentUser.email, '未设置')}</span>
                 </div>
               )}
             </div>
@@ -337,7 +294,7 @@ const ProfileView: React.FC = () => {
               ) : (
                 <div className="flex items-center space-x-3 p-3 bg-cyber-bg rounded-md">
                   <Phone className="h-6 w-6 text-cyber-secondary" />
-                  <span>{profileData?.phone || '未设置'}</span>
+                  <span>{nullableText(currentUser.phone, '未设置')}</span>
                 </div>
               )}
             </div>
@@ -347,7 +304,7 @@ const ProfileView: React.FC = () => {
               <label className="block text-sm font-medium text-cyber-accent">注册时间</label>
               <div className="flex items-center space-x-3 p-3 bg-cyber-bg rounded-md">
                 <CalendarDays className="h-6 w-6 text-cyber-secondary" />
-                <span>{formatDate(profileData?.createdAt)}</span>
+                <span>{formatDate(currentUser.createdAt)}</span>
               </div>
             </div>
           </div>
@@ -438,7 +395,7 @@ const ProfileView: React.FC = () => {
             <div className="flex items-center space-x-4">
               <div className="text-right">
                 <div className="text-cyber-text font-medium text-sm">
-                  {profileData ? nullableText(profileData.username, nullableText(profileData.email)) : '用户'}
+                  {nullableText(currentUser.username, nullableText(currentUser.email))}
                 </div>
                 <div className="text-cyber-secondary text-xs">
                   完整档案页面
@@ -477,7 +434,7 @@ const ProfileView: React.FC = () => {
               <div className="flex items-center gap-3">
                 {!isEditing ? (
                   <button
-                    onClick={() => setIsEditing(true)}
+                    onClick={startEditing}
                     className="flex items-center px-6 py-3 bg-cyber-primary text-cyber-bg-darker rounded-lg hover:bg-cyber-hover-primary transition-colors font-medium shadow-lg"
                   >
                     <Edit3 className="h-5 w-5 mr-2" />
@@ -549,7 +506,7 @@ const ProfileView: React.FC = () => {
                     />
                   ) : (
                     <div className="px-4 py-3 bg-cyber-bg/50 border border-cyber-secondary/50 rounded-lg text-cyber-text">
-                      {profileData?.username || '未设置'}
+                      {nullableText(currentUser.username, '未设置')}
                     </div>
                   )}
                 </div>
@@ -566,7 +523,7 @@ const ProfileView: React.FC = () => {
                     />
                   ) : (
                     <div className="px-4 py-3 bg-cyber-bg/50 border border-cyber-secondary/50 rounded-lg text-cyber-text">
-                      {profileData?.email || '未设置'}
+                      {nullableText(currentUser.email, '未设置')}
                     </div>
                   )}
                 </div>
@@ -583,7 +540,7 @@ const ProfileView: React.FC = () => {
                     />
                   ) : (
                     <div className="px-4 py-3 bg-cyber-bg/50 border border-cyber-secondary/50 rounded-lg text-cyber-text">
-                      {profileData?.phone || '未设置'}
+                      {nullableText(currentUser.phone, '未设置')}
                     </div>
                   )}
                 </div>
@@ -592,7 +549,7 @@ const ProfileView: React.FC = () => {
                   <label className="block text-sm font-medium text-cyber-accent mb-2">注册时间</label>
                   <div className="px-4 py-3 bg-cyber-bg/50 border border-cyber-secondary/50 rounded-lg text-cyber-text flex items-center">
                     <CalendarDays className="h-5 w-5 mr-3 text-cyber-secondary" />
-                    {profileData ? formatDate(profileData.createdAt) : '加载中...'}
+                    {formatDate(currentUser.createdAt)}
                   </div>
                 </div>
               </div>
@@ -613,7 +570,7 @@ const ProfileView: React.FC = () => {
                   </label>
                   <input
                     type="text"
-                    value={isEditing ? editForm.neteaseUsername : (profileData?.neteaseUsername || '')}
+                    value={isEditing ? editForm.neteaseUsername : neteaseUsername}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUsername: e.target.value});
@@ -634,7 +591,7 @@ const ProfileView: React.FC = () => {
                       {validationErrors.neteaseUsername}
                     </p>
                   )}
-                  {!isEditing && profileData?.neteaseUsername && (
+                  {!isEditing && neteaseUsername && (
                     <div className="mt-2 text-xs text-green-400 flex items-center">
                       <Check className="h-3 w-3 mr-1" />
                       已绑定网易云账号
@@ -649,7 +606,7 @@ const ProfileView: React.FC = () => {
                   </label>
                   <input
                     type="text"
-                    value={isEditing ? editForm.neteaseUID : (profileData?.neteaseUID || '')}
+                    value={isEditing ? editForm.neteaseUID : nullableText(currentUser.neteaseUID, '')}
                     onChange={(e) => {
                       if (isEditing) {
                         setEditForm({...editForm, neteaseUID: e.target.value});

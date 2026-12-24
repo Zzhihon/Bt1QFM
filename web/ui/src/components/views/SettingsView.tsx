@@ -7,53 +7,17 @@ import { formatDay } from '../../utils/date';
 import { type Theme, themes, storedTheme, selectTheme } from '../../utils/theme';
 
 const SettingsView: React.FC = () => {
-  const { currentUser, authToken } = useAuth();
+  const { currentUser, refreshUser } = useAuth();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'profile' | 'theme'>('profile');
   const [selectedTheme, setSelectedTheme] = useState<Theme>(storedTheme);
-  const [profileData, setProfileData] = useState<any>(null);
 
-  // 获取用户完整资料信息
-  const fetchUserProfile = async () => {
-    try {
-      if (!authToken) {
-        return;
-      }
-
-      const response = await fetch('/api/user/profile');
-
-      if (response.ok) {
-        const result = await response.json();
-        
-        if (result.success && result.data) {
-          setProfileData(result.data);
-        } else {
-          console.warn('⚠️ SettingsView 用户资料响应格式异常');
-        }
-      } else {
-        const errorText = await response.text();
-        console.error('❌ SettingsView 用户资料请求失败:', {
-          status: response.status,
-          statusText: response.statusText,
-          errorText: errorText,
-          url: response.url
-        });
-      }
-    } catch (error) {
-      console.error('❌ SettingsView 获取用户资料失败 - 网络错误:', {
-        error: error,
-        message: error instanceof Error ? error.message : 'Unknown error',
-        stack: error instanceof Error ? error.stack : undefined,
-        timestamp: new Date().toISOString()
-      });
-    }
-  };
-
+  // 打开时取一次最新资料；显示的是 currentUser（与顶栏、个人资料页同一份）
   useEffect(() => {
-    if (currentUser && activeTab === 'profile') {
-      fetchUserProfile();
-    }
-  }, [currentUser, authToken, activeTab]);
+    refreshUser();
+  }, [refreshUser]);
+
+  const neteaseUsername = nullableText(currentUser?.neteaseUsername, '');
 
   const handleThemeChange = (theme: Theme) => {
     setSelectedTheme(theme);
@@ -115,28 +79,28 @@ const SettingsView: React.FC = () => {
                     <UserCircle className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">用户名:</span>
-                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.username || currentUser?.username)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(currentUser?.username)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <Mail className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">邮箱:</span>
-                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.email || currentUser?.email)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(currentUser?.email)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <Phone className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">电话:</span>
-                      <span className="ml-2 text-cyber-text">{nullableText(profileData?.phone || currentUser?.phone)}</span>
+                      <span className="ml-2 text-cyber-text">{nullableText(currentUser?.phone)}</span>
                     </div>
                   </div>
                   <div className="flex items-center space-x-3 p-2 bg-cyber-bg-darker rounded-md">
                     <CalendarDays className="h-5 w-5 text-cyber-secondary" />
                     <div className="flex-1">
                       <span className="text-cyber-accent text-sm">注册时间:</span>
-                      <span className="ml-2 text-cyber-text">{formatDay(profileData?.createdAt || currentUser?.createdAt)}</span>
+                      <span className="ml-2 text-cyber-text">{formatDay(currentUser?.createdAt)}</span>
                     </div>
                   </div>
                 </div>
@@ -152,7 +116,7 @@ const SettingsView: React.FC = () => {
                   <div className="p-3 bg-cyber-bg-darker rounded-md">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-cyber-accent text-sm">用户名:</span>
-                      {profileData?.neteaseUsername && (
+                      {neteaseUsername && (
                         <div className="flex items-center text-xs text-green-400">
                           <Check className="h-3 w-3 mr-1" />
                           已绑定
@@ -160,7 +124,7 @@ const SettingsView: React.FC = () => {
                       )}
                     </div>
                     <div className="text-cyber-text">
-                      {profileData?.neteaseUsername || '未设置'}
+                      {neteaseUsername || '未设置'}
                     </div>
                   </div>
                   
@@ -169,11 +133,11 @@ const SettingsView: React.FC = () => {
                       <span className="text-cyber-accent text-sm">UID:</span>
                     </div>
                     <div className="text-cyber-text">
-                      {profileData?.neteaseUID || '未设置'}
+                      {nullableText(currentUser?.neteaseUID, '未设置')}
                     </div>
                   </div>
 
-                  {profileData?.neteaseUsername ? (
+                  {neteaseUsername ? (
                     <div className="bg-gradient-to-r from-green-900/30 to-green-800/30 p-3 rounded-md border border-green-500/30">
                       <div className="text-sm text-green-300 flex items-center">
                         <Check className="h-4 w-4 mr-2" />

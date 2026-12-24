@@ -4400,3 +4400,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 用旧 handler 回放：文本被收下（201），专辑回 `count:2, failed:0`；名额占满时曲库上传照常往下走，在空的流处理器上 panic。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（Go：fmt、build、vet、`go test -race`、deadcode；前端：typecheck、lint、build、e2e 80/80）。
+
+## 批次 126：登录用户的资料只存一份，改完顶栏立即更新（2026-12-25）
+
+**问题**（T-WEB-61，已复核）：
+- 个人资料页、设置页、收藏页各请求一次 `/api/user/profile`，各存一份。`AuthContext` 的 `currentUser` 与 localStorage 里的副本只在登录时写入。
+- 改资料后只有个人资料页刷新自己那份，顶栏档案卡显示旧邮箱、手机号直到重新登录。收藏页还自己读 localStorage 的令牌。
+- 批次 112 之后，登录与资料接口返回的都是 `model.User`，三份数据本来就是同一个形状。
+
+**改动**：
+- `AuthContext` 新增 `refreshUser()`：取一次资料，写入 `currentUser` 与 localStorage。失败时只记日志、沿用已有的副本。请求期间本页令牌变了（登出、401、换了账号）就丢弃结果，新增的 `getSessionToken()` 从拦截器读本页令牌。
+- 三个页面打开时调用 `refreshUser()`，显示的都是 `currentUser`。个人资料页保存成功后也调用它。
+- 个人资料页删掉 `profileData`，编辑表单改在点“编辑”时按 `currentUser` 填。
+- 设置页删掉 `profileData` 与它的请求。
+- 收藏页删掉 `userProfile` 与 `fetchUserProfile`，绑定的网易云账号从 `currentUser` 派生。可为 NULL 的字段统一用 `nullableText` 取。
+
+**测试**：
+- 新 e2e “改资料后顶栏的档案卡与保存的登录用户立即是新邮箱…”：在个人资料页把邮箱改成新的，检查 PUT 的内容、localStorage 里的 `currentUser`，以及鼠标移到 Settings 上出现的档案卡。
+- 换回旧代码复跑失败：等待“保存的登录用户更新”超时。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 81/81。本批不改 Go。

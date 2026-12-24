@@ -6,10 +6,12 @@ import {
 import { usePlayer } from '../contexts/PlayerContext';
 import { useRoom } from '../contexts/RoomContext';
 import { useToast } from '../contexts/ToastContext';
+import { useAuth } from '../contexts/AuthContext';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { getBackendUrl } from '../utils/backend';
 import { formatDuration } from '../utils/duration';
+import { nullableText } from '../utils/nullableText';
 
 interface NeteasePlaylist {
   id: number;
@@ -70,13 +72,6 @@ const Collections: React.FC = () => {
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [userProfile, setUserProfile] = useState<{
-    neteaseUsername: string;
-    neteaseUID: string;
-  }>({
-    neteaseUsername: '',
-    neteaseUID: ''
-  });
   const [retryingTrack, setRetryingTrack] = useState<number | null>(null);
 
   // 批量选择相关状态
@@ -91,51 +86,10 @@ const Collections: React.FC = () => {
   const { addToPlaylist, playTrack } = usePlayer();
   const { addSongToRoom } = useRoom();
   const { addToast } = useToast();
-
-  // 获取用户资料
-  const fetchUserProfile = useCallback(async () => {
-    try {
-      const token = localStorage.getItem('authToken');
-      if (!token) {
-        setError('请先登录');
-        return;
-      }
-
-      console.log('正在获取用户资料...');
-      const response = await fetch(`${getBackendUrl()}/api/user/profile`);
-
-      console.log('用户资料API响应状态:', response.status);
-
-      if (response.ok) {
-        const result = await response.json();
-        console.log('用户资料API响应数据:', result);
-        
-        if (result.success && result.data) {
-          const userData = {
-            neteaseUsername: result.data.neteaseUsername || '',
-            neteaseUID: result.data.neteaseUID || ''
-          };
-          
-          console.log('设置用户网易云信息:', userData);
-          setUserProfile(userData);
-          
-          // 如果有网易云信息，立即尝试获取歌单
-          if (userData.neteaseUsername || userData.neteaseUID) {
-            console.log('发现网易云信息，准备获取歌单');
-          }
-        } else {
-          console.warn('API返回格式异常:', result);
-        }
-      } else {
-        const errorText = await response.text();
-        console.error('获取用户资料失败:', response.status, errorText);
-        setError(`获取用户资料失败: ${response.status}`);
-      }
-    } catch (error) {
-      console.error('获取用户资料异常:', error);
-      setError('网络连接失败，请检查网络');
-    }
-  }, []);
+  const { currentUser, refreshUser } = useAuth();
+  // 绑定的网易云账号读 currentUser（与个人资料页同一份，改完立即生效）
+  const neteaseUsername = nullableText(currentUser?.neteaseUsername, '');
+  const neteaseUID = nullableText(currentUser?.neteaseUID, '');
 
   // 通过用户名获取UID
   const getUserIdByNickname = useCallback(async (nickname: string): Promise<string | null> => {
@@ -156,7 +110,7 @@ const Collections: React.FC = () => {
 
   // 获取用户歌单
   const fetchUserPlaylists = useCallback(async () => {
-    if (!userProfile.neteaseUsername && !userProfile.neteaseUID) {
+    if (!neteaseUsername && !neteaseUID) {
       setError('请先在个人资料中绑定网易云账号');
       return;
     }
@@ -165,11 +119,11 @@ const Collections: React.FC = () => {
     setError(null);
 
     try {
-      let uid = userProfile.neteaseUID;
+      let uid = neteaseUID;
 
       // 如果没有UID，通过用户名获取
-      if (!uid && userProfile.neteaseUsername) {
-        uid = await getUserIdByNickname(userProfile.neteaseUsername) || '';
+      if (!uid && neteaseUsername) {
+        uid = await getUserIdByNickname(neteaseUsername) || '';
         if (!uid) {
           setError('无法找到该网易云用户，请检查用户名是否正确');
           setLoading(false);
@@ -192,7 +146,7 @@ const Collections: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [userProfile, getUserIdByNickname]);
+  }, [neteaseUsername, neteaseUID, getUserIdByNickname]);
 
   // 获取歌单详情
   const fetchPlaylistDetail = useCallback(async (playlistId: number) => {
@@ -410,9 +364,10 @@ const Collections: React.FC = () => {
     }
   }, [trackToAdd, selectedTracks, selectedPlaylist, addSongToRoom, addToast, convertSongToTrack]);
 
+  // 打开时取一次最新资料
   useEffect(() => {
-    fetchUserProfile();
-  }, [fetchUserProfile]);
+    refreshUser();
+  }, [refreshUser]);
 
   // 切换歌单时重置选择状态
   useEffect(() => {
@@ -421,10 +376,10 @@ const Collections: React.FC = () => {
   }, [selectedPlaylist]);
 
   useEffect(() => {
-    if (userProfile.neteaseUsername || userProfile.neteaseUID) {
+    if (neteaseUsername || neteaseUID) {
       fetchUserPlaylists();
     }
-  }, [userProfile, fetchUserPlaylists]);
+  }, [neteaseUsername, neteaseUID, fetchUserPlaylists]);
 
   if (loading) {
     return (
@@ -769,7 +724,7 @@ const Collections: React.FC = () => {
         <div className="text-center py-12">
           <Music className="h-16 w-16 text-cyber-secondary mx-auto mb-4" />
           <p className="text-cyber-secondary">
-            {userProfile.neteaseUsername || userProfile.neteaseUID 
+            {neteaseUsername || neteaseUID 
               ? '暂无歌单数据' 
               : '请先在个人资料中绑定网易云账号'}
           </p>

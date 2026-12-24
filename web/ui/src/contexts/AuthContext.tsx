@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useState, useEffect, ReactNode } from 'react';
 import { User } from '../types';
-import { setSessionToken } from '../utils/authInterceptor';
+import { getSessionToken, setSessionToken } from '../utils/authInterceptor';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -9,7 +9,8 @@ interface AuthContextType {
   login: (usernameOrEmail: string, password: string) => Promise<void>;
   logout: () => void;
   register: (username: string, email: string, password: string, phone?: string) => Promise<void>;
-  // Future: add function to check auth status, refresh token, etc.
+  /** 重新取一次登录用户的资料，更新 currentUser 与 localStorage 里的副本 */
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -64,6 +65,25 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const register = (username: string, email: string, password: string, phone?: string) =>
     authenticate('/api/auth/register', { username, email, password, phone }, 'Registration failed');
 
+  // 显示资料的页面打开时与改资料之后调用：顶栏、设置页、收藏页都读 currentUser，改完处处一致。
+  // 原来三个页面各取一次、各存一份，改资料后顶栏显示旧邮箱、手机号直到重新登录。
+  // 失败时只记日志、沿用已有的副本；请求期间登出或换了账号（本页令牌变了）时丢弃结果
+  const refreshUser = useCallback(async () => {
+    const token = getSessionToken();
+    if (!token) return;
+    try {
+      const response = await fetch('/api/user/profile');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const result = await response.json();
+      if (!result.success || !result.data) throw new Error('响应里没有用户资料');
+      if (getSessionToken() !== token) return;
+      localStorage.setItem('currentUser', JSON.stringify(result.data));
+      setCurrentUser(result.data);
+    } catch (error) {
+      console.error('刷新用户资料失败:', error);
+    }
+  }, []);
+
   const logout = () => {
     // 清除状态和存储
     setCurrentUser(null);
@@ -76,7 +96,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   return (
-    <AuthContext.Provider value={{ currentUser, authToken, isLoading, login, logout, register }}>
+    <AuthContext.Provider value={{ currentUser, authToken, isLoading, login, logout, register, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

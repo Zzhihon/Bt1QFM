@@ -620,6 +620,48 @@ const tests = [
     },
   },
   {
+    name: '改资料后顶栏的档案卡与保存的登录用户立即是新邮箱（原来顶栏要重新登录才更新）',
+    async run({ chrome, app }) {
+      let email = user.email;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{
+          urlPattern: '*/api/user/profile',
+          body: (_url, method) => {
+            if (method === 'PUT') {
+              email = 'new@example.invalid';
+              return { success: true };
+            }
+            return { success: true, data: { ...user, email } };
+          },
+        }],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/profile`);
+      const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '编辑')`, '个人资料页渲染');
+      await clickText('编辑');
+      await page.waitFor(`document.querySelector('input[type="email"]')?.value === ${JSON.stringify(user.email)}`, '编辑表单按当前资料填好');
+      await page.evaluate(`document.querySelector('input[type="email"]').select()`);
+      await page.send('Input.insertText', { text: 'new@example.invalid' });
+      await clickText('保存');
+      await page.waitFor(`document.body.innerText.includes('资料更新成功')`, '保存成功');
+      const put = page.requests.find((r) => r.method === 'PUT' && new URL(r.url).pathname === '/api/user/profile');
+      assert(JSON.parse(put.postData).email === 'new@example.invalid', `PUT 的内容：${put.postData}`);
+      await page.waitFor(`JSON.parse(localStorage.getItem('currentUser')).email === 'new@example.invalid'`, '保存的登录用户更新');
+
+      // 顶栏的档案卡在鼠标移到 Settings 按钮上时出现
+      const point = await page.evaluate(`(() => {
+        const rect = [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Settings').getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      await page.waitFor(`[...document.querySelectorAll('h3')].some((h) => h.innerText === 'e2e' && h.parentElement.innerText.includes('new@example.invalid'))`, '档案卡显示新邮箱');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
     async run({ chrome, app, fixtures, backendLog }) {
       const page = await openAsBackend(chrome, app, fixtures);
