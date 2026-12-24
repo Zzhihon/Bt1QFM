@@ -171,13 +171,7 @@ func (m *RoomManager) LeaveRoom(ctx context.Context, roomID string, userID int64
 	room, _ := m.GetRoom(ctx, roomID)
 	isOwner := room != nil && room.OwnerID == userID
 
-	// 清理该用户的订阅（如果是订阅者）
-	subMgr := GetSubscriptionManager()
-	subMgr.Unsubscribe(roomID, userID)
-
-	// 注意：房主离开房间时 **不** 清除 Master 状态
-	// 这样听歌模式可以继续，房主回来后可以继续上报
-	// 只有房主主动切换到聊天模式时才清除 Master
+	// 成员记录里的模式不变：房主或听众回来后接着一起听（见 Connect 的 restoreMode）
 
 	// 注意：离开房间不再自动转让房主或关闭房间
 	// 房主离开后仍然是房主，房间保持存在
@@ -226,9 +220,6 @@ func (m *RoomManager) DisbandRoom(ctx context.Context, roomID string, userID int
 
 // CloseRoom 关闭房间
 func (m *RoomManager) CloseRoom(ctx context.Context, roomID string) error {
-	// 清理订阅
-	GetSubscriptionManager().CleanupRoom(roomID)
-
 	// 关闭数据库记录
 	if err := m.repo.Close(ctx, roomID); err != nil {
 		return fmt.Errorf("关闭房间失败: %w", err)
@@ -386,43 +377,14 @@ func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int6
 	// 更新 Hub
 	m.hub.UpdateClientMode(roomID, userID, mode)
 
-	// 获取房间信息判断是否是房主
+	// 房主切换：告诉大家（听众跟着房主进出听歌模式）；听众切到听歌模式：房主正在听歌模式时请他上报一次进度
 	room, _ := m.GetRoom(ctx, roomID)
 	isOwner := room != nil && room.OwnerID == userID
-	client := m.hub.GetClient(roomID, userID)
-
-	// ========== 订阅管理 ==========
-	subMgr := GetSubscriptionManager()
-
-	if mode == model.RoomModeListen {
-		// 切换到听歌模式 → 订阅
-		if client != nil {
-			subMgr.Subscribe(roomID, client)
-		}
-
-		if isOwner {
-			// 房主进入听歌模式，注册为发布者
-			if client != nil {
-				subMgr.SetMaster(roomID, client)
-			}
-			// 广播房主模式变更
-			m.broadcastMasterModeChange(roomID, mode)
-		} else {
-			// 非房主，检查房主是否在听歌模式，如果是则请求同步
-			if subMgr.IsMasterInListenMode(roomID) {
-				m.requestMasterStateForUser(ctx, roomID, userID)
-			}
-		}
-	} else {
-		// 切换到聊天模式 → 取消订阅
-		subMgr.Unsubscribe(roomID, userID)
-
-		if isOwner {
-			// 房主退出听歌模式，清除发布者
-			subMgr.ClearMaster(roomID)
-			// 广播房主模式变更
-			m.broadcastMasterModeChange(roomID, mode)
-		}
+	switch {
+	case isOwner:
+		m.broadcastMasterModeChange(roomID, mode)
+	case room != nil && mode == model.RoomModeListen && m.isListening(roomID, room.OwnerID):
+		m.requestMasterStateForUser(roomID, room.OwnerID, userID)
 	}
 
 	logger.Info("用户切换模式",
@@ -448,24 +410,24 @@ func (m *RoomManager) broadcastMasterModeChange(roomID string, mode string) {
 }
 
 // requestMasterStateForUser 为特定用户请求房主状态
-func (m *RoomManager) requestMasterStateForUser(ctx context.Context, roomID string, userID int64) {
-	room, err := m.GetRoom(ctx, roomID)
-	if err != nil || room == nil {
-		return
-	}
-
-	// 通知房主有用户需要同步
+func (m *RoomManager) requestMasterStateForUser(roomID string, ownerID, userID int64) {
 	msg := &WSMessage{
 		Type:   MsgTypeMasterRequest,
 		RoomID: roomID,
 		UserID: userID,
 	}
-	m.hub.SendToUser(roomID, room.OwnerID, msg)
+	m.hub.SendToUser(roomID, ownerID, msg)
 
-	logger.Debug("请求房主上报状态给新订阅用户",
+	logger.Debug("请求房主上报状态给新进入听歌模式的用户",
 		logger.String("roomId", roomID),
 		logger.Int64("requesterId", userID),
-		logger.Int64("ownerId", room.OwnerID))
+		logger.Int64("ownerId", ownerID))
+}
+
+// isListening 报告用户此刻是否连着这个房间、且在听歌模式（以连接的模式为准，接入时从成员记录恢复）
+func (m *RoomManager) isListening(roomID string, userID int64) bool {
+	client := m.hub.GetClient(roomID, userID)
+	return client != nil && client.GetMode() == model.RoomModeListen
 }
 
 // ========== 播放控制 ==========
@@ -900,8 +862,7 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 
 		// 如果是房主且在听歌模式，更新当前播放为这首歌
 		room, _ := m.GetRoom(ctx, client.RoomID)
-		subMgr := GetSubscriptionManager()
-		if room != nil && room.OwnerID == client.UserID && subMgr.IsMasterInListenMode(client.RoomID) {
+		if room != nil && room.OwnerID == client.UserID && client.GetMode() == model.RoomModeListen {
 			newIndex := len(playlist) - 1
 			state := &model.RoomPlaybackState{
 				CurrentIndex: newIndex,
@@ -994,7 +955,6 @@ func restoreMode(client *Client, mode string) {
 		return
 	}
 	client.setMode(model.RoomModeListen)
-	GetSubscriptionManager().Subscribe(client.RoomID, client)
 }
 
 // GetHub 获取 Hub 实例
@@ -1002,7 +962,7 @@ func (m *RoomManager) GetHub() *RoomHub {
 	return m.hub
 }
 
-// handleMasterReport 处理房主上报的播放状态，通过订阅发布机制推送给听歌模式的用户
+// handleMasterReport 处理房主上报的播放状态，推送给听歌模式的用户
 func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, data json.RawMessage) {
 	// 验证是否是房主
 	room, err := m.GetRoom(ctx, client.RoomID)
@@ -1091,37 +1051,24 @@ func (m *RoomManager) handleMasterReport(ctx context.Context, client *Client, da
 			logger.String("roomId", client.RoomID))
 	}
 
-	// 广播给所有听歌模式的用户（无论房主是否在听歌模式）
-	// 这样即使房主在聊天模式，听歌模式的用户也能同步
+	// 发给听歌模式的人。前端只在房主处于听歌模式时上报（roomListenSync.ts），这里不再检查房主的模式
 	m.broadcastMasterSyncToListeners(client.RoomID, &syncData, client.UserID)
 	m.preheatNext(ctx, client.RoomID, &syncData)
 }
 
-// broadcastMasterSyncToListeners 广播房主播放状态给所有听歌模式的用户
+// broadcastMasterSyncToListeners 把房主的播放状态发给听歌模式的人（不发回上报的房主）
 func (m *RoomManager) broadcastMasterSyncToListeners(roomID string, syncData *MasterSyncData, excludeUserID int64) {
-	// 首先尝试通过订阅管理器推送（如果房主在听歌模式）
-	subMgr := GetSubscriptionManager()
-	if subMgr.HasSubscribers(roomID) {
-		subMgr.Publish(roomID, syncData, excludeUserID)
-		return
-	}
-
-	// 如果没有订阅者，则广播给所有听歌模式的用户
 	data, err := json.Marshal(syncData)
 	if err != nil {
 		return
 	}
-
 	msg := &WSMessage{
-		Type:      MsgTypeMasterSync,
-		RoomID:    roomID,
-		UserID:    syncData.MasterID,
-		Username:  syncData.MasterName,
-		Data:      data,
-		Timestamp: time.Now().UnixMilli(),
+		Type:     MsgTypeMasterSync,
+		RoomID:   roomID,
+		UserID:   syncData.MasterID,
+		Username: syncData.MasterName,
+		Data:     data,
 	}
-
-	// 只发送给听歌模式的用户
 	m.hub.BroadcastWSMessage(roomID, msg, excludeUserID, model.RoomModeListen)
 }
 
@@ -1220,79 +1167,20 @@ func (m *RoomManager) handleSongChange(ctx context.Context, client *Client, data
 		logger.Int64("stateVersion", newVersion))
 }
 
-// broadcastSongChange 广播切歌消息给所有 listen 模式用户和房主
+// broadcastSongChange 把切歌发给听歌模式的人，包括切歌的人自己（确认同步）。
+// 聊天模式的房主不需要：他不上报进度，前端也不跟随切歌；听歌模式的房主经这次广播收到，只收一次
 func (m *RoomManager) broadcastSongChange(roomID string, songData *SongChangeData) {
 	data, err := json.Marshal(songData)
 	if err != nil {
 		logger.Warn("序列化切歌数据失败", logger.ErrorField(err))
 		return
 	}
-
 	msg := &WSMessage{
-		Type:      MsgTypeSongChange,
-		RoomID:    roomID,
-		UserID:    songData.ChangedBy,
-		Username:  songData.ChangedByName,
-		Data:      data,
-		Timestamp: songData.Timestamp,
+		Type:     MsgTypeSongChange,
+		RoomID:   roomID,
+		UserID:   songData.ChangedBy,
+		Username: songData.ChangedByName,
+		Data:     data,
 	}
-
-	// 获取房间信息
-	ctx := context.Background()
-	room, err := m.repo.GetByID(ctx, roomID)
-	if err != nil {
-		logger.Warn("获取房间信息失败", logger.ErrorField(err))
-		return
-	}
-	if room == nil {
-		return
-	}
-
-	// 调试日志：列出所有客户端及其模式
-	clients := m.hub.GetRoomClients(roomID)
-	for _, c := range clients {
-		logger.Info("房间客户端状态",
-			logger.String("roomID", roomID),
-			logger.Int64("userID", c.UserID),
-			logger.String("mode", c.GetMode()),
-			logger.Bool("isOwner", c.UserID == room.OwnerID))
-	}
-
-	// 广播给所有 listen 模式用户（包括切歌用户自己，因为要确认同步）
-	logger.Info("广播切歌消息给 listen 模式用户",
-		logger.String("roomID", roomID),
-		logger.String("songName", songData.SongName),
-		logger.Int64("changedBy", songData.ChangedBy))
 	m.hub.BroadcastWSMessage(roomID, msg, 0, model.RoomModeListen)
-
-	// 额外发送给房主（房主可能不在 listen 模式，但需要同步切歌以保持状态一致）
-	// 这样房主的 master_report 会自动使用新歌曲，避免授权用户切歌被房主旧状态覆盖
-	// 如果切歌的不是房主自己，才需要额外通知房主
-	if songData.ChangedBy != room.OwnerID {
-		ownerClient := m.hub.GetClient(roomID, room.OwnerID)
-		if ownerClient != nil {
-			logger.Info("房主客户端信息",
-				logger.Int64("ownerID", room.OwnerID),
-				logger.String("ownerMode", ownerClient.GetMode()))
-		}
-
-		ownerMsg := &WSMessage{
-			Type:      MsgTypeSongChange,
-			RoomID:    roomID,
-			UserID:    songData.ChangedBy,
-			Username:  songData.ChangedByName,
-			Data:      data,
-			Timestamp: songData.Timestamp,
-		}
-		if err := m.hub.SendToUser(roomID, room.OwnerID, ownerMsg); err != nil {
-			logger.Warn("发送切歌消息给房主失败",
-				logger.ErrorField(err),
-				logger.Int64("ownerID", room.OwnerID))
-		} else {
-			logger.Info("切歌消息已直接发送给房主",
-				logger.String("roomID", roomID),
-				logger.Int64("ownerID", room.OwnerID),
-				logger.String("songName", songData.SongName))
-		}
-	}
 }

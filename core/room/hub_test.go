@@ -119,9 +119,6 @@ func TestHeartbeatTimeoutDoesNotDeadlock(t *testing.T) {
 func TestLateUnregisterOfReplacedClientKeepsNewOne(t *testing.T) {
 	const roomID = "room-replace"
 	h := NewRoomHub()
-	subs := GetSubscriptionManager()
-	t.Cleanup(func() { subs.CleanupRoom(roomID) })
-
 	oldConn := NewClient(h, nil, roomID, 7, "u")
 	h.registerClient(oldConn)
 	newConn := NewClient(h, nil, roomID, 7, "u")
@@ -130,9 +127,6 @@ func TestLateUnregisterOfReplacedClientKeepsNewOne(t *testing.T) {
 	if !isClosed(oldConn) {
 		t.Fatal("被替换的旧连接应已关闭")
 	}
-	subs.Subscribe(roomID, newConn)
-	subs.SetMaster(roomID, newConn)
-
 	h.removeClient(oldConn) // 旧连接 ReadPump 退出时的注销
 
 	if got := h.GetClient(roomID, 7); got != newConn {
@@ -141,23 +135,8 @@ func TestLateUnregisterOfReplacedClientKeepsNewOne(t *testing.T) {
 	if n := len(h.GetRoomClients(roomID)); n != 1 {
 		t.Fatalf("房间内应只剩新连接，实际 %d 个", n)
 	}
-	subs.mu.RLock()
-	n := len(subs.subscribers[roomID])
-	subs.mu.RUnlock()
-	if n != 1 {
-		t.Fatalf("新连接的播放订阅被误删：订阅数 = %d", n)
-	}
 	if isClosed(newConn) {
 		t.Fatal("新连接不应被关闭")
-	}
-
-	// 房主在听歌模式下断线：订阅随连接移除；"房主在听歌模式"是房主的选择，重连后应继续生效
-	h.removeClient(newConn)
-	if subs.HasSubscribers(roomID) {
-		t.Fatal("断线连接仍残留在订阅者中")
-	}
-	if !subs.IsMasterInListenMode(roomID) {
-		t.Fatal("房主断线不应清除听歌模式发布者状态（见 RoomManager.LeaveRoom 的约定）")
 	}
 }
 
@@ -279,9 +258,6 @@ func TestOnlySendPrimitivesTouchSendChannel(t *testing.T) {
 // 回归：重连后的连接默认是聊天模式，听歌模式成员会收不到 OnlyMode=listen 的切歌广播。
 func TestReconnectedListenerKeepsReceivingListenBroadcasts(t *testing.T) {
 	const roomID = "room-reconnect"
-	subs := GetSubscriptionManager()
-	t.Cleanup(func() { subs.CleanupRoom(roomID) })
-
 	h := NewRoomHub()
 	listener := NewClient(h, nil, roomID, 5, "u")
 	restoreMode(listener, model.RoomModeListen)
@@ -296,8 +272,5 @@ func TestReconnectedListenerKeepsReceivingListenBroadcasts(t *testing.T) {
 	h.broadcastToRoom(&BroadcastMessage{RoomID: roomID, Message: []byte("song_change"), OnlyMode: model.RoomModeListen})
 	if len(listener.send) != 1 || len(chatter.send) != 0 {
 		t.Fatalf("listen 成员应收到 1 条、chat 成员 0 条，实际 %d / %d", len(listener.send), len(chatter.send))
-	}
-	if !subs.HasSubscribers(roomID) {
-		t.Fatal("听歌模式成员重连后应重新订阅播放状态")
 	}
 }

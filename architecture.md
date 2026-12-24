@@ -9,9 +9,8 @@
   │   ├── Pipeline 流水线
   │   └── 预热服务
   ├── room/           # 房间协同核心
-  │   ├── RoomHub (WebSocket 中枢)
-  │   ├── RoomManager (业务逻辑)
-  │   └── Subscription (发布订阅)
+  │   ├── RoomHub (WebSocket 中枢：谁在线、每条连接的模式)
+  │   └── RoomManager (业务逻辑)
   ├── agent/          # AI 对话核心
   │   └── MusicAgent (流式聊天)
   ├── netease/        # 网易云音乐集成
@@ -205,45 +204,45 @@
       participant WS as WebSocket
       participant RH as Room Hub
       participant RM as Room Manager
-      participant Sub as Subscription Mgr
       participant C as Redis Cache
+      participant DB as MySQL
 
-      U1->>WS: 创建房间
-      WS->>RM: CreateRoom()
-      RM->>C: 写入房间状态
+      U1->>RM: 创建房间（HTTP）
+      RM->>DB: 房间与房主的成员记录
       RM-->>U1: 返回房间 ID
 
-      U2->>WS: 加入房间
-      WS->>RM: JoinRoom()
-      RM->>C: 添加成员
-      RM->>RH: BroadcastMemberJoin()
-      RH-->>U1: 推送成员加入消息
+      U2->>RM: 加入房间（HTTP）
+      RM->>DB: 成员记录（已是成员的直接返回）
+      U2->>WS: 接入房间 WebSocket
+      WS->>RM: Connect()（查成员记录，恢复保存的模式）
+      RM->>RH: Register()
+      RH-->>U2: connection_state: connected（前端随后重新取成员与歌单）
+      RH-->>U1: join（U2 的第一条连接，带成员信息）
 
-      U1->>WS: 切换到听歌模式
-      WS->>RM: SwitchMode(listen)
-      RM->>Sub: SetMaster(U1)
-      RM->>C: 更新用户模式
+      U1->>RM: 切换到听歌模式（HTTP /api/rooms/mode；前端另发一次 WS mode_sync，见 TASKS.md T-ROOM-07）
+      RM->>DB: 更新成员记录的模式
+      RM->>RH: 更新连接的模式，广播 master_mode
 
-      U2->>WS: 切换到听歌模式
-      WS->>RM: SwitchMode(listen)
-      RM->>Sub: Subscribe(U2)
+      U2->>RM: 切换到听歌模式（同上）
+      RM->>DB: 更新成员记录的模式
+      RM->>RH: 更新连接的模式；房主在听歌模式时向他发 master_request
 
       loop 播放状态同步
           U1->>WS: MasterReport (播放状态)
           WS->>RM: handleMasterReport()
           RM->>C: SetPlaybackState()
-          RM->>Sub: Publish(state)
-          Sub-->>U2: 推送播放状态
+          RM->>RH: 广播 master_sync（只发给听歌模式的连接，不发回房主）
+          RH-->>U2: 推送播放状态
       end
 
       alt 授权用户切歌
           U2->>WS: SongChange (新歌曲)
           WS->>RM: handleSongChange()
-          RM->>RM: 验证权限
+          RM->>DB: 验证权限（成员记录）
           RM->>C: 更新状态（版本号 +1）
-          RM->>Sub: BroadcastSongChange()
-          Sub-->>U1: 通知房主切歌
-          Sub-->>U2: 确认切歌成功
+          RM->>RH: 广播 song_change（只发给听歌模式的连接）
+          RH-->>U1: 听歌模式的房主跟着切歌
+          RH-->>U2: 确认切歌成功
       end
 
   ---
@@ -335,26 +334,16 @@
   roomRepo := repository.NewGormRoomRepository(db.GormDB)
   roomCache := cache.NewRoomCache()
   roomHub := room.NewRoomHub()
-  roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub)
+  roomManager := room.NewRoomManager(roomRepo, roomCache, roomHub, streamProcessor, neteaseClient)
   roomHandler := NewRoomHandler(roomManager)
 
-  3. 单例模式
-
-  // subscription.go:22-34
-  var subscriptionManager *PlaybackSubscription
-  var subscriptionOnce sync.Once
-
-  func GetSubscriptionManager() *PlaybackSubscription {
-      subscriptionOnce.Do(func() { ... })
-  }
-
-  4. 中间件链
+  3. 中间件链
 
   // server.go:148-163
   router.Use(CORSMiddleware)
   router.HandleFunc("/api/*", AuthMiddleware(handler))
 
-  5. 优雅关闭
+  4. 优雅关闭
 
   // server.go:281-301
   <-stop  // 等待中断信号

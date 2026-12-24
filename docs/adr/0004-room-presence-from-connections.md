@@ -1,7 +1,7 @@
 # ADR 0004：房间里谁在线，以 hub 里连着的 WebSocket 为准
 
 - 状态：已采纳（2026-12-24）
-- 执行：`core/room/presence_test.go`、`core/room/hub_test.go`、`server/room_routes_test.go`，
+- 执行：`core/room/presence_test.go`、`core/room/listen_sync_test.go`、`core/room/hub_test.go`、`server/room_routes_test.go`，
   e2e 用例“房间连接注册好后重新取在线成员与歌单……”（`web/ui/e2e/run.mjs`）
 
 ## 背景
@@ -24,6 +24,7 @@
 
 - **在线**只看 `RoomHub`：用户在这个房间至少有一条注册好的连接，就算在线。Redis 在线表与它的 8 个读写方法删除。
   同一账号的新连接在同一把锁里替换旧连接，任何时刻一个用户在房间里只有一条连接，在线列表与人数不会把他算两次。
+- **听歌模式**也看连接：一起听的消息（`master_sync`、`song_change`、`playback`）按连接的模式经 hub 广播，“房主在听歌模式”看房主连接的模式。成员记录保存用户选的模式，接入时恢复到连接上。批次 58 删除了与之重复的订阅表 `PlaybackSubscription`（`core/room/listen_sync_test.go` 执行）。
 - **角色与权限**只看数据库的成员记录：`Role == owner || CanControl`（`RoomManager.canControl`）。
   转让与授权只写数据库，不再同步第二份。
 - **上线与离开由 hub 宣布**：用户在房间的第一条连接注册好时，向其他人发 `join`，

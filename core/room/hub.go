@@ -46,7 +46,7 @@ const (
 	MsgTypeMasterReport    MessageType = "master_report"    // 房主上报播放状态（房主 -> 服务端）
 	MsgTypeMasterRequest   MessageType = "master_request"   // 请求房主播放状态（用户 -> 服务端 -> 房主）
 
-	// 订阅相关消息
+	// 听歌模式消息
 	MsgTypeMasterModeChange MessageType = "master_mode" // 房主模式变更通知
 	MsgTypeSongPlay         MessageType = "song_play"   // 播放歌曲（添加到歌单并播放）
 
@@ -426,7 +426,7 @@ func (h *RoomHub) registerClient(client *Client) {
 }
 
 // removeClient 移除客户端（幂等，在 Run goroutine 中执行）。
-// 被新连接替换掉的旧连接稍后再注销时，不能误删新连接的映射与订阅。
+// 被新连接替换掉的旧连接稍后再注销时，不能误删新连接的映射。
 // 移除的是这个用户在房间里的最后一条连接时，向其他人宣布他离开。
 func (h *RoomHub) removeClient(client *Client) {
 	roomID := client.RoomID
@@ -446,7 +446,6 @@ func (h *RoomHub) removeClient(client *Client) {
 	h.mu.Unlock()
 
 	client.closeSend()
-	GetSubscriptionManager().detach(roomID, client)
 	if left {
 		h.announce(client, &WSMessage{Type: MsgTypeLeave, RoomID: roomID, UserID: client.UserID})
 	}
