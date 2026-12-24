@@ -52,7 +52,7 @@ flowchart LR
 | temp 目录保留 | 900 s | `core/audio/stream_handler.go` `processStream` |
 | Redis 分片 TTL | 1800 s | `core/audio/pipeline_processor.go` |
 | 预热触发 | 房主每次上报时判断：当前歌已转码完成，且剩余 30 s 或进度 80% | `core/room/preheat.go` |
-| 房主上报 | 每 5 s 一次 + play/pause/seek/切歌事件（批次 36 之前实际随每次 timeupdate 上报，Chrome 实测约 13.7 次/s） | `web/ui/src/components/room/RoomView.tsx` 的房主上报 effect |
+| 房主上报 | 每 5 s 一次 + play/pause/seek/切歌事件（批次 36 之前实际随每次 timeupdate 上报，Chrome 实测约 13.7 次/s） | `web/ui/src/contexts/roomListenSync.ts` 的房主上报 effect（批次 56 之前在 `RoomView.tsx`，只在房间页上报） |
 | 前端心跳 / 服务端超时 | 20 s / 90 s | `core/room/hub.go` |
 
 **首播延迟（估算）**：下载 FLAC 30 MB（按 10 MB/s 计 ≈ 3 s）+ ffmpeg 产出前 2 个分片（≈ 1 s）+ 播放器拉取（≈ 0.2 s）≈ **4–5 s**。

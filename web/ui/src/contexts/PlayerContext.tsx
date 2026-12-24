@@ -925,7 +925,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   // ==================== 房间听歌模式 ====================
-  // 两个入口：RoomView 在用户操作时立即调用 enterRoomMode/exitRoomMode（不等服务端确认）；
+  // 两个入口：切换模式（RoomContext 的 switchMode，见 roomListenSync.ts）与离开、解散房间时立即调用 enterRoomMode/exitRoomMode（不等服务端确认）；
   // RoomContext 的 'room-playlist-update' 事件带来服务端确认的模式，覆盖不经过这两个调用的变化（重新加入一个我仍在听歌模式的房间、不在房间页时房间消失）。
 
   const savePersonalSnapshot = useCallback(() => {
@@ -956,7 +956,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     addToast({ type: 'info', message: '已恢复个人播放列表', duration: 2000 });
   }, [releaseAudio, progress, refreshRoomMode, addToast]);
 
-  // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：RoomView 已乐观切换、确认尚未到达时，
+  // 只在服务端确认的模式发生变化时进入或退出（边沿触发）：已乐观切换、确认尚未到达时，
   // 期间的歌单或权限更新带着旧模式，不能把刚做的切换撤回。重新加入听歌模式的房间时只保存个人状态，不打断播放。
   const confirmedListenModeRef = React.useRef(false);
   const handleRoomPlaylistUpdate = ({ playlist, isOwner, isListenMode, canControl }: RoomPlaylistUpdate) => {

@@ -20,6 +20,8 @@
 // - 拖拽排序经过服务端，请求依次发出；下一首按来源与 ID 找当前歌；听歌模式下只有房主在歌结束时切歌（批次 49）
 // - 个人播放列表只有一份状态：听歌模式下面板不显示它，Bot 页照样按它判断歌在不在列表里，删歌不切房间的歌（批次 50）
 // - 房间连接意外断开后自动重连且只剩一条；被同一账号的新连接替换后不重连；离开聊天助手后不再连回（批次 53）
+// - 一起听的同步不随房间页卸载：听众在别的页面跟随房主，房主在别的页面上报并应答状态请求；
+//   房主在聊天模式下不跟随切歌、不应答（批次 56）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -160,6 +162,12 @@ const roomResponses = ({ asOwner = true, roomPlaylist = ROOM_PLAYLIST } = {}) =>
   ];
 };
 const sentOfType = (messages, type) => messages.filter((m) => m.type === type).map((m) => ({ ...m, data: m.data && JSON.parse(m.data) }));
+
+// 应用内切到曲库页（点导航栏，不刷新页面）：当前页面的组件随之卸载，房间连接与播放器保留
+async function openLibraryInApp(page) {
+  await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Library').click()`);
+  await page.waitFor(`location.pathname === '${BASE}/music-library'`, '跳到曲库页');
+}
 
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
 // 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
@@ -771,6 +779,93 @@ const tests = [
     },
   },
   {
+    name: '一起听跨页面：听众在别的页面仍跟随房主与切歌，房主退出听歌模式时跟着退出',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      await openLibraryInApp(page);
+      const since = wsMessages.length;
+
+      wsSend({
+        type: 'master_sync',
+        data: { songId: '3', songName: 'personal-long', artist: 'e2e', cover: '', duration: 20000, position: 2, isPlaying: true, hlsUrl: '/streams/3/playlist.m3u8', serverTime: Date.now(), masterId: 2, masterName: 'owner' },
+      });
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.isPlaying && s.currentTrack?.title === 'personal-long'; })()`,
+        '在曲库页跟随房主播放本地歌 3',
+      );
+
+      wsSend({
+        type: 'song_change',
+        data: { songId: '1', songName: 'room-local', artist: 'e2e', cover: '', duration: 3000, hlsUrl: '/streams/1/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'owner', timestamp: Date.now() },
+      });
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.currentTrack?.title === 'room-local'; })()`,
+        '在曲库页跟着切到本地歌 1',
+      );
+
+      wsSend({ type: 'master_mode', data: { mode: 'chat' } });
+      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'chat'), '房主退出听歌模式后跟着切回聊天模式');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '一起听跨页面：房主在别的页面仍上报播放状态，并应答听众的状态请求',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      // 有切歌权限的成员切到本地歌 3，房主跟着播放；收到切歌后房主暂停上报 3 秒，恢复时立即上报一次新歌
+      const sinceChange = wsMessages.length;
+      wsSend({
+        type: 'song_change',
+        data: { songId: '3', songName: 'personal-long', artist: 'e2e', cover: '', duration: 20000, hlsUrl: '/streams/3/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+      });
+      await page.waitFor(
+        `(() => { const s = ${storedPlayer}; return s?.isPlaying && s.currentTrack?.title === 'personal-long'; })()`,
+        '房主播放本地歌 3',
+      );
+      await until(() => sentOfType(wsMessages.slice(sinceChange), 'master_report').some((r) => r.data.songId === '3'), '切歌后恢复上报', 6000);
+      await openLibraryInApp(page);
+
+      // 在曲库页暂停：暂停事件照样上报
+      let since = wsMessages.length;
+      await page.evaluate(`document.querySelector('button[aria-label="暂停"]').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'master_report').some((r) => r.data.songId === '3' && !r.data.isPlaying), '在曲库页暂停后上报');
+
+      // 暂停时定时上报不发：这时收到的上报只可能是对状态请求的应答
+      since = wsMessages.length;
+      wsSend({ type: 'master_request' });
+      await until(() => sentOfType(wsMessages.slice(since), 'master_report').some((r) => r.data.songId === '3'), '在曲库页应答状态请求', 3000);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '一起听：房主切回聊天模式后不跟随成员切歌，也不应答状态请求',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const personal = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: personal, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [personal] };
+      const page = await openListeningRoom(chrome, app, wsMessages, { saved });
+      const since = wsMessages.length;
+      await page.evaluate(`document.querySelector('button[title="听歌模式"]').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'mode_sync').some((m) => m.data.mode === 'chat'), '房主切回聊天模式');
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'personal-long'`, '恢复房主的个人歌');
+
+      // 聊天模式下放的是房主的个人歌：成员切歌不能把它顶掉，房主也不能拿它去应答听众
+      wsSend({
+        type: 'song_change',
+        data: { songId: '1', songName: 'room-local', artist: 'e2e', cover: '', duration: 3000, hlsUrl: '/streams/1/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+      });
+      wsSend({ type: 'master_request' });
+      await sleep(1500);
+      const current = await page.evaluate(`${storedPlayer}?.currentTrack?.title`);
+      assert(current === 'personal-long', `聊天模式下成员切歌替换了房主的个人歌：${current}`);
+      const reports = sentOfType(wsMessages.slice(since), 'master_report');
+      assert(reports.length === 0, `聊天模式下房主仍在上报：${JSON.stringify(reports.map((r) => r.data))}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '旧版本保存的歌：刷新后按它的 hlsPlaylistUrl 恢复（旧版房间听众把本地歌标成了网易云）',
     async run({ chrome, app, fixtures, backendLog }) {
       const legacy = { id: '3', neteaseId: 3, title: 'legacy-room-local', artist: 'e2e', album: '', coverArtPath: '', hlsPlaylistUrl: '/streams/3/playlist.m3u8', position: 0, source: 'netease' };
@@ -871,9 +966,7 @@ const tests = [
       await page.evaluate(`${toggle}.click()`);
       await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
 
-      // 应用内切到曲库页，聊天助手随 Bot 页卸载
-      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Library').click()`);
-      await page.waitFor(`location.pathname === '${BASE}/music-library'`, '跳到曲库页');
+      await openLibraryInApp(page); // 聊天助手随 Bot 页卸载
       await until(() => !openSockets().some(isChat), '断开聊天 WebSocket', 5000);
       await sleep(4000); // 关闭触发的 onclose 曾在卸载之后执行，3 秒后按旧令牌重连
       const opened = wsOpened.filter(isChat).length - before;

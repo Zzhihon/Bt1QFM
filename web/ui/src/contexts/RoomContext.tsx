@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useRef, useEff
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { closeQuietly } from '../utils/socket';
+import { useListenSync } from './roomListenSync';
 import {
   Room,
   RoomMember,
@@ -40,6 +41,7 @@ interface RoomContextType {
   error: string | null;
   reconnectAttempt: number; // 重连尝试次数
   isOwner: boolean; // 是否是房主
+  isSyncing: boolean; // 一起听正在跟随房主切歌或调整进度
 
   // 新增：详细的连接状态
   connectionStatus: ConnectionStatus;
@@ -54,8 +56,7 @@ interface RoomContextType {
   leaveRoom: () => Promise<void>;
   disbandRoom: () => Promise<void>; // 解散房间（仅房主）
 
-  // 模式切换
-  // 切换我在房间里的模式；服务端确认后才更新 myMember，返回是否成功
+  // 切换我在房间里的模式：播放器立即切换，再通知服务端，失败时撤销并提示；服务端确认后才更新 myMember，返回是否成功
   switchMode: (mode: 'chat' | 'listen') => Promise<boolean>;
 
   // 歌单操作
@@ -390,10 +391,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           break;
 
         case 'song_change':
-          // 有权限用户切歌后的同步消息 - 通过自定义事件通知所有 listen 用户
+          // 有权限用户切歌后的同步消息：听歌模式的成员与房主在 useListenSync 里跟着切歌
           if (message.data) {
             const songChangeData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            // 传递当前用户是否是房主的信息，以便 RoomView 中房主可以更新追踪状态
             window.dispatchEvent(new CustomEvent('room-song-change', { detail: songChangeData }));
           }
           break;
@@ -743,8 +743,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [authToken, currentRoom, resetRoom]);
 
-  // 切换模式
-  const switchMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
+  // 把我在房间里的模式告诉服务端，服务端确认后才更新 myMember；播放器的切换由 useListenSync 的 switchMode 负责
+  const postMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
     if (!authToken || !currentRoom) return false;
 
     try {
@@ -856,8 +856,11 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     sendWSMessage('song_change', data);
   }, [sendWSMessage]);
 
-  // 计算是否是房主
-  const isOwner = currentRoom?.ownerId === currentUser?.id;
+  // 计算是否是房主（不在房间里时不是：未登录时 currentRoom?.ownerId 与 currentUser?.id 都是 undefined）
+  const isOwner = !!currentRoom && currentRoom.ownerId === currentUser?.id;
+
+  // 一起听的同步挂在这里而不是房间页：听歌模式跨页面保留，同步也要跨页面进行
+  const { isSyncing, switchMode } = useListenSync({ currentRoom, myMember, isConnected, isOwner, postMode, reportMasterPlayback });
 
   // 房间、歌单、我的模式或权限变化时通知 PlayerContext（不在房间页时也要按房间歌单切歌）；
   // 不在房间时同样派发，PlayerContext 据此退出听歌模式
@@ -966,6 +969,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     error,
     reconnectAttempt,
     isOwner,
+    isSyncing,
     // 新增：详细的连接状态
     connectionStatus,
     disconnectReason,

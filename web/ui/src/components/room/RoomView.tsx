@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useRoom } from '../../contexts/RoomContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -10,7 +10,6 @@ import RoomCreate from './RoomCreate';
 import RoomJoin from './RoomJoin';
 import MyRoomList from './MyRoomList';
 import ConnectionStatusIndicator from '../common/ConnectionStatusIndicator';
-import type { MasterSyncData, MasterModeData, SongChangeData } from '../../types';
 import {
   Users,
   Music2,
@@ -22,12 +21,11 @@ import {
   Headphones,
   MessageCircle,
 } from 'lucide-react';
-import { roomSongIdOf, roomSongToTrack, trackStreamUrl } from '../../utils/stream';
 
 const RoomView: React.FC = () => {
   useAuth();
   const { addToast } = useToast();
-  const { enterRoomMode, exitRoomMode, playerState, playTrack, seekTo, pauseTrack, resumeTrack, audioRef } = usePlayer();
+  const { exitRoomMode } = usePlayer();
   const {
     currentRoom,
     members,
@@ -40,7 +38,7 @@ const RoomView: React.FC = () => {
     disbandRoom,
     switchMode,
     isOwner,
-    reportMasterPlayback,
+    isSyncing,
     requestMasterPlayback,
   } = useRoom();
 
@@ -48,13 +46,6 @@ const RoomView: React.FC = () => {
   const [mobileTab, setMobileTab] = useState<'chat' | 'playlist' | 'members'>('chat'); // 移动端当前标签
   const [copied, setCopied] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false); // 是否正在同步中
-  const masterSyncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const lastReportedTrackIdRef = useRef<string | null>(null); // 上次上报的歌曲ID
-  const songChangeSilenceRef = useRef(false); // 切歌静默期标记，避免 song_change 后被 master_sync 覆盖
-  const songChangeSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 静默期定时器
-  const masterReportPausedRef = useRef(false); // 房主上报暂停标记，避免切歌期间上报旧状态
-  const masterReportPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 上报暂停定时器
 
   // 显示错误（排除重连过程中的状态信息）
   useEffect(() => {
@@ -66,51 +57,6 @@ const RoomView: React.FC = () => {
       }
     }
   }, [error, addToast]);
-
-  // 切换我在房间里的模式：先切换播放器（不等服务端确认，切换后立即点下一首也按新模式走），
-  // 再通知服务端；请求失败时撤销切换，让播放器与服务端保持一致
-  const changeMode = useCallback(async (mode: 'chat' | 'listen'): Promise<boolean> => {
-    const applyToPlayer = (listen: boolean) => (listen ? enterRoomMode() : exitRoomMode());
-    applyToPlayer(mode === 'listen');
-    if (await switchMode(mode)) return true;
-    applyToPlayer(mode !== 'listen');
-    addToast({ type: 'error', message: '切换模式失败，请重试', duration: 3000 });
-    return false;
-  }, [enterRoomMode, exitRoomMode, switchMode, addToast]);
-
-  // 进入房间后自动处理模式切换
-  const hasAutoSwitchedRef = useRef(false);
-  useEffect(() => {
-    // 确保只执行一次，且房间和成员信息已加载
-    if (!currentRoom || !myMember || !isConnected || hasAutoSwitchedRef.current) return;
-
-    // 标记已处理，避免重复执行
-    hasAutoSwitchedRef.current = true;
-
-    // 如果已经是 listen 模式，不需要处理
-    if (myMember.mode === 'listen') return;
-
-    if (isOwner) {
-      // 房主自动切换到听歌模式
-      changeMode('listen').then((ok) => {
-        if (ok) addToast({ type: 'info', message: '已自动切换到一起听模式', duration: 3000 });
-      });
-    } else {
-      // 其他用户提示切换
-      addToast({
-        type: 'info',
-        message: '点击右上角切换到「一起听」模式，与房主同步播放',
-        duration: 5000,
-      });
-    }
-  }, [currentRoom, myMember, isConnected, isOwner, changeMode, addToast]);
-
-  // 离开房间时重置自动切换标记
-  useEffect(() => {
-    if (!currentRoom) {
-      hasAutoSwitchedRef.current = false;
-    }
-  }, [currentRoom]);
 
   // 复制房间 ID
   const handleCopyRoomId = async () => {
@@ -148,7 +94,7 @@ const RoomView: React.FC = () => {
   // 切换模式
   const handleSwitchMode = async () => {
     const newMode = myMember?.mode === 'listen' ? 'chat' : 'listen';
-    if (!(await changeMode(newMode))) return;
+    if (!(await switchMode(newMode))) return;
 
     // 如果切换到听歌模式且不是房主，请求房主当前播放状态
     if (newMode === 'listen' && !isOwner) {
@@ -163,333 +109,6 @@ const RoomView: React.FC = () => {
       duration: 2000,
     });
   };
-
-  // 房主上报的播放状态，在上报的那一刻读取：进度、时长与是否在播放取自音频元素（上报由它的事件触发），
-  // 歌曲取自最近一次渲染的 playerState。它不依赖随进度变化的值，所以下面的上报 effect
-  // 不会因进度变化而重建——重建时会立即上报一次，曾让上报从每 5 秒一次变成每秒十几次
-  const playerStateRef = useRef(playerState);
-  playerStateRef.current = playerState;
-  const buildSyncData = useCallback(() => {
-    const { currentTrack, isPlaying } = playerStateRef.current;
-    if (!currentTrack) return null;
-    const audio = audioRef?.current;
-    return {
-      songId: roomSongIdOf(currentTrack),
-      songName: currentTrack.title,
-      artist: currentTrack.artist || '',
-      cover: currentTrack.coverArtPath || '',
-      duration: Math.round((audio && Number.isFinite(audio.duration) ? audio.duration : 0) * 1000), // 转为毫秒
-      position: audio ? audio.currentTime : 0,
-      isPlaying: audio ? !audio.paused : isPlaying,
-      hlsUrl: trackStreamUrl(currentTrack) || '',
-    };
-  }, [audioRef]);
-
-  // 房主事件驱动上报 + 兜底定时上报
-  useEffect(() => {
-    // 只有房主在听歌模式时才上报
-    if (!isOwner || !isConnected || !currentRoom || myMember?.mode !== 'listen') {
-      if (masterSyncIntervalRef.current) {
-        clearInterval(masterSyncIntervalRef.current);
-        masterSyncIntervalRef.current = null;
-      }
-      return;
-    }
-
-    const audio = audioRef?.current;
-    if (!audio) return;
-
-    // 上报函数
-    const doReport = () => {
-      // 如果上报被暂停（正在切歌），跳过本次上报
-      if (masterReportPausedRef.current) {
-        console.log('[房主上报] 切歌期间暂停上报，跳过');
-        return;
-      }
-      const syncData = buildSyncData();
-      if (syncData) {
-        reportMasterPlayback(syncData);
-      }
-    };
-
-    // 播放事件
-    const handlePlay = () => {
-      console.log('[房主上报] 播放事件');
-      doReport();
-    };
-
-    // 暂停事件
-    const handlePause = () => {
-      console.log('[房主上报] 暂停事件');
-      doReport();
-    };
-
-    // 拖动完成事件
-    const handleSeeked = () => {
-      console.log('[房主上报] 拖动事件');
-      doReport();
-    };
-
-    // 立即上报一次
-    doReport();
-
-    // 绑定事件监听
-    audio.addEventListener('play', handlePlay);
-    audio.addEventListener('pause', handlePause);
-    audio.addEventListener('seeked', handleSeeked);
-
-    // 兜底：每 5 秒上报一次（降低频率）
-    masterSyncIntervalRef.current = setInterval(() => {
-      if (!audio.paused) {
-        doReport();
-      }
-    }, 5000);
-
-    return () => {
-      audio.removeEventListener('play', handlePlay);
-      audio.removeEventListener('pause', handlePause);
-      audio.removeEventListener('seeked', handleSeeked);
-      if (masterSyncIntervalRef.current) {
-        clearInterval(masterSyncIntervalRef.current);
-        masterSyncIntervalRef.current = null;
-      }
-    };
-  }, [isOwner, isConnected, currentRoom, myMember?.mode, audioRef, buildSyncData, reportMasterPlayback]);
-
-  // 监听歌曲变化，房主立即上报
-  const playingSongId = roomSongIdOf(playerState.currentTrack);
-  useEffect(() => {
-    if (!isOwner || !isConnected || myMember?.mode !== 'listen' || !playingSongId) return;
-    if (lastReportedTrackIdRef.current === playingSongId) return;
-    console.log('[房主上报] 切换歌曲:', playingSongId);
-    lastReportedTrackIdRef.current = playingSongId;
-
-    const syncData = buildSyncData();
-    if (syncData) {
-      syncData.position = 0; // 新歌从头开始
-      reportMasterPlayback(syncData);
-    }
-  }, [isOwner, isConnected, myMember?.mode, playingSongId, buildSyncData, reportMasterPlayback]);
-
-  // 监听房主模式变更事件
-  useEffect(() => {
-    const handleMasterModeChange = (event: CustomEvent<MasterModeData>) => {
-      const { mode } = event.detail;
-      console.log('[房间] 房主模式变更:', mode);
-
-      // 房主自己不需要收到这个提示
-      if (isOwner) return;
-
-      // 如果房主切换到聊天模式，且当前用户在听歌模式，自动切换到聊天模式
-      if (mode === 'chat' && myMember?.mode === 'listen') {
-        console.log('[房间] 房主退出听歌模式，自动切换到聊天模式');
-        changeMode('chat').then((ok) => {
-          if (ok) addToast({ type: 'info', message: '房主已退出听歌模式，已自动切换到聊天模式', duration: 3000 });
-        });
-      } else if (mode === 'chat') {
-        // 用户本身在聊天模式，但也提示房主状态变化
-        addToast({
-          type: 'info',
-          message: '房主已退出听歌模式',
-          duration: 2000,
-        });
-      } else if (mode === 'listen') {
-        // 房主进入听歌模式
-        addToast({
-          type: 'info',
-          message: '房主已开启听歌模式，可切换到听歌模式一起听',
-          duration: 3000,
-        });
-      }
-    };
-
-    window.addEventListener('room-master-mode-change', handleMasterModeChange as EventListener);
-    return () => {
-      window.removeEventListener('room-master-mode-change', handleMasterModeChange as EventListener);
-    };
-  }, [myMember?.mode, isOwner, changeMode, addToast]);
-
-
-  // 监听房主请求事件（房主收到后立即上报）
-  useEffect(() => {
-    if (!isOwner) return;
-
-    const handleMasterRequest = () => {
-      console.log('[房主] 收到状态请求，立即上报');
-      const syncData = buildSyncData();
-      if (syncData) {
-        reportMasterPlayback(syncData);
-      }
-    };
-
-    window.addEventListener('room-master-request', handleMasterRequest);
-    return () => {
-      window.removeEventListener('room-master-request', handleMasterRequest);
-    };
-  }, [isOwner, buildSyncData, reportMasterPlayback]);
-
-  // 房间模式下的上一首/下一首与房主的自动下一首都由 PlayerContext（handleRoomStep）处理
-  // PlayerContext 会通过 player-song-change 事件通知 RoomContext 发送 WebSocket 消息
-
-  // 处理房主同步消息的回调
-  const handleMasterSync = useCallback((event: CustomEvent<MasterSyncData>) => {
-    // 只有听歌模式的非房主用户才需要同步
-    // 有控制权限的用户在收到 song_change 后会有静默期，这里需要排除
-    if (isOwner || myMember?.mode !== 'listen') return;
-
-    // 如果在静默期内（刚收到 song_change），忽略 master_sync 避免被覆盖
-    if (songChangeSilenceRef.current) {
-      console.log('[听歌模式] 静默期内，忽略 master_sync');
-      return;
-    }
-
-    const syncData = event.detail;
-    const audio = audioRef?.current;
-
-    // 检查是否需要切换歌曲：按房主那首歌的来源与 ID 比较（本地歌的来源只在 hlsUrl 里）
-    const masterTrack = roomSongToTrack(syncData);
-    const masterSongId = roomSongIdOf(masterTrack);
-    if (masterSongId && masterSongId !== roomSongIdOf(playerState.currentTrack)) {
-      // 需要切换歌曲 - 这是重要的同步操作
-      setIsSyncing(true);
-      console.log('[听歌模式] 切换歌曲:', syncData.songName);
-      // 从房主的进度加载，按房主的播放状态决定是否出声。期间退出听歌模式会作废这次加载
-      playTrack(masterTrack, { startAt: syncData.position, autoplay: syncData.isPlaying })
-        .finally(() => setIsSyncing(false));
-    } else {
-      // 同一首歌 - 同步播放状态
-      if (audio) {
-        // 两者都可重复调用；这首歌还在加载时，它们改写的是加载完是否出声
-        if (syncData.isPlaying) resumeTrack();
-        else pauseTrack();
-
-        // 同步进度（差异 > 3 秒才同步，提高阈值减少频繁 seek）
-        const positionDiff = Math.abs(audio.currentTime - syncData.position);
-        if (positionDiff > 3) {
-          setIsSyncing(true);
-          console.log('[听歌模式] 同步进度:', syncData.position);
-          seekTo(syncData.position);
-          setTimeout(() => setIsSyncing(false), 500);
-        }
-      }
-    }
-  }, [isOwner, myMember?.mode, playerState.currentTrack, audioRef, playTrack, seekTo, pauseTrack, resumeTrack]);
-
-  // 处理切歌同步消息的回调（来自任何有权限用户的切歌）
-  const handleSongChange = useCallback((event: CustomEvent<SongChangeData>) => {
-    // 听歌模式的用户需要处理切歌同步
-    // 房主也需要处理：当授权用户切歌时，房主需要同步切换，这样房主的 master_report 才会上报新歌曲
-    const shouldHandle = myMember?.mode === 'listen' || isOwner;
-    if (!shouldHandle) return;
-
-    const songData = event.detail;
-    const nextTrack = roomSongToTrack(songData);
-    const nextSongId = roomSongIdOf(nextTrack);
-
-    // 检查是否是自己发起的切歌（避免重复处理）
-    // 注意：切歌者的本地已经开始播放了，不需要再同步
-    if (nextSongId === roomSongIdOf(playerState.currentTrack)) {
-      console.log('[切歌同步] 同一首歌，跳过');
-      return;
-    }
-
-    console.log('[切歌同步] 收到切歌消息:', songData.songName, '来自:', songData.changedByName, '我是房主:', isOwner);
-
-    // 设置静默期：在此期间忽略 master_sync，避免被房主旧状态覆盖
-    // 清除之前的定时器
-    if (songChangeSilenceTimerRef.current) {
-      clearTimeout(songChangeSilenceTimerRef.current);
-    }
-    songChangeSilenceRef.current = true;
-    // 静默期 5 秒后解除
-    songChangeSilenceTimerRef.current = setTimeout(() => {
-      songChangeSilenceRef.current = false;
-      console.log('[切歌同步] 静默期结束');
-    }, 5000);
-
-    // 如果是房主，立即暂停上报，避免在切歌过程中上报旧状态
-    // 这必须在 playTrack 之前设置，因为 playTrack 可能会触发上报事件
-    if (isOwner) {
-      lastReportedTrackIdRef.current = nextSongId;
-      masterReportPausedRef.current = true;
-      console.log('[房主] 收到切歌，暂停上报');
-
-      // 清除之前的暂停定时器
-      if (masterReportPauseTimerRef.current) {
-        clearTimeout(masterReportPauseTimerRef.current);
-      }
-      // 3秒后恢复上报（足够新歌曲加载完成）
-      masterReportPauseTimerRef.current = setTimeout(() => {
-        masterReportPausedRef.current = false;
-        console.log('[房主] 切歌完成，恢复上报');
-        // 恢复后立即上报一次新状态
-        const newSyncData = buildSyncData();
-        if (newSyncData && newSyncData.songId === nextSongId) {
-          reportMasterPlayback(newSyncData);
-        }
-      }, 3000);
-    }
-
-    // 从切歌时的进度加载，按切歌者的播放状态决定是否出声。期间退出听歌模式会作废这次加载
-    setIsSyncing(true);
-    playTrack(nextTrack, { startAt: songData.position, autoplay: songData.isPlaying })
-      .finally(() => setIsSyncing(false));
-  }, [myMember?.mode, playerState.currentTrack, playTrack, isOwner, buildSyncData, reportMasterPlayback]);
-
-  // 组件卸载时清理定时器
-  useEffect(() => {
-    return () => {
-      if (songChangeSilenceTimerRef.current) {
-        clearTimeout(songChangeSilenceTimerRef.current);
-      }
-      if (masterReportPauseTimerRef.current) {
-        clearTimeout(masterReportPauseTimerRef.current);
-      }
-    };
-  }, []);
-
-  // 监听房主同步事件
-  useEffect(() => {
-    window.addEventListener('room-master-sync', handleMasterSync as EventListener);
-    return () => {
-      window.removeEventListener('room-master-sync', handleMasterSync as EventListener);
-    };
-  }, [handleMasterSync]);
-
-  // 监听切歌同步事件（来自任何有权限用户的切歌）
-  useEffect(() => {
-    window.addEventListener('room-song-change', handleSongChange as EventListener);
-    return () => {
-      window.removeEventListener('room-song-change', handleSongChange as EventListener);
-    };
-  }, [handleSongChange]);
-
-  // 监听本地切歌事件（授权用户自己切歌时立即进入静默期）
-  // 这是关键：在发送 song_change 消息的同时立即进入静默期，避免被房主的旧状态覆盖
-  useEffect(() => {
-    // 只有有权限的用户（非房主但有 canControl 权限）才需要监听
-    const canControl = myMember?.canControl || false;
-    if (isOwner || !canControl || myMember?.mode !== 'listen') return;
-
-    const handleLocalSongChange = () => {
-      console.log('[授权用户] 本地切歌，立即进入静默期');
-      // 立即进入静默期
-      if (songChangeSilenceTimerRef.current) {
-        clearTimeout(songChangeSilenceTimerRef.current);
-      }
-      songChangeSilenceRef.current = true;
-      // 静默期 5 秒后解除
-      songChangeSilenceTimerRef.current = setTimeout(() => {
-        songChangeSilenceRef.current = false;
-        console.log('[授权用户] 静默期结束');
-      }, 5000);
-    };
-
-    window.addEventListener('player-song-change', handleLocalSongChange);
-    return () => {
-      window.removeEventListener('player-song-change', handleLocalSongChange);
-    };
-  }, [isOwner, myMember?.canControl, myMember?.mode]);
 
   // 如果不在房间中，显示创建/加入界面
   if (!currentRoom) {
