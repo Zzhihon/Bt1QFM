@@ -5123,3 +5123,23 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 101/101（与批次 160 同一次运行）。
 
+## 批次 162：只发给一个人的房间提示；聊天存不下就不广播（T-ROOM-15）（2026-12-25）
+
+**问题**（批次 152 之后的前后端扫描，已核对）：
+- 后端：`SendMessage`、`SendSongSearchMessage` 写库失败只记 Warn，照常广播，返回值永远是 nil。在场的人看得到；之后进房或刷新的人在聊天记录里找不到这条。
+- 前端扫描另指出：`/netease` 搜不到或失败时，结果以发起人的身份发成一条聊天并存档，别人看到他“说了”这句。T-REL-20 当时注明“只发给发起人的提示”没有做。
+
+**改动**：
+- 新增消息类型 `notice`：只发给房间里的一个人，不存进聊天记录。发送经 `RoomManager.notify`，内部用已有的 `hub.SendToUser`；他已断开时提示作废，记 Debug。
+- 搜歌失败、没搜到：只用 `notify` 告诉发起人。搜歌结果存不下：记日志，并提示“搜索结果没有发出去”。
+- `SendMessage`、`SendSongSearchMessage`：先存，存下了才广播；存不下返回带上下文的错误。`HandleMessage` 记日志并提示发送者“消息没有发出去”。批次 158 起自己的消息以广播回来的为准，没广播时发送者自己也看不到，所以必须告诉他。
+- 前端：`RoomWSMessageType` 加 `notice`；`RoomContext` 收到后弹出提示，不放进聊天列表。还没刷新的旧页面不认识 `notice`，这段时间里搜歌失败时它们不会弹提示。
+
+**测试**：
+- 新增 `core/room/chat_send_test.go` 的 `TestChatNotBroadcastWhenNotStored`。聊天记录写进一个连着已关闭连接池的 GORM 仓库，错误是 database/sql 的真实返回；房间与成员仍用内存替身。发送者应收到提示，另一个成员收不到广播。
+- `TestFailedRoomSearchDoesNotExposeUpstreamError` 改为 `TestFailedRoomSearchTellsOnlyTheSearcher`：发起人收到不带上游地址的提示，另一个成员什么也收不到，聊天记录为空。
+- 换回旧的 `manager.go` 复跑，两条都失败：收到的是 `chat` 广播。
+- 新增 e2e“房间里只发给我的提示（notice，如搜歌没结果）：弹出提示，不放进聊天列表”。换回旧的 `RoomContext.tsx` 复跑失败：等待超时，没有提示。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 102/102。
+

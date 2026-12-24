@@ -573,9 +573,9 @@ func (m *RoomManager) GetPlaylist(ctx context.Context, roomID string) ([]cache.P
 
 // ========== 消息管理 ==========
 
-// SendMessage 发送聊天消息
+// SendMessage 发送聊天消息：先存进聊天记录，存下了才广播。
+// 原来存不下也照常广播、返回 nil：在场的人看得到，之后进房或刷新的人在聊天记录里看不到这条
 func (m *RoomManager) SendMessage(ctx context.Context, roomID string, userID int64, username, content string) error {
-	// 保存消息到数据库
 	msg := &model.RoomMessage{
 		RoomID:      roomID,
 		UserID:      userID,
@@ -584,7 +584,7 @@ func (m *RoomManager) SendMessage(ctx context.Context, roomID string, userID int
 		CreatedAt:   time.Now(),
 	}
 	if err := m.repo.CreateMessage(ctx, msg); err != nil {
-		logger.Warn("保存消息失败", logger.ErrorField(err))
+		return fmt.Errorf("保存聊天消息失败: %w", err)
 	}
 
 	// 广播消息
@@ -618,16 +618,29 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		logger.Warn("网易云搜索失败",
 			logger.String("keyword", keyword),
 			logger.ErrorField(err))
-		// 房间里每个人都看得到、还存进聊天记录：不带错误原文（其中有内网的网易云代理地址），详情只进日志
-		m.SendMessage(ctx, roomID, userID, username, "搜索失败，请稍后再试")
+		// 只告诉发起人，不带错误原文（其中有内网的网易云代理地址），详情只进日志。
+		// 原来以发起人的身份发成一条聊天：别人看到他“说了”这句，还存进聊天记录
+		m.notify(roomID, userID, "搜索失败，请稍后再试")
 		return
 	}
 
 	if len(songs) == 0 {
-		m.SendMessage(ctx, roomID, userID, username, "没有找到相关歌曲: "+keyword)
+		m.notify(roomID, userID, "没有找到相关歌曲: "+keyword)
 		return
 	}
-	m.SendSongSearchMessage(ctx, roomID, userID, username, keyword, songs)
+	if err := m.SendSongSearchMessage(ctx, roomID, userID, username, keyword, songs); err != nil {
+		logger.Error("发送搜歌结果失败", logger.String("roomId", roomID), logger.ErrorField(err))
+		m.notify(roomID, userID, "搜索结果没有发出去，请稍后再试")
+	}
+}
+
+// notify 给房间里的一个人发一条只有他看得到的提示（MsgTypeNotice），不存进聊天记录。
+// 他已经断开时没有可发的连接，提示随之作废
+func (m *RoomManager) notify(roomID string, userID int64, content string) {
+	data, _ := json.Marshal(&ChatData{Content: content})
+	if err := m.hub.SendToUser(roomID, userID, &WSMessage{Type: MsgTypeNotice, RoomID: roomID, UserID: userID, Data: data}); err != nil {
+		logger.Debug("提示没有发出", logger.String("roomId", roomID), logger.Int64("userId", userID), logger.ErrorField(err))
+	}
 }
 
 // SendSongSearchMessage 发送歌曲搜索结果消息
@@ -644,7 +657,7 @@ func (m *RoomManager) SendSongSearchMessage(ctx context.Context, roomID string, 
 		CreatedAt:   time.Now(),
 	}
 	if err := m.repo.CreateMessage(ctx, msg); err != nil {
-		logger.Warn("保存歌曲搜索消息失败", logger.ErrorField(err))
+		return fmt.Errorf("保存歌曲搜索消息失败: %w", err)
 	}
 
 	// 构建 WebSocket 广播数据
@@ -761,9 +774,10 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 					// ctx 随连接结束，发起人这时已离开，结果不发也无妨
 					go m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
 				}
-			} else {
-				// 普通聊天消息
-				m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content)
+			} else if err := m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content); err != nil {
+				// 没有广播：发送者自己也看不到这条（它的消息以广播回来的为准），告诉他没发出去
+				logger.Error("发送聊天消息失败", logger.String("roomId", client.RoomID), logger.Int64("userId", client.UserID), logger.ErrorField(err))
+				m.notify(client.RoomID, client.UserID, "消息没有发出去，请稍后再试")
 			}
 		} else {
 			logger.Warn("解析聊天消息失败",

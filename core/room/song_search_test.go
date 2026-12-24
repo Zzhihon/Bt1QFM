@@ -46,9 +46,10 @@ func TestSongSearchBroadcastMatchesHistory(t *testing.T) {
 	}
 }
 
-// /netease 搜歌失败：房间里看到的（广播与聊天记录）只有“搜索失败”，不带上游错误原文。
-// 原来是 "搜索失败: "+err.Error()，其中 *url.Error 带着完整的请求地址，内网的网易云代理地址就这样发给了房间里的每个人、存进了库
-func TestFailedRoomSearchDoesNotExposeUpstreamError(t *testing.T) {
+// /netease 搜歌失败：只有发起人收到一条提示（notice），只说“搜索失败”、不带上游错误原文，不存进聊天记录。
+// 原来是 "搜索失败: "+err.Error()，其中 *url.Error 带着完整的请求地址，内网的网易云代理地址就这样发给了房间里的每个人、存进了库；
+// 之后改成只说搜索失败，但仍以发起人的身份发成一条聊天：别人看到他“说了”这句
+func TestFailedRoomSearchTellsOnlyTheSearcher(t *testing.T) {
 	upstream := httptest.NewServer(http.NotFoundHandler())
 	upstreamURL := upstream.URL
 	upstream.Close() // 连不上：SearchSongCards 返回带地址的 *url.Error
@@ -56,22 +57,25 @@ func TestFailedRoomSearchDoesNotExposeUpstreamError(t *testing.T) {
 	r := newPresenceRoom(t, 10)
 	r.m.neteaseClient = netease.NewClient(upstreamURL, "")
 	owner := r.connect(1, "owner")
+	if err := r.join(2); err != nil {
+		t.Fatal(err)
+	}
+	other := r.connect(2, "other")
+	nextMessage(t, owner) // 成员 2 上线的通知
 	r.m.handleNeteaseSearch(r.ctx, r.roomID, 1, "owner", "晴天")
 
 	msg := nextMessage(t, owner)
-	var chat ChatData
-	if msg.Type != MsgTypeChat || json.Unmarshal(msg.Data, &chat) != nil {
-		t.Fatalf("应收到一条聊天消息，实际 %+v", msg)
-	}
-	history, err := r.m.GetMessages(r.ctx, r.roomID, 50, 0)
-	if err != nil || len(history) != 1 {
-		t.Fatalf("聊天记录应有一条：%v err=%v", history, err)
+	var notice ChatData
+	if msg.Type != MsgTypeNotice || json.Unmarshal(msg.Data, &notice) != nil {
+		t.Fatalf("发起人应收到一条提示，实际 %+v", msg)
 	}
 	host := strings.TrimPrefix(upstreamURL, "http://")
-	for where, text := range map[string]string{"广播": chat.Content, "聊天记录": history[0].Content} {
-		if !strings.HasPrefix(text, "搜索失败") || strings.Contains(text, host) {
-			t.Fatalf("%s 应只说搜索失败、不带上游地址 %s，实际 %q", where, host, text)
-		}
+	if !strings.HasPrefix(notice.Content, "搜索失败") || strings.Contains(notice.Content, host) {
+		t.Fatalf("提示应只说搜索失败、不带上游地址 %s，实际 %q", host, notice.Content)
+	}
+	noMessage(t, other, 200*time.Millisecond, "搜索失败只告诉发起人")
+	if history, err := r.m.GetMessages(r.ctx, r.roomID, 50, 0); err != nil || len(history) != 0 {
+		t.Fatalf("搜索失败不应存进聊天记录：%v err=%v", history, err)
 	}
 }
 

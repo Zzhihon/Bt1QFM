@@ -224,6 +224,7 @@ export type RoomWSMessageType =
   | 'song_add'
   | 'song_del'
   | 'song_search'
+  | 'notice'          // 只发给我的提示（搜歌没结果、消息没发出去），不进聊天记录（服务端 -> 一个人）
   | 'playlist'
   | 'grant_control'
   | 'role_update'

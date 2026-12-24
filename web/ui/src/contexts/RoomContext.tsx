@@ -337,6 +337,13 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
         break;
 
+      case 'notice': {
+        // 只发给我的提示：服务端不存进聊天记录、也不广播，所以不放进聊天列表
+        const content = (message.data as { content?: string } | undefined)?.content;
+        if (content) addToast({ type: 'warning', message: content, duration: 4000 });
+        break;
+      }
+
       case 'song_search':
         // 歌曲搜索结果 - 通过自定义事件分发给 RoomChat 组件
         if (message.userId && message.username && message.data) {
@@ -430,7 +437,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         leaveDisbandedRoom();
         break;
     }
-  }, [leaveDisbandedRoom, fetchRoomInfo, refreshRoomPlaylist, handleListenMessage]);
+  }, [leaveDisbandedRoom, fetchRoomInfo, refreshRoomPlaylist, handleListenMessage, addToast]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {

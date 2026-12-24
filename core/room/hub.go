@@ -27,6 +27,7 @@ const (
 	// 聊天消息
 	MsgTypeChat       MessageType = "chat"        // 聊天消息
 	MsgTypeSongSearch MessageType = "song_search" // 歌曲搜索结果
+	MsgTypeNotice     MessageType = "notice"      // 只发给一个人的提示（搜歌没结果、消息没发出去），不存进聊天记录
 
 	// 播放控制消息
 	MsgTypePlay            MessageType = "play"             // 播放

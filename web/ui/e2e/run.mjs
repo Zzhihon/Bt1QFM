@@ -1593,6 +1593,21 @@ const tests = [
     },
   },
   {
+    name: '房间里只发给我的提示（notice，如搜歌没结果）：弹出提示，不放进聊天列表',
+    async run({ chrome, app, wsSend }) {
+      const page = await enterRoom(chrome, app);
+      await page.waitFor(`!!document.querySelector('textarea[placeholder="发送消息..."]')`, '聊天框渲染');
+      const text = '没有找到相关歌曲: zzz-e2e';
+      wsSend({ type: 'notice', roomId: ROOM_ID, userId: user.id, timestamp: Date.now(), data: { content: text } });
+      const shown = `document.body.textContent.split(${JSON.stringify(text)}).length - 1`;
+      await page.waitFor(`${shown} > 0`, '弹出提示');
+      await sleep(200);
+      assert(await page.evaluate(`${shown} === 1`), `提示应只出现一次（不放进聊天列表），实际 ${await page.evaluate(shown)} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间里我的权限变了（授权、收回、成为房主）：歌单的操作立即按新权限显示；断线期间错过的授权按重连后的成员快照补上',
     async run({ chrome, app, wsMessages, wsSend, closeSockets, openSockets }) {
       // 重连后取的成员快照：granted 之后我有切歌权限
