@@ -3748,3 +3748,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - 回应时地址与状态都没写；
   - 处理失败仍回 201。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（含 `go test -race`），e2e 73/73。
+
+## 批次 98：删掉五个没人读的配置字段，archtest 检查 Config 的每个字段都有人读（2026-12-24）
+
+**问题**（T-DEAD-06 的一部分，P3，批次 79 之后的后端扫描发现，本批核实）：
+- `config.Config` 有五个字段只在 `config.Load` 里赋值，没有任何代码读取：
+  - `AudioBitrate`、`HLSSegmentTime`：码率与分片时长其实是常量 `hlsAudioBitrate = "192k"`、`hlsSegmentSeconds = 4`；
+  - `SourceAudioDir`；
+  - `MinioAPI`、`MinioPath`。
+- `.env.example` 还写着 `HLS_SEGMENT_TIME=10`，部署时照着设置了也不起作用。
+- `TestExportedDeclarationsAreReferenced` 不检查结构体字段，所以这类字段一直没被发现。
+
+**改动**：
+- 删掉这五个字段和对应的环境变量读取。从 `.env.example` 删掉 `AUDIO_BITRATE`、`HLS_SEGMENT_TIME` 两行。原来就没有代码读它们，所以行为不变。
+- 新增 `TestConfigFieldsAreRead`（`internal/archtest/references_test.go`）：
+  - `config.Config` 的每个字段都要在生产代码里以 `x.Field` 被读取，`Load` 里的复合字面量赋值不算；
+  - 实现上 `typeCheckModule` 多收集 `types.Info.Selections`，只数字段选择。
+
+**未做**（记在 T-DEAD-06）：`UploadDir` 等三个上传目录与 `/uploads/` 文件服务。它们有人读（`server.go` 建目录、挂文件服务），但自从上传改走 MinIO 就没有人写。删之前要查库，确认没有曲目或专辑的路径以 `/uploads/` 开头。本机没有 MySQL（T-TOOL-06）。
+
+**验证**（本机 macOS）：
+- 新检查放到删除之前的代码上，恰好报出这五个字段；删除后通过。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 73/73。

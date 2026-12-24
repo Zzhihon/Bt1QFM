@@ -16,9 +16,6 @@ import (
 // For V1, these are mostly hardcoded or have simple defaults.
 type Config struct {
 	FFmpegPath     string
-	AudioBitrate   string // e.g., "192k"
-	HLSSegmentTime string
-	SourceAudioDir string // Base directory for storing original uploaded audio files
 	StaticDir      string // 本地临时文件的根目录：转码中与刚转完的 HLS 流在 <StaticDir>/transcode 下；/static/ 由 MinIO 提供，不读这里
 	WebAppDir      string // Path to the web application's UI files
 	DBHost         string
@@ -41,8 +38,6 @@ type Config struct {
 	MinioBucket    string
 	MinioRegion    string
 	MinioUseSSL    bool
-	MinioAPI       string // S3 API 版本
-	MinioPath      string // 路径样式
 	// 网易云音乐API配置
 	NeteaseAPIURL string `env:"NETEASE_API_URL" default:"http://localhost:3000"`
 	NeteaseCookie string // 站点账号的 cookie，取会员音质的播放地址时使用
@@ -105,9 +100,6 @@ func Load() *Config {
 
 	return &Config{
 		FFmpegPath:     ffmpegPath,
-		AudioBitrate:   getEnv("AUDIO_BITRATE", "192k"),
-		HLSSegmentTime: getEnv("HLS_SEGMENT_TIME", "10"),
-		SourceAudioDir: filepath.Join(uploadBase, "audio"), // Will be created if not exists
 		StaticDir:      staticBase,
 		WebAppDir:      filepath.Join("web", "ui"),
 		DBHost:         getEnv("DB_HOST", "127.0.0.1"), // Default to localhost if not set
@@ -130,8 +122,6 @@ func Load() *Config {
 		MinioBucket:    getEnv("MINIO_BUCKET", ""),
 		MinioRegion:    getEnv("MINIO_REGION", ""),
 		MinioUseSSL:    getEnv("MINIO_USE_SSL", "true") == "true",
-		MinioAPI:       getEnv("MINIO_API", "s3v4"),
-		MinioPath:      getEnv("MINIO_PATH", "auto"),
 		// 网易云音乐API配置
 		NeteaseAPIURL: getEnv("NETEASE_API_URL", "http://localhost:3000"), // 默认使用本地代理
 		NeteaseCookie: getEnv("NETEASE_COOKIE", ""),

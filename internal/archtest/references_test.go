@@ -114,6 +114,36 @@ func TestExportedDeclarationsAreReferenced(t *testing.T) {
 	}
 }
 
+// TestConfigFieldsAreRead：config.Config 的每个字段都要在生产代码里被读取（x.Field）。
+// config.Load 给字段赋值不算读取：AudioBitrate、HLSSegmentTime 等五个字段原来只在 Load 里赋值、没有人读，
+// .env.example 还写着 HLS_SEGMENT_TIME=10，实际分片时长是常量 4 秒，部署时设了这些变量也不起作用（T-DEAD-06，批次 98）。
+func TestConfigFieldsAreRead(t *testing.T) {
+	pkgs := typeCheckModule(t)
+	read := map[types.Object]bool{}
+	var config *types.Struct
+	var fset *token.FileSet
+	for _, p := range pkgs {
+		for _, sel := range p.info.Selections {
+			if sel.Kind() == types.FieldVal {
+				read[sel.Obj()] = true
+			}
+		}
+		for _, obj := range p.info.Defs {
+			if tn, ok := obj.(*types.TypeName); ok && tn.Pkg().Path() == "Bt1QFM/config" && tn.Name() == "Config" {
+				config, fset = tn.Type().Underlying().(*types.Struct), p.fset
+			}
+		}
+	}
+	if config == nil {
+		t.Fatal("没有找到 config.Config")
+	}
+	for i := 0; i < config.NumFields(); i++ {
+		if field := config.Field(i); !read[field] {
+			t.Errorf("%s: config.Config.%s is never read by production code; delete it", fset.Position(field.Pos()), field.Name())
+		}
+	}
+}
+
 type checkedPackage struct {
 	fset *token.FileSet
 	info *types.Info
@@ -181,7 +211,7 @@ func typeCheckModule(t *testing.T) []checkedPackage {
 			}
 			files = append(files, f)
 		}
-		info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+		info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 		pkg, err := (&types.Config{Importer: imp}).Check(p.ImportPath, fset, files, info)
 		if err != nil {
 			t.Fatalf("类型检查 %s: %v", p.ImportPath, err)
