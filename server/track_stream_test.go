@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,8 @@ type recordingTrackRepo struct {
 	hlsPaths map[int64]string
 	statuses map[int64]string
 	deleted  map[int64]bool
+	// failTitles 里的标题建曲目时失败（模拟数据库出错）
+	failTitles map[string]bool
 }
 
 func newRecordingTrackRepo() *recordingTrackRepo {
@@ -38,6 +41,9 @@ func newRecordingTrackRepo() *recordingTrackRepo {
 func (r *recordingTrackRepo) CreateTrack(track *model.Track) (int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.failTitles[track.Title] {
+		return 0, errors.New("db down")
+	}
 	r.created = append(r.created, track)
 	return int64(41 + len(r.created)), nil
 }
@@ -233,5 +239,26 @@ func TestAlbumUploadFailsWhenNoTrackCouldBeProcessed(t *testing.T) {
 	}
 	if len(albums.added) != 0 || !tracks.isDeleted(42) || !tracks.isDeleted(43) {
 		t.Fatalf("失败的曲目应删除且不加进专辑：加进专辑 %v，删除 42=%v 43=%v", albums.added, tracks.isDeleted(42), tracks.isDeleted(43))
+	}
+}
+
+// 专辑上传里一个文件建曲目失败，只记这一首失败，其余的照常加进专辑：
+// 原来直接回 500，同一请求里已处理好的曲目不再加进专辑，只留在曲库里
+func TestAlbumUploadSkipsFileWhoseTrackCannotBeSaved(t *testing.T) {
+	tracks, albums := newRecordingTrackRepo(), &albumTracks{}
+	tracks.failTitles = map[string]bool{"bad": true}
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	h := NewAPIHandler(tracks, nil, albums, sp, &config.Config{})
+
+	rec := postAlbumTracks(t, h, "good.mp3", "bad.mp3")
+	waitStreamDone(t, sp, 42)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("部分文件失败应回 200，实际 %d：%s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"count":1`) || !strings.Contains(rec.Body.String(), `"failed":1`) {
+		t.Fatalf("响应应为 count 1、failed 1，实际 %s", rec.Body)
+	}
+	if len(albums.added) != 1 || albums.added[0] != 42 {
+		t.Fatalf("建成的曲目 42 应加进专辑，实际 %v", albums.added)
 	}
 }

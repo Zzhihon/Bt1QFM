@@ -77,3 +77,49 @@ func TestCreateTrackOnFreshSchema(t *testing.T) {
 		t.Fatalf("两首歌的 ID 不应相同：%d", first)
 	}
 }
+
+// 专辑仓库的一轮读写：列出用户的专辑（新建的在前）、移出一首、删除专辑后取不到，曲目本身仍在
+func TestAlbumRepositoryRoundTrip(t *testing.T) {
+	conn := testmysql.Use(t)
+	ctx := context.Background()
+	userID := insertUser(t, conn, "carol")
+	tracks, albums := NewMySQLTrackRepository(), NewMySQLAlbumRepository(conn)
+	older, err := albums.CreateAlbum(ctx, &model.Album{UserID: userID, Artist: "a", Name: "older", ReleaseTime: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// created_at 精确到秒：隔开一秒，“新建的在前”才确定
+	if _, err := conn.Exec("UPDATE albums SET created_at = created_at - INTERVAL 1 MINUTE WHERE id = ?", older); err != nil {
+		t.Fatal(err)
+	}
+	newer, err := albums.CreateAlbum(ctx, &model.Album{UserID: userID, Artist: "a", Name: "newer", ReleaseTime: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := albums.GetAlbumsByUserID(ctx, userID)
+	if err != nil || len(list) != 2 || list[0].ID != newer || list[1].ID != older {
+		t.Fatalf("应按新建先后列出 newer、older，实际 %+v（%v）", list, err)
+	}
+
+	first, second := createTrack(t, tracks, userID, "first"), createTrack(t, tracks, userID, "second")
+	if err := albums.AddTracksToAlbum(ctx, newer, []int64{first, second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := albums.RemoveTrackFromAlbum(ctx, newer, first); err != nil {
+		t.Fatal(err)
+	}
+	left, err := albums.GetAlbumTracks(ctx, newer)
+	if err != nil || len(left) != 1 || left[0].ID != second {
+		t.Fatalf("移出 first 后专辑里应只剩 second，实际 %+v（%v）", left, err)
+	}
+
+	if err := albums.DeleteAlbum(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if album, err := albums.GetAlbumByID(ctx, newer); err != nil || album != nil {
+		t.Fatalf("删除后应取不到专辑，实际 %+v（%v）", album, err)
+	}
+	if track, err := tracks.GetTrackByID(second); err != nil || track == nil {
+		t.Fatalf("删除专辑不应删除曲目，实际 %+v（%v）", track, err)
+	}
+}

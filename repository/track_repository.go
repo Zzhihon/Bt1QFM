@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"Bt1QFM/db"
-	"Bt1QFM/logger"
 	"Bt1QFM/model"
 )
 
@@ -55,7 +54,6 @@ func (r *mysqlTrackRepository) CreateTrack(track *model.Track) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to get last insert ID for CreateTrack: %w", err)
 	}
-	logger.Info("Track created", logger.Int64("trackId", id), logger.String("title", track.Title), logger.String("source", track.Source))
 	return id, nil
 }
 
@@ -117,7 +115,6 @@ func (r *mysqlTrackRepository) UpdateTrackHLSPath(trackID int64, hlsPath string,
 	if err != nil {
 		return fmt.Errorf("failed to execute UpdateTrackHLSPath for track ID %d: %w", trackID, err)
 	}
-	logger.Info("HLS path updated", logger.Int64("trackId", trackID), logger.String("path", hlsPath))
 	return nil
 }
 
@@ -134,7 +131,6 @@ func (r *mysqlTrackRepository) UpdateTrackCoverArtPath(trackID int64, coverPath 
 	if err != nil {
 		return fmt.Errorf("failed to execute UpdateTrackCoverArtPath for track ID %d: %w", trackID, err)
 	}
-	logger.Info("Cover art path updated", logger.Int64("trackId", trackID), logger.String("path", coverPath))
 	return nil
 }
 
@@ -151,7 +147,6 @@ func (r *mysqlTrackRepository) UpdateTrackStatus(trackID int64, status string) e
 	if err != nil {
 		return fmt.Errorf("failed to execute UpdateTrackStatus for track ID %d: %w", trackID, err)
 	}
-	logger.Info("Track status updated", logger.Int64("trackId", trackID), logger.String("status", status))
 	return nil
 }
 
@@ -168,6 +163,5 @@ func (r *mysqlTrackRepository) UpdateTrackState(trackID int64, state int8) error
 	if err != nil {
 		return fmt.Errorf("failed to execute UpdateTrackState for track ID %d: %w", trackID, err)
 	}
-	logger.Info("Track state updated", logger.Int64("trackId", trackID), logger.Int("state", int(state)))
 	return nil
 }

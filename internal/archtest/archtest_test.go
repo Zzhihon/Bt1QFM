@@ -397,6 +397,22 @@ func TestServerRoutesDeclareMethods(t *testing.T) {
 	})
 }
 
+// TestRepositoriesDoNotLog：仓库层不打日志，只返回带上下文的错误（fmt.Errorf … %w），由调用方记一次。
+// 批次 110 之前专辑仓库每个方法进出都打日志（82 行），出错时仓库记一条、处理函数再记一条；
+// 其余仓库本来就不打。成功的写操作也不在这里记：需要时由处理函数按业务含义记。
+func TestRepositoriesDoNotLog(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "repository/") || isTestCode(rel) {
+			return
+		}
+		for _, imp := range file.Imports {
+			if imp.Path.Value == `"Bt1QFM/logger"` {
+				t.Errorf("%s: repository imports logger; return a wrapped error and let the caller log it once", fset.Position(imp.Pos()))
+			}
+		}
+	})
+}
+
 // TestNoStandardLog：日志只走 Bt1QFM/logger；CLI 子命令的错误经 cobra 的 RunE 返回，由 Execute 统一打印。
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {

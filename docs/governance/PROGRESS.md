@@ -4038,3 +4038,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **另记**：方法不对的 API 请求落到兜底的静态文件服务，而不是回 405。这是改动前就有的行为，本批不改。
 
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 110：仓库层不打日志、错误带上下文；专辑上传一个文件失败不再中断整批（2026-12-24）
+
+**问题**：
+- `album_repository.go` 的每个方法进出都打日志（82 行 logger 调用），出错时仓库记一条、处理函数再记一条，返回的是不带上下文的原始错误。其余仓库都不打日志。`track_repository.go` 另有 5 条成功日志，与处理函数的日志重复。
+- `GetAlbumsByUserID`、`GetAlbumTracks` 不查 `rows.Err()`：遍历中途出错时，把部分结果当成功返回。
+- 专辑上传：打不开文件或建曲目失败时直接回 500，同一请求里已处理好的曲目不加进专辑，只留在曲库里。循环里的 `defer file.Close()` 让所有文件一直开到 handler 返回。
+
+**改动**：
+- 专辑仓库重写为不打日志、`fmt.Errorf … %w` 带上下文，补上 `rows.Err()`；`albumColumns` 与 `scanAlbum` 取代两份相同的字段列表。362 行减到 191 行。
+- 删掉曲目仓库的 5 条成功日志。专辑上传在 `AddTracksToAlbum` 出错时补记一条日志（原来那里不记）。
+- 专辑上传的单个文件提成 `addUploadedAlbumTrack`（自己 `defer Close`）。任何一步失败都只计入 `failed`，其余文件照常处理；一首都没成时仍回 500。
+- archtest 新增 `TestRepositoriesDoNotLog`：`repository` 包不许导入 `Bt1QFM/logger`。
+
+**测试**：
+- `TestAlbumUploadSkipsFileWhoseTrackCannotBeSaved`：两个文件里一个建曲目失败，回 200，`count` 1、`failed` 1，另一个加进专辑。换回旧代码复跑回 `500 Failed to save track`。
+- `TestAlbumRepositoryRoundTrip`（真实 MySQL）：覆盖重写后的列出、移出、删除。新旧仓库上都通过，说明行为不变。
+- 新规则放到旧代码上，报出两个仓库文件。
+
+**验证**：
+- mac-air 的 MySQL 8.0.46 上，5 条真实 MySQL 测试全部通过。之后删掉测试容器、停掉 colima，docker context 恢复为 default。
+
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。

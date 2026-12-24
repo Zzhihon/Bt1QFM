@@ -3,9 +3,10 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
-	"Bt1QFM/logger"
 	"Bt1QFM/model"
 )
 
@@ -43,320 +44,148 @@ func NewMySQLAlbumRepository(db *sql.DB) *MySQLAlbumRepository {
 	return &MySQLAlbumRepository{db: db}
 }
 
-// CreateAlbum 创建新专辑
-func (r *MySQLAlbumRepository) CreateAlbum(ctx context.Context, album *model.Album) (int64, error) {
-	logger.Debug("Creating new album",
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-		logger.Int64("userId", album.UserID),
-	)
+// albumColumns 与 scanAlbum 的字段一一对应
+const albumColumns = `id, user_id, artist, name, cover_path, release_time, genre, description, created_at, updated_at`
 
+func scanAlbum(row interface{ Scan(...any) error }) (*model.Album, error) {
+	album := &model.Album{}
+	err := row.Scan(&album.ID, &album.UserID, &album.Artist, &album.Name, &album.CoverPath,
+		&album.ReleaseTime, &album.Genre, &album.Description, &album.CreatedAt, &album.UpdatedAt)
+	return album, err
+}
+
+// CreateAlbum 创建新专辑，返回它的 ID
+func (r *MySQLAlbumRepository) CreateAlbum(ctx context.Context, album *model.Album) (int64, error) {
 	query := `
 		INSERT INTO albums (user_id, artist, name, cover_path, release_time, genre, description, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
-
 	now := time.Now()
-	result, err := r.db.ExecContext(ctx, query,
-		album.UserID,
-		album.Artist,
-		album.Name,
-		album.CoverPath,
-		album.ReleaseTime,
-		album.Genre,
-		album.Description,
-		now,
-		now,
-	)
+	result, err := r.db.ExecContext(ctx, query, album.UserID, album.Artist, album.Name, album.CoverPath,
+		album.ReleaseTime, album.Genre, album.Description, now, now)
 	if err != nil {
-		logger.Error("Failed to create album",
-			logger.String("artist", album.Artist),
-			logger.String("name", album.Name),
-			logger.ErrorField(err),
-		)
-		return 0, err
+		return 0, fmt.Errorf("create album %q: %w", album.Name, err)
 	}
-
 	id, err := result.LastInsertId()
 	if err != nil {
-		logger.Error("Failed to get last insert ID",
-			logger.String("artist", album.Artist),
-			logger.String("name", album.Name),
-			logger.ErrorField(err),
-		)
-		return 0, err
+		return 0, fmt.Errorf("create album %q: last insert id: %w", album.Name, err)
 	}
-
-	logger.Info("Album created successfully",
-		logger.Int64("albumId", id),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
 	return id, nil
 }
 
-// GetAlbumByID 根据ID获取专辑信息
+// GetAlbumByID 按 ID 取专辑；不存在时返回 nil, nil
 func (r *MySQLAlbumRepository) GetAlbumByID(ctx context.Context, id int64) (*model.Album, error) {
-	logger.Debug("Getting album by ID", logger.Int64("albumId", id))
-
-	query := `
-		SELECT id, user_id, artist, name, cover_path, release_time, genre, description, created_at, updated_at
-		FROM albums
-		WHERE id = ?
-	`
-
-	album := &model.Album{}
-	err := r.db.QueryRowContext(ctx, query, id).Scan(
-		&album.ID,
-		&album.UserID,
-		&album.Artist,
-		&album.Name,
-		&album.CoverPath,
-		&album.ReleaseTime,
-		&album.Genre,
-		&album.Description,
-		&album.CreatedAt,
-		&album.UpdatedAt,
-	)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			logger.Warn("Album not found", logger.Int64("albumId", id))
-			return nil, nil
-		}
-		logger.Error("Failed to get album",
-			logger.Int64("albumId", id),
-			logger.ErrorField(err),
-		)
-		return nil, err
+	album, err := scanAlbum(r.db.QueryRowContext(ctx, `SELECT `+albumColumns+` FROM albums WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-
-	logger.Debug("Album retrieved successfully",
-		logger.Int64("albumId", id),
-		logger.String("artist", album.Artist),
-		logger.String("name", album.Name),
-	)
+	if err != nil {
+		return nil, fmt.Errorf("get album %d: %w", id, err)
+	}
 	return album, nil
 }
 
-// GetAlbumsByUserID 获取用户的所有专辑
+// GetAlbumsByUserID 取用户的全部专辑，新建的在前
 func (r *MySQLAlbumRepository) GetAlbumsByUserID(ctx context.Context, userID int64) ([]*model.Album, error) {
-	logger.Debug("Getting albums by user ID", logger.Int64("userId", userID))
-
-	query := `
-		SELECT id, user_id, artist, name, cover_path, release_time, genre, description, created_at, updated_at
-		FROM albums
-		WHERE user_id = ?
-		ORDER BY created_at DESC
-	`
-
-	rows, err := r.db.QueryContext(ctx, query, userID)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+albumColumns+` FROM albums WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
-		logger.Error("Failed to query albums",
-			logger.Int64("userId", userID),
-			logger.ErrorField(err),
-		)
-		return nil, err
+		return nil, fmt.Errorf("list albums of user %d: %w", userID, err)
 	}
 	defer rows.Close()
 
 	var albums []*model.Album
 	for rows.Next() {
-		album := &model.Album{}
-		err := rows.Scan(
-			&album.ID,
-			&album.UserID,
-			&album.Artist,
-			&album.Name,
-			&album.CoverPath,
-			&album.ReleaseTime,
-			&album.Genre,
-			&album.Description,
-			&album.CreatedAt,
-			&album.UpdatedAt,
-		)
+		album, err := scanAlbum(rows)
 		if err != nil {
-			logger.Error("Failed to scan album row",
-				logger.Int64("userId", userID),
-				logger.ErrorField(err),
-			)
-			return nil, err
+			return nil, fmt.Errorf("list albums of user %d: %w", userID, err)
 		}
 		albums = append(albums, album)
 	}
-
-	logger.Info("Retrieved albums successfully",
-		logger.Int64("userId", userID),
-		logger.Int("count", len(albums)),
-	)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list albums of user %d: %w", userID, err)
+	}
 	return albums, nil
 }
 
-// DeleteAlbum 删除专辑
+// DeleteAlbum 删除专辑（专辑与曲目的关联随外键级联删除，曲目本身不动）
 func (r *MySQLAlbumRepository) DeleteAlbum(ctx context.Context, id int64) error {
-	logger.Debug("Deleting album", logger.Int64("albumId", id))
-
-	query := `DELETE FROM albums WHERE id = ?`
-	_, err := r.db.ExecContext(ctx, query, id)
-	if err != nil {
-		logger.Error("Failed to delete album",
-			logger.Int64("albumId", id),
-			logger.ErrorField(err),
-		)
-		return err
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM albums WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete album %d: %w", id, err)
 	}
-
-	logger.Info("Album deleted successfully", logger.Int64("albumId", id))
 	return nil
 }
 
-// RemoveTrackFromAlbum 从专辑中移除歌曲
+// RemoveTrackFromAlbum 把曲目移出专辑（曲目本身不动）
 func (r *MySQLAlbumRepository) RemoveTrackFromAlbum(ctx context.Context, albumID, trackID int64) error {
-	logger.Debug("Removing track from album",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-	)
-
-	query := `DELETE FROM album_tracks WHERE album_id = ? AND track_id = ?`
-	_, err := r.db.ExecContext(ctx, query, albumID, trackID)
-	if err != nil {
-		logger.Error("Failed to remove track from album",
-			logger.Int64("albumId", albumID),
-			logger.Int64("trackId", trackID),
-			logger.ErrorField(err),
-		)
-		return err
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM album_tracks WHERE album_id = ? AND track_id = ?`, albumID, trackID); err != nil {
+		return fmt.Errorf("remove track %d from album %d: %w", trackID, albumID, err)
 	}
-
-	logger.Info("Track removed from album successfully",
-		logger.Int64("albumId", albumID),
-		logger.Int64("trackId", trackID),
-	)
 	return nil
 }
 
 // GetAlbumTracks 按专辑里的顺序取歌曲；已从曲库删除的不算在内
 func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64) ([]*model.Track, error) {
-	logger.Debug("Getting album tracks", logger.Int64("albumId", albumID))
-
 	query := `
-		SELECT t.id, t.user_id, t.title, t.artist, t.album, t.cover_art_path, 
+		SELECT t.id, t.user_id, t.title, t.artist, t.album, t.cover_art_path,
 			   t.hls_playlist_path, t.duration, t.created_at, t.updated_at
 		FROM tracks t
 		JOIN album_tracks at ON t.id = at.track_id
 		WHERE at.album_id = ? AND t.state = ?
 		ORDER BY at.position
 	`
-
 	rows, err := r.db.QueryContext(ctx, query, albumID, model.TrackActive)
 	if err != nil {
-		logger.Error("Failed to query album tracks",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		return nil, err
+		return nil, fmt.Errorf("list tracks of album %d: %w", albumID, err)
 	}
 	defer rows.Close()
 
 	var tracks []*model.Track
 	for rows.Next() {
 		track := &model.Track{}
-		err := rows.Scan(
-			&track.ID,
-			&track.UserID,
-			&track.Title,
-			&track.Artist,
-			&track.Album,
-			&track.CoverArtPath,
-			&track.HLSPlaylistPath,
-			&track.Duration,
-			&track.CreatedAt,
-			&track.UpdatedAt,
-		)
+		err := rows.Scan(&track.ID, &track.UserID, &track.Title, &track.Artist, &track.Album,
+			&track.CoverArtPath, &track.HLSPlaylistPath, &track.Duration, &track.CreatedAt, &track.UpdatedAt)
 		if err != nil {
-			logger.Error("Failed to scan track row",
-				logger.Int64("albumId", albumID),
-				logger.ErrorField(err),
-			)
-			return nil, err
+			return nil, fmt.Errorf("list tracks of album %d: %w", albumID, err)
 		}
 		tracks = append(tracks, track)
 	}
-
-	logger.Info("Retrieved album tracks successfully",
-		logger.Int64("albumId", albumID),
-		logger.Int("count", len(tracks)),
-	)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list tracks of album %d: %w", albumID, err)
+	}
 	return tracks, nil
 }
 
-// AddTracksToAlbum 批量添加歌曲到专辑
+// AddTracksToAlbum 把曲目按给定顺序接在专辑现有曲目之后，一个事务写完
 func (r *MySQLAlbumRepository) AddTracksToAlbum(ctx context.Context, albumID int64, trackIDs []int64) error {
-	logger.Debug("Adding multiple tracks to album",
-		logger.Int64("albumId", albumID),
-		logger.Int("trackCount", len(trackIDs)),
-	)
-
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		logger.Error("Failed to begin transaction",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		return err
+		return fmt.Errorf("add tracks to album %d: %w", albumID, err)
 	}
 	defer tx.Rollback()
 
-	// 获取当前专辑中最大的position
 	var maxPosition int
 	err = tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(position), 0) FROM album_tracks WHERE album_id = ?", albumID).Scan(&maxPosition)
 	if err != nil {
-		logger.Error("Failed to get max position",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		return err
+		return fmt.Errorf("add tracks to album %d: max position: %w", albumID, err)
 	}
 
-	// 准备批量插入语句
-	query := `
+	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO album_tracks (album_id, track_id, position, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-	`
-	stmt, err := tx.PrepareContext(ctx, query)
+	`)
 	if err != nil {
-		logger.Error("Failed to prepare statement",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		return err
+		return fmt.Errorf("add tracks to album %d: %w", albumID, err)
 	}
 	defer stmt.Close()
 
 	now := time.Now()
 	for i, trackID := range trackIDs {
-		position := maxPosition + i + 1
-		_, err = stmt.ExecContext(ctx, albumID, trackID, position, now, now)
-		if err != nil {
-			logger.Error("Failed to add track to album",
-				logger.Int64("albumId", albumID),
-				logger.Int64("trackId", trackID),
-				logger.ErrorField(err),
-			)
-			return err
+		if _, err := stmt.ExecContext(ctx, albumID, trackID, maxPosition+i+1, now, now); err != nil {
+			return fmt.Errorf("add track %d to album %d: %w", trackID, albumID, err)
 		}
 	}
-
-	if err = tx.Commit(); err != nil {
-		logger.Error("Failed to commit transaction",
-			logger.Int64("albumId", albumID),
-			logger.ErrorField(err),
-		)
-		return err
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("add tracks to album %d: commit: %w", albumID, err)
 	}
-
-	logger.Info("Successfully added multiple tracks to album",
-		logger.Int64("albumId", albumID),
-		logger.Int("trackCount", len(trackIDs)),
-	)
 	return nil
 }

@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -83,40 +85,14 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// 一个文件失败只记这一首、接着处理其余的：原来打不开文件或建曲目失败就直接回 500，
+	// 同一请求里已处理好的曲目不再加进专辑，只留在曲库里
 	var trackIDs []int64
 	failed := 0
 	for _, fileHeader := range files {
-		// 打开文件
-		file, err := fileHeader.Open()
+		trackID, err := h.addUploadedAlbumTrack(userID, album, fileHeader)
 		if err != nil {
-			http.Error(w, "Failed to open file", http.StatusInternalServerError)
-			return
-		}
-		defer file.Close()
-
-		// 提取原始文件名（去掉扩展名）作为title
-		originalName := strings.TrimSuffix(fileHeader.Filename, filepath.Ext(fileHeader.Filename))
-
-		// 创建新的track记录
-		track := &model.Track{
-			UserID: userID,
-			Title:  originalName, // 使用原始文件名作为标题
-			Artist: album.Artist,
-			Album:  album.Name,
-			Status: "processing", // 添加状态字段
-			Source: "album",      // 标记来源为专辑
-		}
-
-		// 保存track到数据库
-		trackID, err := h.trackRepo.CreateTrack(track)
-		if err != nil {
-			http.Error(w, "Failed to save track", http.StatusInternalServerError)
-			return
-		}
-
-		// 在 handler 返回前交给流处理器（multipart 的文件随后被删除）；处理失败的曲目已被删除，不加进专辑
-		if err := h.startTrackStream(trackID, file); err != nil {
-			logger.Error("处理上传的音频失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+			logger.Error("上传到专辑的文件处理失败", logger.String("file", fileHeader.Filename), logger.Int64("albumId", albumID), logger.ErrorField(err))
 			failed++
 			continue
 		}
@@ -132,6 +108,7 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	// 将tracks添加到专辑
 	err = h.albumRepo.AddTracksToAlbum(r.Context(), albumID, trackIDs)
 	if err != nil {
+		logger.Error("把上传的曲目加进专辑失败", logger.Int64("albumId", albumID), logger.ErrorField(err))
 		http.Error(w, "Failed to add tracks to album", http.StatusInternalServerError)
 		return
 	}
@@ -142,6 +119,32 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		"count":   len(trackIDs),
 		"failed":  failed,
 	})
+}
+
+// addUploadedAlbumTrack 为上传到专辑的一个文件建曲目（标题取文件名，歌手、专辑取专辑的），
+// 在 handler 返回前交给流处理器（multipart 的文件随后被删除）。交给流处理器失败的曲目已被 startTrackStream 删除
+func (h *APIHandler) addUploadedAlbumTrack(userID int64, album *model.Album, fileHeader *multipart.FileHeader) (int64, error) {
+	file, err := fileHeader.Open()
+	if err != nil {
+		return 0, fmt.Errorf("open upload: %w", err)
+	}
+	defer file.Close()
+
+	trackID, err := h.trackRepo.CreateTrack(&model.Track{
+		UserID: userID,
+		Title:  strings.TrimSuffix(fileHeader.Filename, filepath.Ext(fileHeader.Filename)),
+		Artist: album.Artist,
+		Album:  album.Name,
+		Status: "processing",
+		Source: "album",
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := h.startTrackStream(trackID, file); err != nil {
+		return 0, fmt.Errorf("track %d: %w", trackID, err)
+	}
+	return trackID, nil
 }
 
 // GetUserAlbumsHandler 获取用户的所有专辑
