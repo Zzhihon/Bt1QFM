@@ -2,6 +2,7 @@ package netease
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -40,6 +41,28 @@ func TestGetSongURLIsASingleSideEffectFreeLookup(t *testing.T) {
 	}
 	if urlCalls.Load() != 1 || otherCalls.Load() != 0 {
 		t.Fatalf("上游请求：url %d 次、其他 %d 次；应只请求一次 /song/url/v1", urlCalls.Load(), otherCalls.Load())
+	}
+}
+
+// 只给了试听片段（freeTrialInfo 不为 null）时不当整首返回：原来照样下载、转码并持久化，这首歌之后一直只放约 30 秒。
+// freeTrialInfo 为 null 是完整的歌
+func TestGetSongURLRejectsTrialClip(t *testing.T) {
+	trial := map[string]any{"start": 0, "end": 30000}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		song := map[string]any{"id": r.URL.Query().Get("id"), "url": "http://cdn.example/clip.mp3", "freeTrialInfo": nil}
+		if r.URL.Query().Get("id") == "1" {
+			song["freeTrialInfo"] = trial
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": []map[string]any{song}})
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "")
+
+	if got, err := c.GetSongURL("1"); !errors.Is(err, errTrialOnly) {
+		t.Fatalf("只有试听片段时应返回 errTrialOnly，实际 %q、%v", got, err)
+	}
+	if got, err := c.GetSongURL("2"); err != nil || got != "http://cdn.example/clip.mp3" {
+		t.Fatalf("freeTrialInfo 为 null 时应返回地址，实际 %q、%v", got, err)
 	}
 }
 

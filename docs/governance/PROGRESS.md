@@ -5337,3 +5337,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 已有的三条封面测试照常通过。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。
+
+## 批次 171：网易云只给试听片段时不当整首处理（T-REL-43）（2026-12-25）
+
+**问题**（批次 169 之后的扫描，已核对）：
+- 没配 `NETEASE_COOKIE`（代码支持这种模式，只打一条 Warn）、cookie 过期或账号不是会员时，会员歌的 `/song/url/v1` 返回约 30 秒的试听片段，`data[0].freeTrialInfo` 不为 null。
+- `GetSongURL` 只取 `url`，片段被当整首下载、转码、持久化进 MinIO。`processNetease` 看到流已存在就跳过处理，之后这首歌一直只放约 30 秒；换上有效的 cookie 也不再重新处理，界面上的时长却按整首显示。
+- Context7 核对了上游代理（NeteaseCloudMusicApi Enhanced）：`data[0]` 是 `{id, url, type, level, freeTrialInfo, fee}`。它自己的“解灰”逻辑也按 `freeTrialInfo !== null` 判断歌曲被限制。
+
+**改动**：`GetSongURL` 读 `freeTrialInfo`（`json.RawMessage`，不依赖它的具体结构）。不为空、不为 null 时返回 `errTrialOnly`，与地址为空（版权限制）一样：不下载、不转码、不缓存，前端照现有的“无法播放”处理。
+
+**取舍**：另一种做法是照样播放片段，只是不持久化。那要改流水线的持久化步骤，片段放完就停，界面上的时长仍是整首，用户会以为放坏了。按“放不了”处理与版权受限的歌一致，所以选它。要播放试听片段的话，另开任务。
+
+**已经缓存的片段**：代码认不出哪些已持久化的流是片段。知道是哪首时，用 `1qfm_server minio -d -p streams/netease/<id>` 删掉，下次点播重新处理（`DeleteDirectory` 递归删除，批次 156 有测试）。Redis 里的分片缓存最多再留 30 分钟。
+
+**测试**：
+- 新增 `TestGetSongURLRejectsTrialClip`：替身上游对歌曲 1 返回带 `freeTrialInfo` 的片段，应得到 `errTrialOnly`；歌曲 2 的 `freeTrialInfo` 为 null，照常返回地址。
+- 去掉新加的判断复跑失败：拿到的是片段的地址。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。

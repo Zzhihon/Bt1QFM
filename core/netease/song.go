@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,12 +17,18 @@ import (
 // ErrSongNotFound 表示代理正常应答但没有这首歌
 var ErrSongNotFound = errors.New("未找到歌曲")
 
+// errTrialOnly 表示上游只给了试听片段（约 30 秒）：没配 cookie、cookie 过期或账号不是会员时，会员歌就是这样
+var errTrialOnly = errors.New("只有试听片段，可能未登录网易云或不是会员")
+
 // GetSongURL 获取歌曲的音频下载地址。只做这一次上游查询、没有副作用：它在播放的关键路径上，
 // 元数据入库见 RecordSong。
+// 只给了试听片段时（freeTrialInfo 不为 null，上游代理自己也按这个判断歌曲被限制）返回错误，与没有地址一样：
+// 原来把片段当整首下载、转码，持久化进 MinIO 后这首歌一直只放约 30 秒，换上有效的 cookie 也不再重新处理
 func (c *Client) GetSongURL(songID string) (string, error) {
 	var result struct {
 		Data []struct {
-			URL string `json:"url"`
+			URL           string          `json:"url"`
+			FreeTrialInfo json.RawMessage `json:"freeTrialInfo"`
 		} `json:"data"`
 	}
 	query := url.Values{"id": {songID}, "level": {"lossless"}}
@@ -33,6 +40,8 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 		return "", fmt.Errorf("未找到歌曲数据")
 	case result.Data[0].URL == "":
 		return "", fmt.Errorf("歌曲URL为空，可能是版权限制")
+	case len(result.Data[0].FreeTrialInfo) > 0 && string(result.Data[0].FreeTrialInfo) != "null":
+		return "", errTrialOnly
 	}
 	return result.Data[0].URL, nil
 }
