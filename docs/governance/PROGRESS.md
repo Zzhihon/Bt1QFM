@@ -5017,3 +5017,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：本机 `GOTOOLCHAIN=local make go-check` 退出码 0。
 
+## 批次 155：聊天消息长度由一处约定，长消息不再让房间连接断开（T-ROOM-17）（2026-12-25）
+
+**问题**（批次 152 之后的后端扫描，已复现）：房间 WebSocket 一帧的读上限是 4096 字节，聊天助手是 8192，两个输入框都不限长度。
+- 在房间里粘贴约 1360 个汉字以上的一段话，连接以 1009 断开，`HandleMessage` 收不到这条消息。
+- 前端把 1009 当成异常断线，马上重连，用户只看到闪断一下，消息没了也没有提示。
+
+**改动**：
+- `model/chat.go` 新增两项：
+  - `ChatMessageMaxLength = 2000`：一条聊天消息最多的字符数，房间聊天与聊天助手共用；
+  - `ChatFrameMaxBytes`：一帧的读取上限，按上面的字符数算：JSON 转义后最坏 6 字节一个字符，再加 4 KB 外层字段，共 16 KB。
+- 两条聊天 WebSocket 的 `SetReadLimit` 都用 `ChatFrameMaxBytes`，删掉 `chat_handler.go` 的 `maxMessageSize`。聊天助手原来 8 KB 约能放 2700 个汉字，现在 2000 个字符的任何写法都放得下。
+- 前端 `utils/socket.ts` 新增 `MAX_CHAT_MESSAGE_LENGTH = 2000`，房间聊天与聊天助手的输入框都设 `maxLength`。
+
+**测试**：
+- 新增 `core/room` 的 `TestReadPumpAcceptsLongestChatMessage`：经真实 WebSocket 发 2000 个控制字符，每个转义成 `\u0001`，一帧 12072 字节，处理函数要收到完整内容。换回 4096 的读上限复跑失败。
+- 新增 `model` 的 `TestChatMessageMaxLengthMatchesFrontend`：读出前端的 `MAX_CHAT_MESSAGE_LENGTH`，与 `ChatMessageMaxLength` 比较。把前端改成 3000 复跑失败。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 98/98。
+

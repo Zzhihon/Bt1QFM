@@ -24,6 +24,15 @@ type ChatMessage struct {
 	CreatedAt time.Time  `json:"createdAt"`
 }
 
+// ChatMessageMaxLength 是一条聊天消息最多的字符数（房间聊天与聊天助手共用）。前端输入框的 maxLength 与它一致
+// （web/ui/src/utils/socket.ts 的 MAX_CHAT_MESSAGE_LENGTH），按 UTF-16 码元计，不会多于 Go 的 rune 数。
+const ChatMessageMaxLength = 2000
+
+// ChatFrameMaxBytes 是两条聊天 WebSocket 一帧的读取上限：一条最长的消息 JSON 转义后最坏 6 字节一个字符
+// （控制字符写成 \u00XX），再留 4 KB 给外层字段，前端允许发的消息总能收下。超过时连接以 1009 断开。
+// 原来房间是 4 KB：约 1360 个汉字就断开，消息悄悄丢掉，前端当成异常断线重连
+const ChatFrameMaxBytes = ChatMessageMaxLength*6 + 4<<10
+
 // ChatMessageRequest represents the request body for sending a message.
 type ChatMessageRequest struct {
 	Content string `json:"content"`

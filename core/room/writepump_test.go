@@ -1,12 +1,15 @@
 package room
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"Bt1QFM/model"
 
 	"github.com/gorilla/websocket"
 )
@@ -46,5 +49,48 @@ func TestWritePumpSendsOneMessagePerFrame(t *testing.T) {
 		if !json.Valid(frame) || string(frame) != want {
 			t.Fatalf("第 %d 帧应为一条消息 %s，实际 %q", i+1, want, frame)
 		}
+	}
+}
+
+// 前端允许发的最长一条聊天（model.ChatMessageMaxLength 个字符），JSON 转义后最长的写法（控制字符写成 \u00XX）
+// 也要能读进来、交给处理函数，而不是被读上限挡下、以 1009 断开连接。原来上限是 4 KB，约 1360 个汉字就断开
+func TestReadPumpAcceptsLongestChatMessage(t *testing.T) {
+	hub := NewRoomHub()
+	go hub.Run()
+	t.Cleanup(hub.Stop) // 停止后 ReadPump 退出时的 Unregister 直接返回
+	handled := make(chan *WSMessage, 1)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("升级失败: %v", err)
+			return
+		}
+		c := NewClient(hub, conn, "room-long", 1, "u")
+		go c.ReadPump(context.Background(), func(_ context.Context, _ *Client, msg *WSMessage) { handled <- msg })
+	}))
+	t.Cleanup(srv.Close)
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	data, _ := json.Marshal(ChatData{Content: strings.Repeat("\x01", model.ChatMessageMaxLength)})
+	frame, _ := json.Marshal(WSMessage{Type: MsgTypeChat, RoomID: "room-long", Data: data})
+	if err := conn.WriteMessage(websocket.TextMessage, frame); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case msg := <-handled:
+		var chat ChatData
+		if err := json.Unmarshal(msg.Data, &chat); err != nil || len(chat.Content) != model.ChatMessageMaxLength {
+			t.Fatalf("处理函数收到的内容不完整：%d 个字符，err=%v", len(chat.Content), err)
+		}
+	case <-time.After(3 * time.Second):
+		conn.SetReadDeadline(time.Now().Add(time.Second))
+		_, _, readErr := conn.ReadMessage()
+		t.Fatalf("%d 字节的一帧没有交给处理函数（连接：%v）", len(frame), readErr)
 	}
 }

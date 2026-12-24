@@ -3,7 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Bot, User, Send, Trash2, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import SongCard, { SongCardData } from '../common/SongCard';
-import { closeQuietly, wsUrl } from '../../utils/socket';
+import { MAX_CHAT_MESSAGE_LENGTH, closeQuietly, wsUrl } from '../../utils/socket';
 
 interface ChatMessage {
   id: number;
@@ -447,6 +447,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyPress={handleKeyPress}
                 placeholder="和小Q聊聊音乐吧..."
+                maxLength={MAX_CHAT_MESSAGE_LENGTH}
                 className="flex-1 px-2.5 md:px-3 py-1.5 md:py-2 text-sm bg-transparent text-cyber-text placeholder:text-cyber-secondary/50 focus:outline-none resize-none max-h-24"
                 rows={1}
                 disabled={isLoading}

@@ -5,6 +5,7 @@ import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
 import { formatDuration } from '../../utils/duration';
+import { MAX_CHAT_MESSAGE_LENGTH } from '../../utils/socket';
 import { SongCardData, songCardToTrack } from '../common/SongCard';
 
 // 服务端写入的消息类型只有 text 与 song_search（model.RoomMsgTypeText / RoomMsgTypeSongSearch）
@@ -294,6 +295,7 @@ const RoomChat: React.FC = () => {
               onChange={(e) => setInputValue(e.target.value)}
               onKeyPress={handleKeyPress}
               placeholder="发送消息..."
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
               className="flex-1 px-3 sm:px-4 py-1.5 text-sm bg-transparent text-cyber-text placeholder:text-cyber-secondary/40 focus:outline-none resize-none"
               rows={1}
               disabled={!isConnected}

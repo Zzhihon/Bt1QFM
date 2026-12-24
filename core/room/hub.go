@@ -652,7 +652,7 @@ func (c *Client) ReadPump(ctx context.Context, handler func(ctx context.Context,
 		c.Conn.Close()
 	}()
 
-	c.Conn.SetReadLimit(4096) // 4KB
+	c.Conn.SetReadLimit(model.ChatFrameMaxBytes)
 	c.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	c.Conn.SetPongHandler(func(string) error {
 		c.Conn.SetReadDeadline(time.Now().Add(60 * time.Second))

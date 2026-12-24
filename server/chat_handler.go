@@ -27,10 +27,9 @@ type ChatHandler struct {
 
 const (
 	// WebSocket 配置
-	writeWait      = 30 * time.Second    // 写入超时 - 增加到30秒
-	pongWait       = 60 * time.Second    // 等待 pong 响应超时
-	pingPeriod     = (pongWait * 9) / 10 // ping 间隔 (必须小于 pongWait)
-	maxMessageSize = 8192                // 最大消息大小
+	writeWait  = 30 * time.Second    // 写入超时 - 增加到30秒
+	pongWait   = 60 * time.Second    // 等待 pong 响应超时
+	pingPeriod = (pongWait * 9) / 10 // ping 间隔 (必须小于 pongWait)
 
 	// 分层超时配置
 	softTimeout = 8 * time.Second  // 软超时：提示用户"AI思考中"
@@ -146,7 +145,7 @@ func (h *ChatHandler) WebSocketChatHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Configure connection
-	conn.SetReadLimit(maxMessageSize)
+	conn.SetReadLimit(model.ChatFrameMaxBytes)
 	conn.SetReadDeadline(time.Now().Add(pongWait))
 	conn.SetPongHandler(func(string) error {
 		conn.SetReadDeadline(time.Now().Add(pongWait))
