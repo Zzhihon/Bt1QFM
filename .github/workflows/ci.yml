@@ -21,8 +21,22 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+      # 仓库层的 SQL 测试（internal/testmysql）每个测试新建一个库、用 db.InitDB 建表，结束后删掉。
+      # 健康检查走 TCP：镜像初始化期间的临时服务器不监听端口，探到时才是正式服务器
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ptest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
     env:
       TEST_REDIS_ADDR: localhost:6379
+      TEST_MYSQL_DSN: root:test@tcp(127.0.0.1:3306)/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

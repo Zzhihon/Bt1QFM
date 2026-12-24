@@ -14,7 +14,8 @@ import (
 	"Bt1QFM/repository"
 )
 
-// tracksByID 按 ID 返回曲目；其余方法来自嵌入的 nil 接口，被调用即 panic
+// tracksByID 按 ID 返回曲目（与 GetTrackByID 一样不含已删除的，那由仓库层的测试守着）；
+// 其余方法来自嵌入的 nil 接口，被调用即 panic
 type tracksByID struct {
 	repository.TrackRepository
 	tracks map[int64]*model.Track
@@ -22,7 +23,7 @@ type tracksByID struct {
 
 func (r tracksByID) GetTrackByID(id int64) (*model.Track, error) { return r.tracks[id], nil }
 
-// 只能把自己的、没删掉的曲目加进播放列表。别人的曲目回 404（与不存在一样，不透露它在不在）：
+// 只能把自己的曲目加进播放列表。别人的曲目回 404（与不存在一样，不透露它在不在）：
 // 原来按 ID 就能加，GET /api/playlist 随后读回它的标题、歌手与封面
 func TestAddToPlaylistAcceptsOnlyOwnActiveTracks(t *testing.T) {
 	testredis.Use(t, &cache.RedisClient)
@@ -32,7 +33,6 @@ func TestAddToPlaylistAcceptsOnlyOwnActiveTracks(t *testing.T) {
 	h := &APIHandler{trackRepo: tracksByID{tracks: map[int64]*model.Track{
 		1: {ID: 1, UserID: userID, Title: "mine", State: 1},
 		2: {ID: 2, UserID: userID + 1, Title: "someone else's", State: 1},
-		3: {ID: 3, UserID: userID, Title: "deleted", State: 0},
 	}}}
 
 	add := func(trackID string) int {
@@ -45,9 +45,9 @@ func TestAddToPlaylistAcceptsOnlyOwnActiveTracks(t *testing.T) {
 	if code := add("1"); code != http.StatusOK {
 		t.Fatalf("加自己的曲目应为 200，实际 %d", code)
 	}
-	for _, id := range []string{"2", "3", "4"} {
+	for _, id := range []string{"2", "3"} {
 		if code := add(id); code != http.StatusNotFound {
-			t.Fatalf("曲目 %s（别人的、已删除的、不存在的）应为 404，实际 %d", id, code)
+			t.Fatalf("曲目 %s（别人的、不存在的）应为 404，实际 %d", id, code)
 		}
 	}
 	items, err := cache.GetPlaylist(ctx, userID)

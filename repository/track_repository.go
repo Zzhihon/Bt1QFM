@@ -59,11 +59,12 @@ func (r *mysqlTrackRepository) CreateTrack(track *model.Track) (int64, error) {
 	return id, nil
 }
 
-// GetTrackByID retrieves a track by its ID.
+// GetTrackByID 按 ID 取曲目。已删除（软删除）的与不存在的一样返回 nil：
+// 调用方（加进播放列表、补全播放列表、删除）都不该看到删掉的歌
 func (r *mysqlTrackRepository) GetTrackByID(id int64) (*model.Track, error) {
 	query := `SELECT id, user_id, title, artist, album, cover_art_path, hls_playlist_path, duration, state, source, created_at, updated_at
-	           FROM tracks WHERE id = ?`
-	row := r.DB.QueryRow(query, id)
+	           FROM tracks WHERE id = ? AND state = ?`
+	row := r.DB.QueryRow(query, id, model.TrackActive)
 
 	track := &model.Track{}
 	err := row.Scan(&track.ID, &track.UserID, &track.Title, &track.Artist, &track.Album, &track.CoverArtPath, &track.HLSPlaylistPath, &track.Duration, &track.State, &track.Source, &track.CreatedAt, &track.UpdatedAt)
@@ -76,11 +77,11 @@ func (r *mysqlTrackRepository) GetTrackByID(id int64) (*model.Track, error) {
 	return track, nil
 }
 
-// GetAllTracks retrieves all active tracks from the database (state=1).
+// GetAllTracksByUserID 取用户的全部曲目（不含已删除的），新上传的在前
 func (r *mysqlTrackRepository) GetAllTracksByUserID(userID int64) ([]*model.Track, error) {
 	query := `SELECT id, user_id, title, artist, album, cover_art_path, hls_playlist_path, duration, state, source, created_at, updated_at
-	           FROM tracks WHERE user_id = ? AND state = 1 ORDER BY created_at DESC`
-	rows, err := r.DB.Query(query, userID)
+	           FROM tracks WHERE user_id = ? AND state = ? ORDER BY created_at DESC`
+	rows, err := r.DB.Query(query, userID, model.TrackActive)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query tracks for user ID %d: %w", userID, err)
 	}

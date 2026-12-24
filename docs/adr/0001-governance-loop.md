@@ -18,7 +18,8 @@
    记录写在 `docs/governance/PROGRESS.md`，待办与待确认事项写在 `docs/governance/TASKS.md`。
 4. **真实依赖测试**：需要 Redis 的测试优先使用 `TEST_REDIS_ADDR`，否则自动启动本机 `redis-server`，
    都没有则 `Skip` 并写明原因，不用假 mock 冒充通过。CI 中（设置了 `CI`）缺少依赖则失败而不是跳过（`internal/testenv.SkipUnlessCI`，批次 65），
-   ffmpeg、minio 等其他外部依赖同样如此。
+   ffmpeg、minio 等其他外部依赖同样如此。需要 MySQL 的测试用 `internal/testmysql`（批次 105）：读 `TEST_MYSQL_DSN`，
+   每个测试新建一个库、用 `db.InitDB` 建表，结束后删库；本机不自动起 mysqld（初始化数据目录太慢），没有 DSN 就按上面的规则跳过或失败。
 5. **需要产品决策或破坏性迁移的事项**只记录到 `TASKS.md` 的"待确认"区，不擅自实施。
 
 ## 后果

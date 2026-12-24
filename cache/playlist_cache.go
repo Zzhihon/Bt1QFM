@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -93,13 +94,16 @@ func playlistItemStream(item PlaylistItem) model.StreamKey {
 	return model.LocalStream(item.TrackID)
 }
 
+// ErrNotInPlaylist 表示要删除或移动的歌不在播放列表里
+var ErrNotInPlaylist = errors.New("track not found in playlist")
+
 // RemoveTrackFromPlaylist 从用户的播放列表中删除 stream 指定的歌曲：来源与 ID 都要相同，
 // 本地曲目与网易云歌曲的 ID 可能相同
 func RemoveTrackFromPlaylist(ctx context.Context, userID int64, stream model.StreamKey) error {
 	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
 		if i < 0 {
-			return nil, fmt.Errorf("track not found in playlist")
+			return nil, ErrNotInPlaylist
 		}
 		return slices.Delete(items, i, i+1), nil
 	})
@@ -112,7 +116,7 @@ func MovePlaylistItem(ctx context.Context, userID int64, stream model.StreamKey,
 	_, err := personalPlaylist(userID).update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
 		i := slices.IndexFunc(items, func(item PlaylistItem) bool { return playlistItemStream(item) == stream })
 		if i < 0 {
-			return nil, fmt.Errorf("track not found in playlist")
+			return nil, ErrNotInPlaylist
 		}
 		item := items[i]
 		items = slices.Delete(items, i, i+1)

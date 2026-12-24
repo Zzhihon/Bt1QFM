@@ -3918,3 +3918,41 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 把旧的 `index.css` 放进源码副本跑新检查，正好报出这 20 个类；新的报 0 个。
 
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 105：仓库层有了真实 MySQL 测试；删掉的歌不再出现在专辑与播放列表；新建的库能上传（2026-12-24）
+
+**问题**：
+- T-TOOL-06：仓库层的 SQL 从没在真实 MySQL 上跑过。T-REL-19、T-REL-15、T-PERF-10 都卡在这里。
+- T-REL-19：删除曲目只置 `state = 0`。`GetAlbumTracks` 不过滤，删掉的歌仍出现在专辑页。`GetTrackByID` 也不过滤：加进播放列表时调用方得自己再查 `state`，`GET /api/playlist` 仍补全它的详情。歌还留在主人的个人播放列表里，照样能点开播放：前端按 `trackId` 推出流地址，流接口不查数据库。
+- T-REL-15：在真实 MySQL 8.0.46（默认 `STRICT_TRANS_TABLES`）上证实，用服务自己的 `db.InitDB` 新建的库，每次上传都报 `Error 1364 (HY000): Field 'file_path' doesn't have a default value`。
+  - 原因：建表语句里 `file_path` 是 `NOT NULL` 且与 `user_id` 联合唯一。
+  - 而 2025-06 的 d1ce292（“移除track的file_path字段，为后续优化音频播放准备”）起，INSERT 就不再写这一列。
+  - 上传处理仍为它算出 `/static/audio/<安全文件名>`，写进不落库的 `Track.FilePath`；`minioTrackPath` 只用来打日志。原始音频实际不落盘，只留 HLS。
+
+**改动**：
+- 新增 `internal/testmysql`：`Use(t)` 读 `TEST_MYSQL_DSN`（不带库名），为每个测试新建 `bt1qfm_test_<随机>` 库，用 `db.InitDB` 建表（与服务启动同一份语句），让 `db.DB` 指向它；结束后删库、恢复。没有 DSN 按 `testenv.SkipUnlessCI` 处理。本机不自动起 mysqld。ADR 0001 第 4 条补上 MySQL。
+- CI 的 go 任务加 `mysql:8.0` 服务容器和 `TEST_MYSQL_DSN`。健康检查走 TCP：在 mac-air 上看镜像日志，初始化期间的临时服务器是 `port: 0`，正式服务器才是 `port: 3306`。
+- `GetTrackByID`、`GetAlbumTracks` 只取 `state = model.TrackActive`，删掉的与不存在的一样。`GetAllTracksByUserID` 原来写死的 `state = 1` 也改为同一个常量参数。`AddToPlaylistHandler` 里调用方自己再查 `state` 的判断删掉。
+- `DeleteTrackHandler` 软删除后，从主人的个人播放列表里拿掉这首（`model.LocalStream(id)`，同 ID 的网易云歌曲不受影响）。只有主人能把自己的曲目加进播放列表（T-SEC-12），所以只需处理主人的。不在播放列表里是常态，不记日志；为此给 `cache` 加了 `ErrNotInPlaylist`，删除与移动共用。房间歌单里的同一首不动，记为 T-REL-24。
+- `createTracksTable` 去掉 `file_path` 与 `uq_user_filepath`。`CREATE TABLE IF NOT EXISTS` 不改已有的表，生产库与数据都不动。同时删掉只为算这个路径的 `generateSafeFilenamePrefix`、两个正则、五个变量和 `model.Track.FilePath`。
+- 真实 MySQL 测试顺带发现：`CreateAlbum` 写零值发行时间会被 `NO_ZERO_DATE` 拒绝（`Error 1292`）。前端总是带上发行时间，只影响其他调用方，记为 T-REL-23。
+
+**测试**：
+- `repository/track_state_test.go`（真实 MySQL）：
+  - `TestDeletedTrackIsNotReturned`：删掉的曲目按 ID 取不到，也不在专辑与曲库里；没删的照常。
+  - `TestCreateTrackOnFreshSchema`：新建的库上，同一用户能建两首同名的歌。
+- `server/track_delete_test.go`（真实 Redis）：`TestDeletedTrackLeavesOwnersPlaylist`。删掉播放列表里的曲目后，列表只剩同 ID 的网易云歌曲；删掉不在列表里的曲目照常回 200。
+- `TestAddToPlaylistAcceptsOnlyOwnActiveTracks` 去掉“已删除”一例，这一点改由仓库层的测试守着。
+
+**验证**：
+- MySQL 测试在 mac-air 上跑（本机 Homebrew 的 mysqld 起不来）：
+  - 环境：在 mac-air 上启动 colima，用 `docker.m.daocloud.io/library/mysql:8.0` 镜像跑 8.0.46。colima 配置的镜像源 `45.45.218.75:51000` 拒绝连接，所以换了镜像源。
+  - 命令：`TEST_MYSQL_DSN="root:test@tcp(127.0.0.1:3306)/" go test -count=1 -run 'TestDeletedTrackIsNotReturned|TestCreateTrackOnFreshSchema' -v ./repository/`。两条都通过，退出码 0。
+  - 同一 DSN 下 `go test -count=1 ./...` 退出码 0。mac-air 没有 Xcode CLT，不能加 `-race`。
+- 换回旧代码复跑：
+  - 只换回旧建表语句：两条都报 `Error 1364`；
+  - 只换回旧的两条查询：删掉的曲目按 ID 仍取得到；
+  - 只换回旧的专辑查询：专辑里仍是两首；
+  - 本机去掉删除时移出播放列表的那一步：播放列表里仍有这首。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（MySQL 测试在本机按规则跳过），e2e 76/76。

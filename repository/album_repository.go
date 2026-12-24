@@ -234,7 +234,7 @@ func (r *MySQLAlbumRepository) RemoveTrackFromAlbum(ctx context.Context, albumID
 	return nil
 }
 
-// GetAlbumTracks 获取专辑中的所有歌曲
+// GetAlbumTracks 按专辑里的顺序取歌曲；已从曲库删除的不算在内
 func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64) ([]*model.Track, error) {
 	logger.Debug("Getting album tracks", logger.Int64("albumId", albumID))
 
@@ -243,11 +243,11 @@ func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64
 			   t.hls_playlist_path, t.duration, t.created_at, t.updated_at
 		FROM tracks t
 		JOIN album_tracks at ON t.id = at.track_id
-		WHERE at.album_id = ?
+		WHERE at.album_id = ? AND t.state = ?
 		ORDER BY at.position
 	`
 
-	rows, err := r.db.QueryContext(ctx, query, albumID)
+	rows, err := r.db.QueryContext(ctx, query, albumID, model.TrackActive)
 	if err != nil {
 		logger.Error("Failed to query album tracks",
 			logger.Int64("albumId", albumID),

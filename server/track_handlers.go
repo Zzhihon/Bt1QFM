@@ -9,12 +9,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/core/audio"
 	"Bt1QFM/logger"
@@ -50,44 +49,6 @@ func NewAPIHandler(
 		streamProcessor: streamProcessor,
 		cfg:             cfg,
 	}
-}
-
-var nonAlphaNumeric = regexp.MustCompile(`[^a-zA-Z0-9_\-\.]`)
-var multipleSpaces = regexp.MustCompile(`\s+`)
-
-func generateSafeFilenamePrefix(title, artist, album string) string {
-	// Fallback for empty title
-	if strings.TrimSpace(title) == "" {
-		title = "Untitled_Track"
-	}
-
-	var parts []string
-	if strings.TrimSpace(artist) != "" {
-		parts = append(parts, strings.TrimSpace(artist))
-	}
-	if strings.TrimSpace(album) != "" {
-		parts = append(parts, strings.TrimSpace(album))
-	}
-	parts = append(parts, strings.TrimSpace(title))
-
-	base := strings.Join(parts, " - ")
-
-	// Replace multiple spaces with a single underscore
-	base = multipleSpaces.ReplaceAllString(base, "_")
-	// Replace known problematic characters or any non-alphanumeric (excluding _, -, .)
-	base = nonAlphaNumeric.ReplaceAllString(base, "")
-
-	// Prevent overly long filenames (e.g., 100 chars max for the prefix)
-	maxLength := 100
-	if len(base) > maxLength {
-		base = base[:maxLength]
-	}
-	// Ensure it's not empty after sanitization
-	if base == "" {
-		base = "fallback_filename"
-	}
-
-	return base
 }
 
 // UploadConfig 定义上传配置
@@ -272,23 +233,6 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.String("artist", artist),
 		logger.String("album", album))
 
-	// 生成安全的文件名
-	generateStart := time.Now()
-	safeBaseFilename := generateSafeFilenamePrefix(title, artist, album)
-	trackFileExt := filepath.Ext(trackHeader.Filename)
-	if trackFileExt == "" {
-		trackFileExt = ".dat"
-	}
-	trackStoreFileName := safeBaseFilename + trackFileExt
-
-	// 设置文件路径
-	minioTrackPath := "audio/" + trackStoreFileName
-	trackFilePath := "/static/audio/" + trackStoreFileName
-	logger.Info("生成文件名完成",
-		logger.Duration("耗时", time.Since(generateStart)),
-		logger.String("safeFilename", safeBaseFilename),
-		logger.String("minioPath", minioTrackPath))
-
 	// 处理封面图片（如果存在）
 	var coverArtServePath string
 	coverFile, coverHeader, err := r.FormFile("coverFile")
@@ -337,7 +281,6 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		Title:        title,
 		Artist:       artist,
 		Album:        album,
-		FilePath:     trackFilePath,
 		CoverArtPath: coverArtServePath,
 		Status:       "processing", // 添加状态字段
 		Source:       "library",    // 标记来源为library
@@ -620,6 +563,13 @@ func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) 
 	logger.Info("Track软删除成功",
 		logger.Int64("trackId", trackID),
 		logger.Int64("userId", userID))
+
+	// 只有曲目的主人能把它加进播放列表（AddToPlaylistHandler），所以只需从主人的播放列表里拿掉。
+	// 曲目已经删了，拿不掉只记日志：GET /api/playlist 补全不到它的详情，只剩播放列表里存的标题
+	err = cache.RemoveTrackFromPlaylist(r.Context(), userID, model.LocalStream(trackID))
+	if err != nil && !errors.Is(err, cache.ErrNotInPlaylist) {
+		logger.Warn("从播放列表移除已删除的曲目失败", logger.Int64("trackId", trackID), logger.ErrorField(err))
+	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"message": "Track deleted successfully",

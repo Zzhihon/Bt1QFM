@@ -77,6 +77,9 @@ func createUsersTable() error {
 	return nil
 }
 
+// 批次 105 之前这里还有 file_path VARCHAR(255) NOT NULL 与 UNIQUE (user_id, file_path)：上传自 2025-06 起
+// 不再写这一列（原始音频不落盘，只留 HLS），新建的库在 MySQL 8 默认的 strict 模式下每次上传都报
+// Error 1364 "Field 'file_path' doesn't have a default value"。CREATE TABLE IF NOT EXISTS 不改已有的表
 func createTracksTable() error {
 	query := `
 	CREATE TABLE IF NOT EXISTS tracks (
@@ -84,7 +87,6 @@ func createTracksTable() error {
 		title VARCHAR(255) NOT NULL,
 		artist VARCHAR(255),
 		album VARCHAR(255),
-		file_path VARCHAR(255) NOT NULL,
 		cover_art_path VARCHAR(255),
 		hls_playlist_path VARCHAR(255),
 		duration FLOAT,
@@ -94,8 +96,7 @@ func createTracksTable() error {
 		source VARCHAR(20) DEFAULT 'library',
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-		CONSTRAINT fk_user_tracks FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-		CONSTRAINT uq_user_filepath UNIQUE (user_id, file_path)
+		CONSTRAINT fk_user_tracks FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 	`
 	_, err := DB.Exec(query)
