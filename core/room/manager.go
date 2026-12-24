@@ -158,13 +158,8 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 
 // LeaveRoom 离开房间（暂时离开，不会解散房间）
 func (m *RoomManager) LeaveRoom(ctx context.Context, roomID string, userID int64) error {
-	// 获取成员信息
-	member, err := m.repo.GetMember(ctx, roomID, userID)
-	if err != nil {
-		return fmt.Errorf("获取成员信息失败: %w", err)
-	}
-	if member == nil {
-		return fmt.Errorf("用户不在房间中")
+	if _, err := m.memberOf(ctx, roomID, userID); err != nil {
+		return err
 	}
 
 	// 获取房间信息判断是否是房主
@@ -294,30 +289,35 @@ func (m *RoomManager) onlineMembers(ctx context.Context, roomID string) ([]model
 
 // canControl 判断用户能不能控制房间的播放与歌单（房主或被授权的成员），以数据库里的成员记录为准
 func (m *RoomManager) canControl(ctx context.Context, roomID string, userID int64) (bool, error) {
-	member, err := m.repo.GetMember(ctx, roomID, userID)
+	member, err := m.memberOf(ctx, roomID, userID)
 	if err != nil {
-		return false, fmt.Errorf("获取成员信息失败: %w", err)
-	}
-	if member == nil {
-		return false, fmt.Errorf("用户不在房间中")
+		return false, err
 	}
 	return member.Role == model.RoomRoleOwner || member.CanControl, nil
+}
+
+// memberOf 返回 userID 在房间 roomID 的成员记录；没有记录时返回 ErrNotMember。
+// 房间号从请求体读取的接口（切换模式、授权、转让、离开）不经过路由层的 memberOnly，靠这里确认身份
+func (m *RoomManager) memberOf(ctx context.Context, roomID string, userID int64) (*model.RoomMember, error) {
+	member, err := m.repo.GetMember(ctx, roomID, userID)
+	if err != nil {
+		return nil, fmt.Errorf("获取成员信息失败: %w", err)
+	}
+	if member == nil {
+		return nil, ErrNotMember
+	}
+	return member, nil
 }
 
 // ========== 权限管理 ==========
 
 // TransferOwner 转让房主
 func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUserID, toUserID int64) error {
-	// 验证当前用户是房主
-	member, err := m.repo.GetMember(ctx, roomID, fromUserID)
-	if err != nil || member == nil || member.Role != model.RoomRoleOwner {
+	if operator, err := m.memberOf(ctx, roomID, fromUserID); err != nil || operator.Role != model.RoomRoleOwner {
 		return fmt.Errorf("只有房主可以转让权限")
 	}
-
-	// 验证目标用户在房间中
-	targetMember, err := m.repo.GetMember(ctx, roomID, toUserID)
-	if err != nil || targetMember == nil {
-		return fmt.Errorf("目标用户不在房间中")
+	if _, err := m.memberOf(ctx, roomID, toUserID); err != nil {
+		return fmt.Errorf("目标用户: %w", err)
 	}
 
 	// 执行转让
@@ -339,10 +339,12 @@ func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUser
 
 // GrantControl 授予/撤销播放控制权限
 func (m *RoomManager) GrantControl(ctx context.Context, roomID string, operatorID, targetUserID int64, canControl bool) error {
-	// 验证操作者是房主
-	operator, err := m.repo.GetMember(ctx, roomID, operatorID)
-	if err != nil || operator == nil || operator.Role != model.RoomRoleOwner {
+	if operator, err := m.memberOf(ctx, roomID, operatorID); err != nil || operator.Role != model.RoomRoleOwner {
 		return fmt.Errorf("只有房主可以授权")
+	}
+	// 成员记录不存在时数据库更新 0 行、不报错，不先查的话会照样广播一条授权
+	if _, err := m.memberOf(ctx, roomID, targetUserID); err != nil {
+		return fmt.Errorf("目标用户: %w", err)
 	}
 
 	// 更新数据库
@@ -367,6 +369,10 @@ func (m *RoomManager) GrantControl(ctx context.Context, roomID string, operatorI
 func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int64, mode string) error {
 	if mode != model.RoomModeChat && mode != model.RoomModeListen {
 		return fmt.Errorf("无效的模式: %s", mode)
+	}
+	// 不是成员时数据库更新 0 行、不报错；不先查的话会回"切换成功"，切到听歌模式时还会以他的名义请房主上报
+	if _, err := m.memberOf(ctx, roomID, userID); err != nil {
+		return err
 	}
 
 	// 更新数据库
@@ -884,7 +890,7 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 	}
 }
 
-// ErrNotMember：接入房间 WebSocket 的用户没有成员记录
+// ErrNotMember：用户没有这个房间的成员记录
 var ErrNotMember = errors.New("用户不是房间成员")
 
 // Connect 把新建立的 WebSocket 连接接入房间；查不到成员记录（不是成员，或查询出错）时拒绝，不注册。
@@ -893,12 +899,9 @@ var ErrNotMember = errors.New("用户不是房间成员")
 // 连接默认是聊天模式；成员持久化的模式若是听歌模式，要先恢复再注册——
 // 否则刷新页面或断线重连后，前端仍显示"一起听"，服务端却不再向它推送同步与切歌。
 func (m *RoomManager) Connect(ctx context.Context, client *Client) error {
-	member, err := m.repo.GetMember(ctx, client.RoomID, client.UserID)
+	member, err := m.memberOf(ctx, client.RoomID, client.UserID)
 	if err != nil {
-		return fmt.Errorf("查询成员失败: %w", err)
-	}
-	if member == nil {
-		return ErrNotMember
+		return err
 	}
 	client.member = member
 	restoreMode(client, member.Mode)

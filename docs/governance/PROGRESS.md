@@ -2885,3 +2885,37 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**：
 - 在本机 macOS 运行 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`，退出码 0，e2e 61/61。审查前也跑过一次，结果相同。
 - 审查后这次运行时，工作区里还有第 70 批的 Go 改动（`core/room`）。本批没有改 Go 代码，e2e 用的是夹具服务器，所以只看本批的结果不受影响。
+
+## 批次 70：切换模式与授权要求是房间成员，成员检查收成一处（2026-12-24）
+
+**问题**（T-ROOM-06，P3）：
+- `POST /api/rooms/mode`、`/api/rooms/control` 的房间号从请求体读取，不经过路由层的 `memberOnly`。
+- 数据库按 `room_id` + `user_id` 更新，成员记录不存在时只是更新 0 行，不报错。
+- 后果：
+  - 不是成员的人切换模式会得到 200"模式切换成功"。切到听歌模式、且房主正在听歌模式时，还会以他的名义向房主发 `master_request`，可以反复触发房主上报。
+  - 房主给不是成员的人授权，同样回成功，还会向全房间广播一条 `grant_control`。
+- 另外，"查成员记录、没有就报错"在 `LeaveRoom`、`canControl`、`TransferOwner`、`Connect` 里各写了一遍，报错文字有三种。
+
+**改动**：
+- 新增 `memberOf(ctx, roomID, userID)`：查询失败时返回包装后的错误；没有成员记录时返回已有的 `ErrNotMember`。
+- `SwitchMode` 先确认调用者是成员，`GrantControl` 先确认目标是成员；不是成员时返回 `ErrNotMember`，不改库，也不广播。
+- `LeaveRoom`、`canControl`、`TransferOwner`、`Connect` 改用 `memberOf`。`JoinRoom` 里"不是成员就当新成员"、`IsMember` 返回布尔值，这两处语义不同，保留原样。
+- 对外的变化只有错误文字："用户不在房间中"变为"用户不是房间成员"，"目标用户不在房间中"变为"目标用户: 用户不是房间成员"。前端不展示这些接口的错误文字。HTTP 状态码不变，仍是 400。
+
+**测试**：新增用例 `TestModeAndControlChangesRequireMembership`，用真实 Redis 和真实的房间连接：
+- 不是成员的人切到听歌模式，返回 `ErrNotMember`，房主收不到任何消息；
+- 给不是成员的人授权，返回 `ErrNotMember`，成员收不到广播；
+- 给成员授权照常，成员收到授权，成员记录也已更新。
+
+在改动前的 `manager.go` 上跑，这个用例失败，报"实际 <nil>"。
+
+**变异**（3 个全部抓住）：
+- `SwitchMode` 不查成员；
+- `GrantControl` 不查目标；
+- `memberOf` 把"没有记录"当成员。
+
+**审查**：本批只改了一个辅助函数和两处检查，由我自查，没有另起审查代理。自查核对了以下几点：
+- `canControl` 的三个调用方（`UpdatePlayback`、`RemoveSong`、`handleSongChange`）都只看"出错或无权限"，错误文字变化不影响行为；
+- `Connect` 拒绝非成员时仍返回 `ErrNotMember`，握手阶段按 `errors.Is` 映射为 `ClosePolicyViolation`。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。这次运行与第 69 批审查后的那次是同一次，当时工作区已含本批改动。

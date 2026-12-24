@@ -228,3 +228,36 @@ func TestStaleMasterReportIsDroppedByStream(t *testing.T) {
 		}
 	}
 }
+
+// 房间号从请求体读取的接口不经过路由层的 memberOnly，要自己确认身份（T-ROOM-06）：
+// 不是成员的人切换模式要报错，也不能借此请房主上报；房主给不是成员的人授权要报错，也不广播授权。
+// 原来数据库更新 0 行不报错：两者都回成功，前者还会以他的名义向房主发 master_request
+func TestModeAndControlChangesRequireMembership(t *testing.T) {
+	r, owner, listener, chatter := newListenRoom(t, model.RoomModeListen)
+	const stranger = 99
+
+	if err := r.m.SwitchMode(r.ctx, r.roomID, stranger, model.RoomModeListen); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("不是成员的人切换模式应返回 ErrNotMember，实际 %v", err)
+	}
+	if got := received(t, owner, 100*time.Millisecond); len(got) != 0 {
+		t.Fatalf("不是成员的人切到听歌模式不应请房主上报，房主收到 %v", got)
+	}
+
+	if err := r.m.GrantControl(r.ctx, r.roomID, 1, stranger, true); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("给不是成员的人授权应返回 ErrNotMember，实际 %v", err)
+	}
+	if got := received(t, listener, 100*time.Millisecond); len(got) != 0 {
+		t.Fatalf("给不是成员的人授权不应广播，成员收到 %v", got)
+	}
+
+	// 成员照常：聊天模式的 3 被授权，大家都收到
+	if err := r.m.GrantControl(r.ctx, r.roomID, 1, chatter.UserID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := received(t, chatter, 100*time.Millisecond); !slices.Equal(got, []MessageType{MsgTypeGrantControl}) {
+		t.Fatalf("被授权的成员应收到一次授权，实际 %v", got)
+	}
+	if member, _ := r.rooms.GetMember(r.ctx, r.roomID, chatter.UserID); member == nil || !member.CanControl {
+		t.Fatalf("成员 3 应已获得控制权限，成员记录 %+v", member)
+	}
+}
