@@ -360,7 +360,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         songName: item.name,
         artist: item.artist,
         cover: item.cover || '',
-        duration: item.duration || 0,
+        duration: (item.duration || 0) * 1000, // 切歌消息的时长是毫秒，房间歌单里是秒
         hlsUrl: hlsUrl,
         position: 0,
         isPlaying: true,

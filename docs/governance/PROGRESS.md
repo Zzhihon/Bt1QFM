@@ -2371,3 +2371,28 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 加上“收到注册通知才算连上”与夹具改动后重跑同一命令，退出码 0，e2e 51/51。
 
 **未验证**：真实后端上 HTTP 切换与连接注册的先后（e2e 的 WebSocket 由夹具服务器应答）。
+
+## 批次 60：房间歌单的时长统一为秒，时长格式化收成一份（2026-12-24）
+
+**问题**（T-WEB-33，P2）：后端 `cache.PlaylistItem.Duration` 注明是秒，房间歌单按秒显示，但加歌的 4 个入口里两个写毫秒：
+- 曲库页（`MusicLibraryView`，`Track.duration`）、房间歌单的搜索框（`RoomPlaylist`，除以 1000）：写秒；
+- 收藏页（`Collections`，网易云的 `dt`）、聊天里的搜歌卡片（`RoomChat`）：写毫秒。一首 4 分钟的歌在房间歌单里显示成 `4000:00`。
+
+另外：
+- `m:ss` 格式化有 6 份副本：4 份按毫秒、2 份按秒。分别在 `Collections`、`RoomChat`、`RoomPlaylist`、`SongCard`、`BotView`、`PlaybackProgress`。
+- `PlayerContext.dispatchSongChangeEvent` 把房间歌单里的秒原样放进切歌消息，而 `SongChangeData.Duration` 注明是毫秒。目前前端不读这个字段，后端只把它存进播放状态。
+
+**改动**：
+- 新增 `web/ui/src/utils/duration.ts` 的 `formatDuration(seconds)`；6 份副本删除，按毫秒的调用方先除以 1000。房间歌单对未知时长仍显示 `--:--`。
+- 收藏页与聊天搜歌卡片加进房间时换算成秒（`Math.round(ms / 1000)`）。
+- 切歌消息的时长乘以 1000，换成毫秒。
+- 已经存进房间歌单的毫秒值不做换算：没有可靠的办法区分旧数据里的秒和毫秒。这些歌删掉重加后显示正常。浏览器里还开着旧版前端的人，刷新之前仍会写毫秒。
+
+**测试**：新增 e2e“房间歌单的时长是秒……”：
+- 推送一条聊天搜歌结果（240000 毫秒），卡片显示 4:00；
+- 点“添加到播放列表”，发出的 `song_add` 时长是 240；
+- 推送含这首歌的歌单，切到歌单标签后显示 4:00，页面上没有 `4000:00`。
+
+把 `RoomChat.tsx` 换回改动前的版本，用例失败：“加进房间歌单的时长应为 240 秒，实际 240000”。收藏页的入口没有 e2e，它的换算与聊天卡片相同。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 52/52。

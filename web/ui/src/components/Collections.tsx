@@ -11,6 +11,7 @@ import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { streamPlaylistUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
+import { formatDuration } from '../utils/duration';
 
 interface NeteasePlaylist {
   id: number;
@@ -271,13 +272,6 @@ const Collections: React.FC = () => {
     return count.toString();
   };
 
-  // 格式化时长
-  const formatDuration = (milliseconds: number) => {
-    const minutes = Math.floor(milliseconds / 60000);
-    const seconds = Math.floor((milliseconds % 60000) / 1000);
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  };
-
   // 格式化日期
   const formatDate = (timestamp: number) => {
     return new Date(timestamp).toLocaleDateString('zh-CN');
@@ -427,7 +421,7 @@ const Collections: React.FC = () => {
         name: fullTitle,
         artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
         cover: song.al?.picUrl || '',
-        duration: song.dt || 0,
+        duration: Math.round((song.dt || 0) / 1000), // 房间歌单的时长是秒，dt 是毫秒
         source: 'netease',
         hlsUrl: streamPlaylistUrl('netease', song.id),
       });
@@ -732,7 +726,7 @@ const Collections: React.FC = () => {
                     </div>
 
                     <div className="w-20 text-center text-cyber-secondary text-sm">
-                      {formatDuration(song.dt || 0)}
+                      {formatDuration((song.dt || 0) / 1000)}
                     </div>
 
                     <div className="w-24 flex items-center justify-center space-x-2">

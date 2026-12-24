@@ -5,6 +5,7 @@ import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import type { Track } from '../../types';
 import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
+import { formatDuration } from '../../utils/duration';
 
 interface SongCard {
   id: number | string;
@@ -201,7 +202,7 @@ const RoomChat: React.FC = () => {
         name: song.name,
         artist: artistStr,
         cover: song.coverUrl || song.picUrl || '',
-        duration: song.duration,
+        duration: Math.round(song.duration / 1000), // 房间歌单的时长是秒，搜索卡片给的是毫秒
         source: 'netease',
       });
 
@@ -234,14 +235,6 @@ const RoomChat: React.FC = () => {
     return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   };
 
-  // 格式化歌曲时长
-  const formatDuration = (milliseconds: number): string => {
-    const seconds = Math.floor(milliseconds / 1000);
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
   // 渲染歌曲卡片
   const renderSongCard = (song: SongCard) => (
     <div key={song.id} className="mt-2 p-2 bg-cyber-bg/50 rounded-lg border border-cyber-secondary/30">
@@ -270,7 +263,7 @@ const RoomChat: React.FC = () => {
           <div className="flex items-center gap-2">
             <p className="text-xs text-cyber-secondary/70 truncate hidden sm:block">{song.album}</p>
             {song.duration > 0 && (
-              <span className="text-xs text-cyber-secondary/70">{formatDuration(song.duration)}</span>
+              <span className="text-xs text-cyber-secondary/70">{formatDuration(song.duration / 1000)}</span>
             )}
           </div>
         </div>

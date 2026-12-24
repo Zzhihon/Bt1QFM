@@ -3,13 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { usePlayerProgress } from '../../contexts/playerProgress';
-
-const formatPlaybackTime = (seconds: number) => {
-  if (!Number.isFinite(seconds)) return '0:00';
-  const min = Math.floor(seconds / 60);
-  const sec = Math.floor(seconds % 60);
-  return `${min}:${sec < 10 ? '0' + sec : sec}`;
-};
+import { formatDuration } from '../../utils/duration';
 
 const VARIANTS = {
   mobile: { bar: 'h-3', handle: 'w-4 h-4' },
@@ -85,7 +79,7 @@ export const ProgressBar: React.FC<{ variant: keyof typeof VARIANTS }> = ({ vari
       aria-valuemin={0}
       aria-valuemax={Math.round(duration)}
       aria-valuenow={Math.round(currentTime)}
-      aria-valuetext={`${formatPlaybackTime(currentTime)} / ${formatPlaybackTime(duration)}`}
+      aria-valuetext={`${formatDuration(currentTime)} / ${formatDuration(duration)}`}
       className={`w-full ${styles.bar} bg-cyber-bg rounded-full cursor-pointer relative overflow-hidden group touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-cyber-primary`}
       onMouseDown={(e) => {
         e.preventDefault();
@@ -111,7 +105,7 @@ export const ProgressBar: React.FC<{ variant: keyof typeof VARIANTS }> = ({ vari
           className="absolute -top-10 bg-cyber-bg-darker border border-cyber-primary rounded px-2 py-1 text-xs text-cyber-text pointer-events-none transform -translate-x-1/2 z-10"
           style={{ left: `${percent}%` }}
         >
-          {formatPlaybackTime(currentTime)}
+          {formatDuration(currentTime)}
         </div>
       )}
     </div>
@@ -123,9 +117,9 @@ export const PlaybackTime: React.FC<{ className?: string; separator?: string }> 
   const { currentTime, duration } = usePlayerProgress();
   return (
     <div className={className}>
-      <span>{formatPlaybackTime(currentTime)}</span>
+      <span>{formatDuration(currentTime)}</span>
       {separator}
-      <span>{formatPlaybackTime(duration)}</span>
+      <span>{formatDuration(duration)}</span>
     </div>
   );
 };

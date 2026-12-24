@@ -879,6 +879,28 @@ const tests = [
     },
   },
   {
+    name: '房间歌单的时长是秒：聊天里的搜歌卡片（毫秒）加进房间时换算成秒，歌单与卡片都显示 4:00',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const since = wsMessages.length;
+      const fourMinutes = { id: 186016, name: 'four-minutes', artists: ['e2e'], album: '', duration: 240000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'four', songs: [fourMinutes] } });
+      await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '搜歌卡片按毫秒显示成 4:00');
+      await page.evaluate(`document.querySelector('button[title="添加到播放列表"]').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'song_add').length > 0, '加进房间歌单');
+      const [added] = sentOfType(wsMessages.slice(since), 'song_add');
+      assert(added.data.duration === 240, `加进房间歌单的时长应为 240 秒，实际 ${added.data.duration}`);
+
+      wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, { ...added.data, position: ROOM_PLAYLIST.length, addedBy: 2, addedAt: Date.now() }] });
+      // 窄屏下聊天与歌单是两个标签页：切到歌单
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
+      await page.waitFor(`document.body.innerText.includes('four-minutes') && document.body.innerText.includes('4:00')`, '房间歌单里这首歌显示 4:00');
+      assert(!(await page.evaluate(`document.body.innerText.includes('4000:00')`)), '不应把毫秒当秒显示');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '进房后等服务端把连接注册进房间，再自动切到听歌模式（之前切换，服务端找不到这条连接，模式会丢）',
     async run({ chrome, app, wsSend, openSockets, holdRegistration }) {
       holdRegistration();

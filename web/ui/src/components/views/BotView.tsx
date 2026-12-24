@@ -8,6 +8,7 @@ import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Check, Headphones, X, 
 import ChatChannel from '../chat/ChatChannel';
 import { getSongMeta } from '../../utils/songMeta';
 import { sameStream } from '../../utils/stream';
+import { formatDuration } from '../../utils/duration';
 
 interface Message {
   id: string;
@@ -253,14 +254,6 @@ const BotView: React.FC = () => {
     }
   };
 
-  // 格式化时长（毫秒转分:秒）
-  const formatDuration = (milliseconds: number): string => {
-    const seconds = Math.floor(milliseconds / 1000);
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
-
   // 显示所有消息，不再限制数量
   const displayMessages = messages;
 
@@ -413,7 +406,7 @@ const BotView: React.FC = () => {
                                     {Array.isArray(message.song.artists) ? message.song.artists.join(', ') : message.song.artists}
                                   </p>
                                   <p className="text-xs text-cyber-secondary/70 truncate">{message.song.album}</p>
-                                  <span className="text-xs text-cyber-secondary/70">{formatDuration(message.song.duration)}</span>
+                                  <span className="text-xs text-cyber-secondary/70">{formatDuration(message.song.duration / 1000)}</span>
                                 </div>
 
                                 {/* 操作按钮 - 手机端垂直布局 */}

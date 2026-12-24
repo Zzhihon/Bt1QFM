@@ -16,6 +16,7 @@ import {
 import type { RoomPlaylistItem, Track } from '../../types/index';
 import { parseRoomSongId, streamPlaylistUrl } from '../../utils/stream';
 import { getSongMeta } from '../../utils/songMeta';
+import { formatDuration } from '../../utils/duration';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
@@ -58,14 +59,6 @@ const RoomPlaylist: React.FC = () => {
 
   // 检查是否可以控制
   const canControl = myMember?.role === 'owner' || myMember?.role === 'admin' || myMember?.canControl;
-
-  // 格式化时长
-  const formatDuration = (seconds?: number) => {
-    if (!seconds) return '--:--';
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
 
   // 搜索歌曲（调用网易云 API - 使用与 BotView 相同的方式）
   const handleSearch = async () => {
@@ -321,7 +314,7 @@ const RoomPlaylist: React.FC = () => {
                   {/* 时长 */}
                   <div className="flex items-center space-x-1 text-xs text-cyber-secondary/50 mr-3">
                     <Clock className="w-3 h-3" />
-                    <span>{formatDuration(item.duration)}</span>
+                    <span>{item.duration ? formatDuration(item.duration) : '--:--'}</span>
                   </div>
 
                   {/* 删除按钮 */}

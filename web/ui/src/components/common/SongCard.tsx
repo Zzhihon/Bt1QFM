@@ -3,6 +3,7 @@ import { Music2, PlayCircle, Plus, Clock } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { Track } from '../../types';
 import { sameStream } from '../../utils/stream';
+import { formatDuration } from '../../utils/duration';
 
 // SongCard 的数据类型（来自后端 WebSocket）
 export interface SongCardData {
@@ -22,14 +23,6 @@ interface SongCardProps {
   onPlay?: () => void;
   onAdd?: () => void;
 }
-
-// 格式化时长（毫秒 -> mm:ss）
-const formatDuration = (ms: number): string => {
-  const totalSeconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-};
 
 const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAdd }) => {
   const { playerState, playTrack, addToPlaylist } = usePlayer();
@@ -163,7 +156,7 @@ const SongCard: React.FC<SongCardProps> = ({ song, compact = false, onPlay, onAd
         {/* 时长标签 */}
         <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/60 text-xs text-white flex items-center gap-1">
           <Clock className="w-3 h-3" />
-          {formatDuration(song.duration)}
+          {formatDuration(song.duration / 1000)}
         </div>
       </div>
 
