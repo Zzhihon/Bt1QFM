@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"Bt1QFM/core/room"
 	"Bt1QFM/logger"
@@ -108,7 +110,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username, "") // 头像尚未接入
+	roomInfo, member, err := h.manager.JoinRoom(ctx, req.RoomID, userID, username)
 	if err != nil {
 		logger.Warn("加入房间失败", logger.ErrorField(err))
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -491,10 +493,21 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 创建客户端
+	// 创建客户端；Connect 查不到成员记录时以策略违规（1008）关闭这条连接，查询出错时以服务端错误（1011）关闭
 	client := room.NewClient(h.manager.GetHub(), conn, roomID, userID, username)
-
-	h.manager.Connect(ctx, client)
+	if err := h.manager.Connect(ctx, client); err != nil {
+		logger.Warn("房间 WebSocket 接入被拒绝",
+			logger.String("roomId", roomID),
+			logger.Int64("userId", userID),
+			logger.ErrorField(err))
+		closing := websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "internal error")
+		if errors.Is(err, room.ErrNotMember) {
+			closing = websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "not a room member")
+		}
+		conn.WriteControl(websocket.CloseMessage, closing, time.Now().Add(time.Second))
+		conn.Close()
+		return
+	}
 
 	// 启动读写协程
 	go client.WritePump()

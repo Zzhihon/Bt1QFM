@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,47 +14,15 @@ import (
 	"Bt1QFM/core/auth"
 	"Bt1QFM/core/room"
 	"Bt1QFM/internal/testredis"
+	"Bt1QFM/internal/testrepo"
 	"Bt1QFM/model"
-	"Bt1QFM/repository"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
 )
 
-// 房间接口经与 server.go 相同的路由与认证中间件访问。房间、成员与聊天记录用内存替身（本机没有可用的 MySQL），
-// 歌单与在线成员走真实 Redis（ADR 0001）。
-
-type memoryRoomRepo struct {
-	repository.RoomRepository // 其余方法这些测试用不到：被调用即 panic，说明请求走到了预期之外
-
-	mu       sync.Mutex
-	rooms    map[string]*model.Room
-	members  map[string][]int64
-	messages map[string][]*model.RoomMessageWithUser
-}
-
-func (m *memoryRoomRepo) GetByID(_ context.Context, id string) (*model.Room, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.rooms[id], nil
-}
-
-func (m *memoryRoomRepo) GetMember(_ context.Context, roomID string, userID int64) (*model.RoomMember, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, id := range m.members[roomID] {
-		if id == userID {
-			return &model.RoomMember{RoomID: roomID, UserID: userID, Mode: model.RoomModeChat}, nil
-		}
-	}
-	return nil, nil
-}
-
-func (m *memoryRoomRepo) GetMessagesWithUser(_ context.Context, roomID string, _, _ int) ([]*model.RoomMessageWithUser, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.messages[roomID], nil
-}
+// 房间接口经与 server.go 相同的路由与认证中间件访问。房间、成员与聊天记录用内存替身 testrepo.Rooms（本机没有可用的 MySQL），
+// 歌单走真实 Redis（ADR 0001），谁在线取自真实运行的 hub。
 
 // roomRoutes 启动挂着房间路由的真实 HTTP 服务；hub 也真实运行，WebSocket 能真正接入
 type roomRoutes struct {
@@ -65,7 +32,7 @@ type roomRoutes struct {
 	tokens *auth.Tokens
 }
 
-func newRoomRoutes(t *testing.T, repo *memoryRoomRepo) *roomRoutes {
+func newRoomRoutes(t *testing.T, repo *testrepo.Rooms) *roomRoutes {
 	t.Helper()
 	hub := room.NewRoomHub()
 	go hub.Run()
@@ -150,11 +117,9 @@ func TestRoomRoutesOnlyServeMembers(t *testing.T) {
 	t.Cleanup(func() { cache.NewRoomCache().ClearRoom(ctx, roomID) })
 
 	const ownerID, intruderID = 1, 9
-	repo := &memoryRoomRepo{
-		rooms:    map[string]*model.Room{roomID: {ID: roomID, Name: "r", OwnerID: ownerID, Status: model.RoomStatusActive}},
-		members:  map[string][]int64{roomID: {ownerID}},
-		messages: map[string][]*model.RoomMessageWithUser{roomID: {{RoomID: roomID, UserID: ownerID, Content: "secret"}}},
-	}
+	repo := testrepo.NewRooms()
+	repo.AddRoom(roomID, ownerID, 10)
+	repo.AddMessage(&model.RoomMessageWithUser{RoomID: roomID, UserID: ownerID, Content: "secret"})
 	rr := newRoomRoutes(t, repo)
 	owner := rr.token(t, ownerID, "owner")
 	intruder := rr.token(t, intruderID, "intruder")

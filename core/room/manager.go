@@ -3,8 +3,10 @@ package room
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,19 +83,6 @@ func (m *RoomManager) CreateRoom(ctx context.Context, ownerID int64, ownerName s
 		return nil, fmt.Errorf("房主加入房间失败: %w", err)
 	}
 
-	// 设置缓存
-	memberOnline := &model.RoomMemberOnline{
-		UserID:     ownerID,
-		Username:   ownerName,
-		Role:       model.RoomRoleOwner,
-		Mode:       model.RoomModeChat,
-		CanControl: true,
-		JoinedAt:   time.Now().UnixMilli(),
-	}
-	if err := m.cache.SetMemberOnline(ctx, roomID, memberOnline); err != nil {
-		logger.Warn("设置成员在线状态失败", logger.ErrorField(err))
-	}
-
 	logger.Info("房间创建成功",
 		logger.String("roomId", roomID),
 		logger.Int64("ownerId", ownerID),
@@ -123,7 +112,7 @@ func (m *RoomManager) generateUniqueRoomID(ctx context.Context) (string, error) 
 }
 
 // JoinRoom 加入房间
-func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64, username, avatar string) (*model.Room, *model.RoomMember, error) {
+func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64, username string) (*model.Room, *model.RoomMember, error) {
 	// 获取房间
 	room, err := m.repo.GetByID(ctx, roomID)
 	if err != nil {
@@ -133,59 +122,32 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 		return nil, nil, fmt.Errorf("房间不存在")
 	}
 
-	// 检查房间人数
-	count, err := m.cache.GetOnlineMemberCount(ctx, roomID)
-	if err != nil {
-		logger.Warn("获取在线人数失败", logger.ErrorField(err))
-		// 降级到数据库查询
-		count, _ = m.repo.CountActiveMembers(ctx, roomID)
-	}
-	if count >= int64(room.MaxMembers) {
-		return nil, nil, fmt.Errorf("房间已满")
-	}
-
-	// 检查是否已经是成员
+	// 已经是成员（离开过、刷新过页面）的直接回来，不做人数检查
 	existingMember, err := m.repo.GetMember(ctx, roomID, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("查询成员失败: %w", err)
 	}
-
-	var member *model.RoomMember
 	if existingMember != nil {
-		// 已经是成员，更新状态
-		member = existingMember
-	} else {
-		// 新成员加入
-		member = &model.RoomMember{
-			RoomID:     roomID,
-			UserID:     userID,
-			Role:       model.RoomRoleMember,
-			Mode:       model.RoomModeChat,
-			CanControl: false,
-			JoinedAt:   time.Now(),
-		}
-		if err := m.repo.AddMember(ctx, member); err != nil {
-			return nil, nil, fmt.Errorf("加入房间失败: %w", err)
-		}
+		return room, existingMember, nil
 	}
 
-	// 设置在线状态
-	memberOnline := &model.RoomMemberOnline{
+	// 新成员：人数按此刻连着的人算（谁在线以 hub 里的连接为准）
+	if len(m.hub.GetRoomClients(roomID)) >= room.MaxMembers {
+		return nil, nil, fmt.Errorf("房间已满")
+	}
+	member := &model.RoomMember{
+		RoomID:     roomID,
 		UserID:     userID,
-		Username:   username,
-		Avatar:     avatar,
-		Role:       member.Role,
-		Mode:       member.Mode,
-		CanControl: member.CanControl,
-		JoinedAt:   time.Now().UnixMilli(),
+		Role:       model.RoomRoleMember,
+		Mode:       model.RoomModeChat,
+		CanControl: false,
+		JoinedAt:   time.Now(),
 	}
-	if err := m.cache.SetMemberOnline(ctx, roomID, memberOnline); err != nil {
-		logger.Warn("设置成员在线状态失败", logger.ErrorField(err))
+	if err := m.repo.AddMember(ctx, member); err != nil {
+		return nil, nil, fmt.Errorf("加入房间失败: %w", err)
 	}
 
-	// 广播加入消息
-	m.broadcastMemberJoin(roomID, userID, username)
-
+	// 上线由随后接入的 WebSocket 宣布（见 RoomHub.registerClient）
 	logger.Info("用户加入房间",
 		logger.String("roomId", roomID),
 		logger.Int64("userId", userID),
@@ -221,13 +183,7 @@ func (m *RoomManager) LeaveRoom(ctx context.Context, roomID string, userID int64
 	// 房主离开后仍然是房主，房间保持存在
 	// 只有调用 DisbandRoom 才会真正解散房间
 
-	// 移除在线状态（但保留成员记录，方便重新加入）
-	if err := m.cache.RemoveMemberOnline(ctx, roomID, userID); err != nil {
-		logger.Warn("移除在线状态失败", logger.ErrorField(err))
-	}
-
-	// 广播离开消息
-	m.broadcastMemberLeave(roomID, userID)
+	// 成员记录保留，方便重新加入；离开由随后断开的 WebSocket 宣布（见 RoomHub.removeClient）
 
 	logger.Info("用户离开房间",
 		logger.String("roomId", roomID),
@@ -302,11 +258,10 @@ func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string, ownerName 
 		return nil, fmt.Errorf("房间不存在")
 	}
 
-	// 获取在线成员
-	members, err := m.cache.GetMembersOnline(ctx, roomID)
+	// 出错时返回错误而不是空列表：前端重连后用这份列表整体替换，空列表会清掉所有人
+	members, err := m.onlineMembers(ctx, roomID)
 	if err != nil {
-		logger.Warn("获取在线成员失败", logger.ErrorField(err))
-		members = []model.RoomMemberOnline{}
+		return nil, fmt.Errorf("获取在线成员失败: %w", err)
 	}
 
 	return &model.RoomInfo{
@@ -315,6 +270,47 @@ func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string, ownerName 
 		MemberCount: len(members),
 		Members:     members,
 	}, nil
+}
+
+// onlineMembers 列出此刻连着这个房间的成员，按加入时间排序：谁在线以 hub 里的连接为准，角色与权限以数据库为准
+func (m *RoomManager) onlineMembers(ctx context.Context, roomID string) ([]model.RoomMemberOnline, error) {
+	clients := m.hub.GetRoomClients(roomID)
+	if len(clients) == 0 {
+		return []model.RoomMemberOnline{}, nil
+	}
+	records, err := m.repo.ListMembers(ctx, roomID)
+	if err != nil {
+		return nil, err
+	}
+	byUser := make(map[int64]*model.RoomMember, len(records))
+	for _, r := range records {
+		byUser[r.UserID] = r
+	}
+	online := make([]model.RoomMemberOnline, 0, len(clients))
+	for _, c := range clients {
+		if r := byUser[c.UserID]; r != nil {
+			online = append(online, onlineMember(c, r))
+		}
+	}
+	sort.Slice(online, func(i, j int) bool {
+		if online[i].JoinedAt != online[j].JoinedAt {
+			return online[i].JoinedAt < online[j].JoinedAt
+		}
+		return online[i].UserID < online[j].UserID
+	})
+	return online, nil
+}
+
+// canControl 判断用户能不能控制房间的播放与歌单（房主或被授权的成员），以数据库里的成员记录为准
+func (m *RoomManager) canControl(ctx context.Context, roomID string, userID int64) (bool, error) {
+	member, err := m.repo.GetMember(ctx, roomID, userID)
+	if err != nil {
+		return false, fmt.Errorf("获取成员信息失败: %w", err)
+	}
+	if member == nil {
+		return false, fmt.Errorf("用户不在房间中")
+	}
+	return member.Role == model.RoomRoleOwner || member.CanControl, nil
 }
 
 // ========== 权限管理 ==========
@@ -337,12 +333,6 @@ func (m *RoomManager) TransferOwner(ctx context.Context, roomID string, fromUser
 	if err := m.repo.TransferOwner(ctx, roomID, fromUserID, toUserID); err != nil {
 		return fmt.Errorf("转让失败: %w", err)
 	}
-
-	// 更新缓存
-	m.cache.UpdateMemberRole(ctx, roomID, fromUserID, model.RoomRoleMember)
-	m.cache.UpdateMemberRole(ctx, roomID, toUserID, model.RoomRoleOwner)
-	m.cache.UpdateMemberControl(ctx, roomID, fromUserID, false)
-	m.cache.UpdateMemberControl(ctx, roomID, toUserID, true)
 
 	// 广播角色变更
 	m.broadcastRoleUpdate(roomID, toUserID, model.RoomRoleOwner)
@@ -369,9 +359,6 @@ func (m *RoomManager) GrantControl(ctx context.Context, roomID string, operatorI
 		return fmt.Errorf("更新权限失败: %w", err)
 	}
 
-	// 更新缓存
-	m.cache.UpdateMemberControl(ctx, roomID, targetUserID, canControl)
-
 	// 广播权限变更
 	m.broadcastControlUpdate(roomID, targetUserID, canControl)
 
@@ -394,11 +381,6 @@ func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int6
 	// 更新数据库
 	if err := m.repo.UpdateMemberMode(ctx, roomID, userID, mode); err != nil {
 		return fmt.Errorf("更新模式失败: %w", err)
-	}
-
-	// 更新缓存
-	if err := m.cache.UpdateMemberMode(ctx, roomID, userID, mode); err != nil {
-		logger.Warn("更新缓存模式失败", logger.ErrorField(err))
 	}
 
 	// 更新 Hub
@@ -490,12 +472,9 @@ func (m *RoomManager) requestMasterStateForUser(ctx context.Context, roomID stri
 
 // UpdatePlayback 更新播放状态
 func (m *RoomManager) UpdatePlayback(ctx context.Context, roomID string, userID int64, state *model.RoomPlaybackState) error {
-	// 验证用户有控制权限
-	member, err := m.cache.GetMemberOnline(ctx, roomID, userID)
-	if err != nil || member == nil {
-		return fmt.Errorf("用户不在房间中")
-	}
-	if !member.CanControl && member.Role != model.RoomRoleOwner {
+	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
+		return err
+	} else if !ok {
 		return fmt.Errorf("没有播放控制权限")
 	}
 
@@ -544,16 +523,13 @@ func (m *RoomManager) AddSong(ctx context.Context, roomID string, userID int64, 
 
 // RemoveSong 删掉歌单里位置为 position 的歌；songID 是发起者看到的这首歌，见 cache.RemoveFromRoomPlaylist
 func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int64, position int, songID string) error {
-	// 验证权限
-	member, err := m.cache.GetMemberOnline(ctx, roomID, userID)
-	if err != nil || member == nil {
-		return fmt.Errorf("用户不在房间中")
-	}
-	if !member.CanControl && member.Role != model.RoomRoleOwner {
+	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
+		return err
+	} else if !ok {
 		return fmt.Errorf("没有删除权限")
 	}
 
-	_, err = m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
+	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
 		return m.cache.RemoveFromRoomPlaylist(ctx, roomID, position, songID)
 	})
 	if err != nil {
@@ -565,16 +541,13 @@ func (m *RoomManager) RemoveSong(ctx context.Context, roomID string, userID int6
 
 // ReorderPlaylist 把第 fromIndex 首移到第 toIndex 首；songID 是发起者拖动的这首歌，见 cache.ReorderRoomPlaylist
 func (m *RoomManager) ReorderPlaylist(ctx context.Context, roomID string, userID int64, fromIndex, toIndex int, songID string) error {
-	// 验证权限
-	member, err := m.cache.GetMemberOnline(ctx, roomID, userID)
-	if err != nil || member == nil {
-		return fmt.Errorf("用户不在房间中")
-	}
-	if !member.CanControl && member.Role != model.RoomRoleOwner {
+	if ok, err := m.canControl(ctx, roomID, userID); err != nil {
+		return err
+	} else if !ok {
 		return fmt.Errorf("没有排序权限")
 	}
 
-	_, err = m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
+	_, err := m.changePlaylist(roomID, func() ([]cache.PlaylistItem, error) {
 		return m.cache.ReorderRoomPlaylist(ctx, roomID, fromIndex, toIndex, songID)
 	})
 	if err != nil {
@@ -771,25 +744,6 @@ func (m *RoomManager) IsMember(ctx context.Context, roomID string, userID int64)
 }
 
 // ========== 广播辅助方法 ==========
-
-func (m *RoomManager) broadcastMemberJoin(roomID string, userID int64, username string) {
-	msg := &WSMessage{
-		Type:     MsgTypeJoin,
-		RoomID:   roomID,
-		UserID:   userID,
-		Username: username,
-	}
-	m.hub.BroadcastWSMessage(roomID, msg, userID, "")
-}
-
-func (m *RoomManager) broadcastMemberLeave(roomID string, userID int64) {
-	msg := &WSMessage{
-		Type:   MsgTypeLeave,
-		RoomID: roomID,
-		UserID: userID,
-	}
-	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
-}
 
 func (m *RoomManager) broadcastRoleUpdate(roomID string, userID int64, role string) {
 	data, _ := json.Marshal(map[string]interface{}{
@@ -1012,22 +966,26 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 	}
 }
 
-// Connect 把新建立的 WebSocket 连接接入房间。
+// ErrNotMember：接入房间 WebSocket 的用户没有成员记录
+var ErrNotMember = errors.New("用户不是房间成员")
+
+// Connect 把新建立的 WebSocket 连接接入房间；查不到成员记录（不是成员，或查询出错）时拒绝，不注册。
+// 路由层的 memberOnly 已在升级前检查过，这里是最后一道：不是成员的连接不能进 hub。
 //
 // 连接默认是聊天模式；成员持久化的模式若是听歌模式，要先恢复再注册——
 // 否则刷新页面或断线重连后，前端仍显示"一起听"，服务端却不再向它推送同步与切歌。
-func (m *RoomManager) Connect(ctx context.Context, client *Client) {
+func (m *RoomManager) Connect(ctx context.Context, client *Client) error {
 	member, err := m.repo.GetMember(ctx, client.RoomID, client.UserID)
 	if err != nil {
-		logger.Warn("查询成员模式失败，按聊天模式接入",
-			logger.String("roomId", client.RoomID),
-			logger.Int64("userId", client.UserID),
-			logger.ErrorField(err))
+		return fmt.Errorf("查询成员失败: %w", err)
 	}
-	if member != nil {
-		restoreMode(client, member.Mode)
+	if member == nil {
+		return ErrNotMember
 	}
+	client.member = member
+	restoreMode(client, member.Mode)
 	m.hub.Register(client)
+	return nil
 }
 
 // restoreMode 让新连接继承成员已选择的模式
@@ -1197,30 +1155,12 @@ func (m *RoomManager) handleMasterRequest(ctx context.Context, client *Client) {
 
 // handleSongChange 处理有权限用户的切歌操作，广播给所有 listen 模式用户
 func (m *RoomManager) handleSongChange(ctx context.Context, client *Client, data json.RawMessage) {
-	// 验证用户权限：房主或有 CanControl 权限的用户
-	member, err := m.cache.GetMemberOnline(ctx, client.RoomID, client.UserID)
-	if err != nil || member == nil {
-		logger.Warn("切歌失败：用户不在房间中",
-			logger.String("roomId", client.RoomID),
-			logger.Int64("userId", client.UserID))
-		return
-	}
-
-	// 获取房间信息判断是否是房主
-	room, err := m.GetRoom(ctx, client.RoomID)
-	if err != nil || room == nil {
-		logger.Warn("切歌失败：房间不存在",
-			logger.String("roomId", client.RoomID))
-		return
-	}
-
-	isOwner := room.OwnerID == client.UserID
-	if !isOwner && !member.CanControl {
+	// 房主或有 CanControl 权限的用户才能切歌（房主的成员记录角色是 owner，转让时与 rooms.owner_id 同一事务更新）
+	if ok, err := m.canControl(ctx, client.RoomID, client.UserID); err != nil || !ok {
 		logger.Warn("切歌失败：无权限",
 			logger.String("roomId", client.RoomID),
 			logger.Int64("userId", client.UserID),
-			logger.Bool("isOwner", isOwner),
-			logger.Bool("canControl", member.CanControl))
+			logger.ErrorField(err))
 		return
 	}
 

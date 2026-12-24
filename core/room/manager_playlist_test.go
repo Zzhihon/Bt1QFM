@@ -11,7 +11,7 @@ import (
 
 	"Bt1QFM/cache"
 	"Bt1QFM/internal/testredis"
-	"Bt1QFM/model"
+	"Bt1QFM/internal/testrepo"
 )
 
 // describeRoomPlaylist 把歌单写成 "名字@位置" 的列表，便于一眼比较顺序与编号
@@ -33,13 +33,12 @@ func TestPlaylistChangesBroadcastFullPlaylist(t *testing.T) {
 	t.Cleanup(func() { roomCache.ClearRoom(ctx, roomID) })
 
 	const ownerID = 1
-	if err := roomCache.SetMemberOnline(ctx, roomID, &model.RoomMemberOnline{UserID: ownerID, Role: model.RoomRoleOwner}); err != nil {
-		t.Fatalf("SetMemberOnline: %v", err)
-	}
+	rooms := testrepo.NewRooms()
+	rooms.AddRoom(roomID, ownerID, 10) // 删歌、排序要有控制权限：房主
 	h, clients := startHub(t, nil, client(roomID, ownerID))
 	listener := clients[0]
 	<-listener.send // connected 通知
-	m := NewRoomManager(nil, roomCache, h, nil, nil)
+	m := NewRoomManager(rooms, roomCache, h, nil, nil)
 
 	received := func(action string) string {
 		t.Helper()

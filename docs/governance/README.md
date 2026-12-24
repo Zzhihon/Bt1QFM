@@ -24,6 +24,7 @@ CI（`.github/workflows/ci.yml`）只调用这些目标。本地能过，CI 就�
 
 1. 包依赖方向：见 ADR 0002，`internal/archtest` 执行。
 2. 身份认证只有一个入口：路由挂 `requireAuth`，handler 用 `currentUser` 取身份，禁止字符串 context key（ADR 0003）。
+3. 房间里谁在线只看 `RoomHub` 里的连接，角色与权限只看数据库的成员记录，不另存一份在线表（ADR 0004，`core/room/presence_test.go` 执行）。
 
 ## 约定
 

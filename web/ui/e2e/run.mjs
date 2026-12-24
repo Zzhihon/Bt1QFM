@@ -22,6 +22,7 @@
 // - 房间连接意外断开后自动重连且只剩一条；被同一账号的新连接替换后不重连；离开聊天助手后不再连回（批次 53）
 // - 一起听的同步不随房间页卸载：听众在别的页面跟随房主，房主在别的页面上报并应答状态请求；
 //   房主在聊天模式下不跟随切歌、不应答（批次 56）
+// - 在线成员以服务端连着的 WebSocket 为准：连接注册好后重新取成员与歌单，有人上线、离开时更新列表（批次 57）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -171,11 +172,11 @@ async function openLibraryInApp(page) {
 
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点"聊天模式"按钮。
 // 只看本页发出的消息：wsMessages 是所有用例共用的，前一个用例的 mode_sync 会让等待提前结束，本页的 WebSocket 那时可能还没连上
-// saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：房间之外的替身接口
+// saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
 async function openListeningRoom(chrome, app, wsMessages, { asOwner = true, saved, roomPlaylist, responses = [] } = {}) {
   const since = wsMessages.length;
   const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
-  const page = await chrome.newPage({ blockedUrls, responses: [...roomResponses({ asOwner, roomPlaylist }), ...responses], initScript: loggedIn(seed) });
+  const page = await chrome.newPage({ blockedUrls, responses: [...responses, ...roomResponses({ asOwner, roomPlaylist })], initScript: loggedIn(seed) });
   await page.goto(`${app}${BASE}/room`);
   const input = `document.querySelector('input[placeholder="输入 6 位房间号"]')`;
   await page.waitFor(`!!${input}`, '加入房间表单渲染');
@@ -861,6 +862,66 @@ const tests = [
       assert(current === 'personal-long', `聊天模式下成员切歌替换了房主的个人歌：${current}`);
       const reports = sentOfType(wsMessages.slice(since), 'master_report');
       assert(reports.length === 0, `聊天模式下房主仍在上报：${JSON.stringify(reports.map((r) => r.data))}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间连接注册好后重新取在线成员与歌单；有人上线、离开时按服务端的成员信息更新列表',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      // 服务端以连着的 WebSocket 算在线：加入后、连接注册前取到的房间信息里还没有自己
+      const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
+      let roomCalls = 0;
+      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me] });
+      const page = await openListeningRoom(chrome, app, wsMessages, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room }] });
+      await page.waitFor(`document.body.innerText.includes('0 人在线')`, '加入时的在线成员里还没有自己');
+      const playlistLoads = () => page.requests.filter((r) => r.url.endsWith(`/api/rooms/${ROOM_ID}/playlist`)).length;
+      const loadsBefore = playlistLoads();
+
+      wsSend({ type: 'connection_state', data: { state: 'connected', reason: '', lastHeartbeat: Date.now(), serverTime: Date.now() } });
+      await page.waitFor(`document.body.innerText.includes('1 人在线')`, '连接注册好后重新取到的在线成员里有自己');
+      await until(() => playlistLoads() > loadsBefore, '连接注册好后重新取歌单', 5000);
+
+      wsSend({ type: 'join', roomId: ROOM_ID, userId: 5, username: 'dj', timestamp: Date.now(), data: { userId: 5, username: 'dj', role: 'member', mode: 'listen', canControl: true, joinedAt: 1 } });
+      await page.waitFor(`document.body.innerText.includes('2 人在线')`, 'dj 上线');
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('成员')).forEach((b) => b.click())`);
+      await page.waitFor(`!!document.querySelector('[title="有控制权限"]')`, '成员列表按服务端带来的成员信息显示 dj 有控制权限');
+      // 列表里已有的人再次上线：以服务端这次带来的成员信息为准，不重复列出
+      wsSend({ type: 'join', roomId: ROOM_ID, userId: 5, username: 'dj', timestamp: Date.now(), data: { userId: 5, username: 'dj', role: 'member', mode: 'chat', canControl: false, joinedAt: 1 } });
+      await page.waitFor(
+        `!document.querySelector('[title="有控制权限"]') && document.body.innerText.includes('2 人在线')`,
+        'dj 再次上线后按新的成员信息显示、仍是 2 人在线',
+      );
+      wsSend({ type: 'leave', roomId: ROOM_ID, userId: 5, timestamp: Date.now() });
+      await page.waitFor(`document.body.innerText.includes('1 人在线')`, 'dj 离开');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间连接注册好后取成员快照的期间有人上线、离开：快照到了以后这些变化不被盖掉',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
+      const ghost = { userId: 7, username: 'ghost7', role: 'member', mode: 'chat', canControl: false, joinedAt: 1 };
+      // 第二次取房间信息（连接注册好后的快照）晚 1.5 秒到；快照是服务端在请求到达时生成的：那时 ghost7 还在、dj 还没上线
+      let roomCalls = 0;
+      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me, ghost] });
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room, delay: () => (roomCalls === 0 ? 0 : 1500) }],
+      });
+      await page.waitFor(`document.body.innerText.includes('0 人在线')`, '加入时的在线成员里还没有自己');
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('成员')).forEach((b) => b.click())`);
+      const roomLoads = () => page.requests.filter((r) => r.url.endsWith(`/api/rooms/${ROOM_ID}`)).length;
+      const loadsBefore = roomLoads();
+
+      wsSend({ type: 'connection_state', data: { state: 'connected', reason: '', lastHeartbeat: Date.now(), serverTime: Date.now() } });
+      await until(() => roomLoads() > loadsBefore, '连接注册好后去取成员快照', 5000);
+      wsSend({ type: 'join', roomId: ROOM_ID, userId: 5, username: 'dj', timestamp: Date.now(), data: { userId: 5, username: 'dj', role: 'member', mode: 'chat', canControl: false, joinedAt: 2 } });
+      wsSend({ type: 'leave', roomId: ROOM_ID, userId: 7, timestamp: Date.now() });
+      await page.waitFor(
+        `document.body.innerText.includes('2 人在线') && document.body.innerText.includes('dj') && !document.body.innerText.includes('ghost7')`,
+        '快照到了以后：自己与 dj 在线，已经离开的 ghost7 不在列表里',
+      );
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

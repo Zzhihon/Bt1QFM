@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,15 @@ func isClosed(c *Client) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.closed
+}
+
+// drain 丢弃客户端已收到的消息：注册时的 connected 通知、之后注册的人上线的宣布
+func drain(clients ...*Client) {
+	for _, c := range clients {
+		for len(c.send) > 0 {
+			<-c.send
+		}
+	}
 }
 
 // fillSendBuffer 把客户端的发送缓冲写满，模拟一个不再消费消息的慢客户端。
@@ -160,8 +170,8 @@ func TestBroadcastFiltersAndEvictsFullClients(t *testing.T) {
 	full := NewClient(h, nil, roomID, 4, "full")
 	for _, c := range []*Client{sender, listener, chatter, full} {
 		h.registerClient(c)
-		<-c.send // 丢弃注册时的 connected 通知
 	}
+	drain(sender, listener, chatter, full)
 	listener.setMode(model.RoomModeListen)
 	full.setMode(model.RoomModeListen)
 	fillSendBuffer(full)
@@ -170,14 +180,24 @@ func TestBroadcastFiltersAndEvictsFullClients(t *testing.T) {
 		h.broadcastToRoom(&BroadcastMessage{RoomID: roomID, Message: []byte("song"), ExcludeID: 1, OnlyMode: model.RoomModeListen})
 	})
 
-	if got := len(listener.send); got != 1 {
-		t.Fatalf("listen 模式成员应收到 1 条，实际 %d", got)
-	}
-	if got := len(sender.send) + len(chatter.send); got != 0 {
-		t.Fatalf("被排除的发送者与 chat 模式成员不应收到消息，实际 %d", got)
-	}
 	if h.GetClient(roomID, 4) != nil || !isClosed(full) {
 		t.Fatal("缓冲已满的客户端应被移除并关闭")
+	}
+	// 只有 listen 模式成员收到广播；被移除的是 4 的最后一条连接，其余人都收到 4 离开（与广播的先后取决于遍历顺序）
+	leave := `"type":"leave","roomId":"room-filter","userId":4`
+	for c, want := range map[*Client][]string{listener: {"song", leave}, sender: {leave}, chatter: {leave}} {
+		var got []string
+		for len(c.send) > 0 {
+			got = append(got, string(<-c.send))
+		}
+		slices.Sort(got)
+		ok := len(got) == len(want)
+		for i := 0; ok && i < len(got); i++ {
+			ok = strings.Contains(got[i], want[i])
+		}
+		if !ok {
+			t.Fatalf("用户 %d 应收到 %v，实际 %v", c.UserID, want, got)
+		}
 	}
 }
 
@@ -271,7 +291,7 @@ func TestReconnectedListenerKeepsReceivingListenBroadcasts(t *testing.T) {
 	chatter := NewClient(h, nil, roomID, 6, "u")
 	restoreMode(chatter, model.RoomModeChat)
 	h.registerClient(chatter)
-	<-chatter.send
+	drain(listener, chatter)
 
 	h.broadcastToRoom(&BroadcastMessage{RoomID: roomID, Message: []byte("song_change"), OnlyMode: model.RoomModeListen})
 	if len(listener.send) != 1 || len(chatter.send) != 0 {

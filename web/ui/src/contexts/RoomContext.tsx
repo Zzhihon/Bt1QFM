@@ -82,6 +82,36 @@ interface RoomContextType {
 
 const RoomContext = createContext<RoomContextType | undefined>(undefined);
 
+// applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化）应用到成员列表上；不是成员增量时原样返回。
+// 纯函数：重连后取成员快照期间收到的增量，要按收到的顺序在快照上重放一遍
+function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): RoomMemberOnline[] {
+  const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
+  switch (message.type) {
+    case 'join': {
+      // 有人上线（他在这个房间的第一条连接接入）：服务端带上他的成员信息；旧版后端只带用户名，按普通成员显示
+      if (!message.userId || !message.username) return members;
+      const joined: RoomMemberOnline = data
+        ? data as RoomMemberOnline
+        : { userId: message.userId, username: message.username, role: 'member', mode: 'chat', canControl: false, joinedAt: message.timestamp };
+      return [...members.filter(m => m.userId !== joined.userId), joined];
+    }
+    case 'leave':
+      return message.userId ? members.filter(m => m.userId !== message.userId) : members;
+    case 'role_update': {
+      if (!data) return members;
+      const { userId, role } = data as { userId: number; role: string };
+      return members.map(m => m.userId === userId ? { ...m, role: role as 'owner' | 'admin' | 'member' } : m);
+    }
+    case 'grant_control': {
+      if (!data) return members;
+      const { userId, canControl } = data as { userId: number; canControl: boolean };
+      return members.map(m => m.userId === userId ? { ...m, canControl } : m);
+    }
+    default:
+      return members;
+  }
+}
+
 export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();
   const { addToast } = useToast();
@@ -112,6 +142,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const reconnectAttemptsRef = useRef(0);
   const maxReconnectAttempts = 10;
   const currentRoomIdRef = useRef<string | null>(null);
+  // 正在取的成员快照之后收到的成员增量；没有在取快照时为 null。只有最近一次发起的快照会被采用
+  const memberEventsSinceSnapshotRef = useRef<RoomWSMessage[] | null>(null);
   const lastPongTimeRef = useRef<number>(Date.now());
   const isManualDisconnectRef = useRef(false); // 标记是否为手动断开（离开房间等）
   // 当前连接断开的原因（服务端的 connection_state 通知或心跳超时），供 onclose 判断要不要重连。
@@ -181,16 +213,31 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [currentRoom?.id, currentUser]);
 
   // 取服务端的房间歌单（位置从 0 连续编号），以它为准
-  const fetchRoomPlaylist = useCallback(async (roomId: string) => {
+  // 取房间歌单；失败返回 null。由调用方决定要不要采用（取的期间可能已换了房间）
+  const fetchRoomPlaylist = useCallback(async (roomId: string): Promise<RoomPlaylistItem[] | null> => {
     const response = await fetch(`/api/rooms/${roomId}/playlist`, {
       headers: {
         'Authorization': `Bearer ${authToken}`,
       },
     });
-    if (response.ok) {
-      const playlistData = await response.json();
-      setPlaylist(playlistData || []);
-    }
+    return response.ok ? ((await response.json()) || []) : null;
+  }, [authToken]);
+
+  // 重新取房间歌单，取回时仍在这个房间才采用
+  const refreshRoomPlaylist = useCallback((roomId: string) => {
+    fetchRoomPlaylist(roomId)
+      .then((list) => { if (list && currentRoomIdRef.current === roomId) setPlaylist(list); })
+      .catch((err) => console.error('[RoomContext] 重新获取房间歌单失败:', err));
+  }, [fetchRoomPlaylist]);
+
+  // 取房间信息（含此刻在线的成员：服务端以连着的 WebSocket 为准）；失败返回 null
+  const fetchRoomInfo = useCallback(async (roomId: string): Promise<RoomInfo | null> => {
+    const response = await fetch(`/api/rooms/${roomId}`, {
+      headers: {
+        'Authorization': `Bearer ${authToken}`,
+      },
+    });
+    return response.ok ? response.json() : null;
   }, [authToken]);
 
   // 处理 WebSocket 消息
@@ -200,36 +247,11 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       switch (message.type) {
         case 'join':
-          // 有人加入房间
-          if (message.userId && message.username) {
-            setMembers(prev => {
-              const exists = prev.some(m => m.userId === message.userId);
-              if (exists) return prev;
-              return [...prev, {
-                userId: message.userId!,
-                username: message.username!,
-                role: 'member',
-                mode: 'chat',
-                canControl: false,
-                joinedAt: message.timestamp,
-              }];
-            });
-          }
-          break;
-
         case 'leave':
-          // 有人离开房间
-          if (message.userId) {
-            setMembers(prev => prev.filter(m => m.userId !== message.userId));
-          }
-          break;
-
-        case 'member_list':
-          // 成员列表更新
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            setMembers(data as RoomMemberOnline[]);
-          }
+        case 'role_update':
+        case 'grant_control':
+          memberEventsSinceSnapshotRef.current?.push(message);
+          setMembers(prev => applyMemberEvent(prev, message));
           break;
 
         case 'chat':
@@ -262,7 +284,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           // 旧版后端只广播这三种增量消息、不发完整歌单（前端先于后端上线的这段时间）：按服务端歌单重新取一次。
           // 新版后端不再发送它们，后端上线后可删除（T-ROOM-04）
           if (message.roomId) {
-            fetchRoomPlaylist(message.roomId).catch(err => console.error('[RoomContext] 重新获取房间歌单失败:', err));
+            refreshRoomPlaylist(message.roomId);
           }
           break;
 
@@ -289,28 +311,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               })),
             };
             window.dispatchEvent(new CustomEvent('room-chat-message', { detail: chatMessage }));
-          }
-          break;
-
-        case 'role_update':
-          // 角色更新
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const { userId, role } = data as { userId: number; role: string };
-            setMembers(prev => prev.map(m =>
-              m.userId === userId ? { ...m, role: role as 'owner' | 'admin' | 'member' } : m
-            ));
-          }
-          break;
-
-        case 'grant_control':
-          // 控制权限更新
-          if (message.data) {
-            const data = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            const { userId, canControl } = data as { userId: number; canControl: boolean };
-            setMembers(prev => prev.map(m =>
-              m.userId === userId ? { ...m, canControl } : m
-            ));
           }
           break;
 
@@ -344,6 +344,24 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               setConnectionStatus('connected');
               setDisconnectReason(null);
               setError(null);
+              // 服务端注册好这条连接后，在线成员里才有自己；断线期间错过的成员与歌单变化也在这里补上
+              // 取快照期间收到的上线、离开不能被快照盖掉：记下来，快照到了在它上面重放
+              const roomId = currentRoomIdRef.current;
+              if (roomId) {
+                const events: RoomWSMessage[] = [];
+                memberEventsSinceSnapshotRef.current = events;
+                fetchRoomInfo(roomId)
+                  .then((info) => {
+                    if (info && memberEventsSinceSnapshotRef.current === events && currentRoomIdRef.current === roomId) {
+                      setMembers(events.reduce(applyMemberEvent, info.members || []));
+                    }
+                  })
+                  .catch((err) => console.error('刷新房间成员失败:', err))
+                  .finally(() => {
+                    if (memberEventsSinceSnapshotRef.current === events) memberEventsSinceSnapshotRef.current = null;
+                  });
+                refreshRoomPlaylist(roomId);
+              }
             } else if (stateData.state === 'disconnected') {
               // 服务器主动断开连接
               const reason = stateData.reason as DisconnectReason || 'unknown';
@@ -409,7 +427,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err) {
       console.error('解析 WebSocket 消息失败:', err);
     }
-  }, [resetRoom, addToast, fetchRoomPlaylist]);
+  }, [resetRoom, addToast, fetchRoomInfo, refreshRoomPlaylist]);
 
   // 计算重连延迟（指数退避）
   const getReconnectDelay = useCallback((attempt: number): number => {
@@ -661,19 +679,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setMyMember(data.member);
 
       // 获取房间详情
-      const roomResponse = await fetch(`/api/rooms/${roomId}`, {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-        },
-      });
-
-      if (roomResponse.ok) {
-        const roomData = await roomResponse.json();
+      const roomData = await fetchRoomInfo(roomId);
+      if (roomData) {
         setCurrentRoom(roomData);
         setMembers(roomData.members || []);
       }
 
-      await fetchRoomPlaylist(roomId);
+      const roomPlaylist = await fetchRoomPlaylist(roomId);
+      if (roomPlaylist) setPlaylist(roomPlaylist);
 
       // 连接 WebSocket
       connectWebSocket(roomId);
@@ -685,7 +698,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } finally {
       setIsLoading(false);
     }
-  }, [authToken, connectWebSocket, fetchRoomPlaylist]);
+  }, [authToken, connectWebSocket, fetchRoomInfo, fetchRoomPlaylist]);
 
   // 离开房间（暂时离开，房间仍然存在）
   const leaveRoom = useCallback(async (): Promise<void> => {

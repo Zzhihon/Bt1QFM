@@ -2181,3 +2181,74 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 审查前：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 47/47 通过（含批次 37 的渲染计数用例）。
 - 审查修复后重跑同一命令，退出码 0，e2e 48/48 通过。
 **未验证**：真实后端上的多人同步（e2e 的 WebSocket 由夹具服务器推送）；手机浏览器切到后台时的计时器节流。
+
+## 批次 57：房间里谁在线以连着的 WebSocket 为准（2026-12-24）
+
+**问题**（T-REL-13，P1）：“谁在房间里”有三份数据——数据库成员记录、Redis 在线表 `room:{id}:members`、hub 里的连接，彼此不同步：
+- Redis 在线表只在主动点“离开房间”时清除。关掉标签页、断网、进程重启后人一直“在线”（24 小时过期，每次写入还刷新过期时间），成员列表里留着走了的人，房间按这些人算满。
+- `JoinRoom` 先按在线人数判断“房间已满”，再判断是否已是成员；被走了的人占满后，原来的成员也回不来。
+- 主动离开后直接接入 WebSocket 回来的人不在在线表里：收得到全部广播，却不在成员列表里，也没有播放与歌单的权限。
+- `Connect` 查不到成员记录时照样注册（批次 55 审查：只靠路由层 `memberOnly` 一道检查）。
+- 加入时广播的 `join` 只带用户名，前端一律按无权限的普通成员显示。
+
+**决策**见新增的 ADR 0004（`docs/adr/0004-room-presence-from-connections.md`），`docs/governance/README.md` 的硬规则加了第 3 条。
+
+**改动**：
+- `core/room/hub.go`：
+  - `registerClient` 在同一把锁里用新连接替换旧连接；只有用户在房间的第一条连接注册时才向其他人发 `join`，`data` 是成员信息。
+  - `removeClient` 在用户的最后一条连接断开时发 `leave`；被替换的旧连接稍后注销时不发。
+  - 新增 `announceJoin`、`announce`（只发给房间里的其他用户，发送缓冲满的连接这次收不到，不在这里断开它）、`onlineMember`。
+  - `Client` 新增 `member` 字段：接入时的成员记录，只用于上线宣布。
+  - 删除没有发送方的 `MsgTypeMemberList`（前端的 `member_list` 分支与类型一起删除）。
+- `core/room/manager.go`：
+  - `GetRoomInfo` 的在线成员由 `onlineMembers` 计算：hub 里的连接对上数据库的成员记录，按加入时间排序（hub 的 map 遍历顺序随机）。查询出错时返回错误，不再返回空列表。
+  - 新增 `canControl`，播放、删歌、排序、切歌的权限检查都改读数据库成员记录。
+  - `JoinRoom`：已是成员的直接返回，不做人数检查；新成员按此刻连着的人数判断是否已满；不再写在线表、不再广播。去掉一直传空字符串的 `avatar` 参数。
+  - `LeaveRoom` 不再广播离开，由前端关闭连接触发 hub 的宣布。`TransferOwner`、`GrantControl`、`SwitchMode` 不再同步在线表。删除 `broadcastMemberJoin`、`broadcastMemberLeave`。
+  - `Connect` 查不到成员记录时返回新的 `ErrNotMember`，不注册。
+- `cache/room_cache.go`：删除在线表的 8 个方法（`SetMemberOnline`、`RemoveMemberOnline`、`GetMemberOnline`、`GetMembersOnline`、`GetOnlineMemberCount`、`UpdateMemberMode`、`UpdateMemberControl`、`UpdateMemberRole`）与 `roomMembersKey`。线上已写入的 `room:{id}:members` 不再有读写方，24 小时内自然过期。
+- `repository/room_repository.go`：`CountActiveMembers` 换成 `ListMembers`（`left_at IS NULL`）。
+- `server/room_handler.go`：`Connect` 拒绝时关闭连接，不是成员用 1008，查询出错用 1011。
+- `web/ui/src/contexts/RoomContext.tsx`：
+  - 收到 `connection_state: connected` 后重新取房间信息与歌单。
+  - 成员增量（`join`、`leave`、`role_update`、`grant_control`）统一经纯函数 `applyMemberEvent` 处理；`join` 按服务端带来的成员信息替换同一用户，不带 `data` 的旧格式仍按普通成员显示。
+  - 取成员快照期间收到的增量先记下来，快照到了以后在快照上按顺序重放；只采用最近一次发起的快照。
+  - `fetchRoomPlaylist` 只取不写，新增 `refreshRoomPlaylist`：取回时仍在这个房间才采用，换房间后旧房间的歌单不会盖掉新房间的。
+- 新增 `internal/testrepo`：`RoomRepository` 的内存替身，供 `core/room` 与 `server` 的测试共用；`server/room_routes_test.go` 原来的 `memoryRoomRepo` 删除。`Makefile` 的 deadcode 过滤与 archtest 的新 `isTestCode` 都把 `internal/test*` 当作测试代码；生产代码导入它时 `TestPackageLayering` 报 “has no layer”（用探针文件确认过）。
+
+**测试**：
+- `core/room/presence_test.go`（新增）：
+  - 第一条连接上线宣布并带成员信息、替换连接不宣布、最后一条断开宣布离开；
+  - 只加入不算在线、两人在线且上限 2 时新成员被挡、断开后名额空出、已是成员的人在房间满时也能回来；
+  - 在线成员按加入时间排序；
+  - 替换连接的过程中房间里始终只有一条他的连接（2000 次替换并发读）；
+  - 非成员接入返回 `ErrNotMember` 且不注册；
+  - 控制权限来自成员记录。
+- `core/room/hub_test.go`：两个用例按新的上线、离开消息调整（`drain`；驱逐用例的断言与 map 遍历顺序无关）。
+- e2e：
+  - “房间连接注册好后重新取在线成员与歌单……”：连接注册前 0 人在线，`connected` 后 1 人并重新取歌单；dj 上线后成员列表按 `data` 显示“有控制权限”，再次上线时按新信息替换、仍是 2 人；离开后 1 人。
+  - “……取成员快照的期间有人上线、离开……”：快照晚 1.5 秒到，期间 dj 上线、ghost7 离开，快照到后列表是自己与 dj。
+- 在 HEAD 的 RoomContext 上第一条 e2e 失败；在审查前的 RoomContext 上第二条失败。
+
+**变异**，全部被抓住：
+- Go 13 个：替换时也宣布上线；最后一条断开不宣布离开；宣布也发给自己；上线消息不带角色；已是成员也做人数检查；人数检查差一；非成员也能接入；授权不看 `CanControl`；在线列表含没连着的成员；在线列表不排序；只按用户 ID 排序；查不到成员记录时仍可控制；替换连接不在同一把锁里（审查前的 `registerClient`）。
+- 前端 6 个：`join` 忽略服务端成员信息；`join` 追加不去重；连接注册后不刷新成员；不刷新歌单；快照上不重放增量；取快照期间不记增量。
+
+**独立审查**（backend-architect，只给 diff）：hub 的加锁与宣布没有问题。采纳并修复：
+- 替换连接时，解锁到移除旧连接之间房间里同时有新旧两条连接，`GetRoomInfo` 会把同一用户列两次（审查在副本里 20000 次替换观察到 30235 次重复）→ 同一把锁里替换。
+- 重连后的成员快照会盖掉快照之后才到的 WebSocket 增量 → 记下增量在快照上重放。
+- 换房间后，旧房间的歌单请求晚到会盖掉新房间的歌单 → `refreshRoomPlaylist` 核对房间号。没有自动测试覆盖。
+- 成员查询出错时 `GetRoomInfo` 返回空成员，重连后会清空列表 → 返回错误，前端保留原列表。
+- 查询出错也以 1008 “not a room member” 关闭 → 分成 1008 与 1011。
+
+记为待办：人数上限的语义（`T-ROOM-D1`，DECIDE）；`GET /api/rooms/{id}` 读全部成员记录（`T-PERF-10`）；RoomContext 里没有来源的字符串 `data` 分支（`T-WEB-42`）。
+
+审查列出的测试缺口：宣布不会发到别的房间；转让房主后的权限（`testrepo` 没有实现 `TransferOwner`）；服务端 1008 这条路径（`memberOnly` 先挡掉了）。这三处仍没有测试。
+
+**发布注意**：浏览器里还开着旧版前端的人连上新后端时，不会在连接注册后重新取成员，自己不在成员列表里，刷新页面后恢复。
+
+**未验证**：真实 MySQL 上的 `ListMembers`（本机 mysqld 起不来，测试用 `internal/testrepo` 的内存替身）；真实后端上的多人在线与重连；多实例部署（单实例前提见 ADR 0004）。
+
+**验证**（本机 macOS，1 分钟负载约 3.5–4.5）：
+- 审查前：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 第一次在 archtest 失败（`internal/testrepo` 的 `AddRoom`、`AddMessage` 没有生产引用），加 `isTestCode` 后重跑，退出码 0，e2e 49/49。
+- 审查修复后重跑同一命令，退出码 0，e2e 50/50。

@@ -24,7 +24,6 @@ const (
 	MsgTypePing            MessageType = "ping"             // 心跳
 	MsgTypePong            MessageType = "pong"             // 心跳响应
 	MsgTypeSync            MessageType = "sync"             // 状态同步
-	MsgTypeMemberList      MessageType = "member_list"      // 成员列表
 	MsgTypeConnectionState MessageType = "connection_state" // 连接状态通知
 
 	// 聊天消息
@@ -173,8 +172,12 @@ type Client struct {
 
 	send chan []byte
 
+	// member 是接入时查到的成员记录，只用于上线时向房间里的其他人宣布他是谁；
+	// 之后的角色与权限变化以数据库为准，不在连接上同步
+	member *model.RoomMember
+
 	mu            sync.RWMutex
-	mode          string // chat, listen（角色以 Redis/DB 中的成员信息为准，不在连接上冗余）
+	mode          string // chat, listen
 	lastHeartbeat int64  // 最后心跳时间（毫秒时间戳）
 	closed        bool
 }
@@ -387,24 +390,34 @@ func (h *RoomHub) sendConnectionState(client *Client, state, reason string) {
 	client.trySend(msg)
 }
 
-// registerClient 注册客户端；同一用户在同一房间的旧连接会被替换（在 Run goroutine 中执行）
+// registerClient 注册客户端；同一用户在同一房间的旧连接会被替换（在 Run goroutine 中执行）。
+//
+// 谁在线以 hub 里的连接为准：用户在这个房间的第一条连接接入时，向其他人宣布他上线；
+// 新连接替换旧连接时他一直在线，既不宣布离开，也不重复宣布上线。
 func (h *RoomHub) registerClient(client *Client) {
-	if old := h.GetClient(client.RoomID, client.UserID); old != nil {
-		h.sendConnectionState(old, "disconnected", "replaced_by_new_connection")
-		h.removeClient(old)
-	}
-
 	client.touchHeartbeat()
+	userKey := h.userKey(client.RoomID, client.UserID)
 
+	// 新旧连接在同一把锁里交换：任何时刻房间里一个用户只有一条连接（在线成员与人数都按连接数），
+	// 之后再移除旧连接时 userClients 已指向新连接，removeClient 不会宣布他离开
 	h.mu.Lock()
 	if h.rooms[client.RoomID] == nil {
 		h.rooms[client.RoomID] = make(map[*Client]bool)
 	}
+	old := h.userClients[userKey]
+	delete(h.rooms[client.RoomID], old)
 	h.rooms[client.RoomID][client] = true
-	h.userClients[h.userKey(client.RoomID, client.UserID)] = client
+	h.userClients[userKey] = client
 	h.mu.Unlock()
 
+	if old != nil {
+		h.sendConnectionState(old, "disconnected", "replaced_by_new_connection")
+		h.removeClient(old)
+	}
 	h.sendConnectionState(client, "connected", "")
+	if old == nil {
+		h.announceJoin(client)
+	}
 
 	logger.Info("client registered",
 		logger.String("room", client.RoomID),
@@ -414,6 +427,7 @@ func (h *RoomHub) registerClient(client *Client) {
 
 // removeClient 移除客户端（幂等，在 Run goroutine 中执行）。
 // 被新连接替换掉的旧连接稍后再注销时，不能误删新连接的映射与订阅。
+// 移除的是这个用户在房间里的最后一条连接时，向其他人宣布他离开。
 func (h *RoomHub) removeClient(client *Client) {
 	roomID := client.RoomID
 	userKey := h.userKey(roomID, client.UserID)
@@ -425,17 +439,60 @@ func (h *RoomHub) removeClient(client *Client) {
 			delete(h.rooms, roomID)
 		}
 	}
-	if h.userClients[userKey] == client {
+	left := h.userClients[userKey] == client
+	if left {
 		delete(h.userClients, userKey)
 	}
 	h.mu.Unlock()
 
 	client.closeSend()
 	GetSubscriptionManager().detach(roomID, client)
+	if left {
+		h.announce(client, &WSMessage{Type: MsgTypeLeave, RoomID: roomID, UserID: client.UserID})
+	}
 
 	logger.Info("client unregistered",
 		logger.String("room", roomID),
 		logger.Int64("user", client.UserID))
+}
+
+// announceJoin 宣布 client 的用户上线，带上他的成员信息（与 GET /api/rooms/{id} 的 members 同一形状）
+func (h *RoomHub) announceJoin(client *Client) {
+	msg := &WSMessage{Type: MsgTypeJoin, RoomID: client.RoomID, UserID: client.UserID, Username: client.Username}
+	if client.member != nil {
+		data, err := json.Marshal(onlineMember(client, client.member))
+		if err == nil {
+			msg.Data = data
+		}
+	}
+	h.announce(client, msg)
+}
+
+// announce 把 client 的用户上线或离开告诉房间里的其他人（在 Run goroutine 中执行）。
+// 发送缓冲已满的连接这次收不到，也不在这里断开它（断开又会触发一次宣布），由下一次广播断开
+func (h *RoomHub) announce(client *Client, msg *WSMessage) {
+	msg.Timestamp = time.Now().UnixMilli()
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	for _, other := range h.GetRoomClients(client.RoomID) {
+		if other.UserID != client.UserID {
+			other.trySend(data)
+		}
+	}
+}
+
+// onlineMember 是一个在线成员对外的样子：在线与模式取自连接，角色与权限取自成员记录
+func onlineMember(client *Client, member *model.RoomMember) model.RoomMemberOnline {
+	return model.RoomMemberOnline{
+		UserID:     client.UserID,
+		Username:   client.Username,
+		Role:       member.Role,
+		Mode:       client.GetMode(),
+		CanControl: member.CanControl,
+		JoinedAt:   member.JoinedAt.UnixMilli(),
+	}
 }
 
 // broadcastToRoom 向房间广播消息（在 Run goroutine 中执行）

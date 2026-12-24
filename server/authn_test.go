@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,8 @@ import (
 
 	"Bt1QFM/core/auth"
 	"Bt1QFM/core/room"
+	"Bt1QFM/internal/testrepo"
+	"Bt1QFM/model"
 
 	"github.com/gorilla/mux"
 )
@@ -71,7 +74,8 @@ func TestRequire(t *testing.T) {
 func TestRoomWebSocketRejectsImpersonation(t *testing.T) {
 	a, token := newTestAuth(t)
 	router := mux.NewRouter()
-	repo := &memoryRoomRepo{members: map[string][]int64{"abc": {9}}}
+	repo := testrepo.NewRooms()
+	repo.AddMember(context.Background(), &model.RoomMember{RoomID: "abc", UserID: 9, Mode: model.RoomModeChat})
 	RegisterRoomRoutes(router, NewRoomHandler(room.NewRoomManager(repo, nil, nil, nil, nil)), a.Require)
 
 	for _, tc := range []struct {

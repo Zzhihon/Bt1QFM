@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	roomMembersKey  = "room:%s:members"  // Hash: userID -> MemberOnline JSON
 	roomPlaylistKey = "room:%s:playlist" // Sorted Set，读写见 roomPlaylist
 	roomPlaybackKey = "room:%s:playback" // Hash: 播放状态
 	roomTTL         = 24 * time.Hour
@@ -28,133 +27,6 @@ type RoomCache struct {
 // NewRoomCache 创建房间缓存
 func NewRoomCache() *RoomCache {
 	return &RoomCache{client: RedisClient}
-}
-
-// ========== 成员管理 ==========
-
-// SetMemberOnline 设置成员在线状态
-func (c *RoomCache) SetMemberOnline(ctx context.Context, roomID string, member *model.RoomMemberOnline) error {
-	if c.client == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := fmt.Sprintf(roomMembersKey, roomID)
-	data, err := json.Marshal(member)
-	if err != nil {
-		return fmt.Errorf("failed to marshal member: %w", err)
-	}
-
-	pipe := c.client.Pipeline()
-	pipe.HSet(ctx, key, fmt.Sprintf("%d", member.UserID), data)
-	pipe.Expire(ctx, key, roomTTL)
-	_, err = pipe.Exec(ctx)
-	return err
-}
-
-// RemoveMemberOnline 移除成员在线状态
-func (c *RoomCache) RemoveMemberOnline(ctx context.Context, roomID string, userID int64) error {
-	if c.client == nil {
-		return fmt.Errorf("Redis client not initialized")
-	}
-
-	key := fmt.Sprintf(roomMembersKey, roomID)
-	return c.client.HDel(ctx, key, fmt.Sprintf("%d", userID)).Err()
-}
-
-// GetMemberOnline 获取单个在线成员信息
-func (c *RoomCache) GetMemberOnline(ctx context.Context, roomID string, userID int64) (*model.RoomMemberOnline, error) {
-	if c.client == nil {
-		return nil, fmt.Errorf("Redis client not initialized")
-	}
-
-	key := fmt.Sprintf(roomMembersKey, roomID)
-	data, err := c.client.HGet(ctx, key, fmt.Sprintf("%d", userID)).Result()
-	if err != nil {
-		if err == redis.Nil {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	var member model.RoomMemberOnline
-	if err := json.Unmarshal([]byte(data), &member); err != nil {
-		return nil, err
-	}
-	return &member, nil
-}
-
-// GetMembersOnline 获取所有在线成员
-func (c *RoomCache) GetMembersOnline(ctx context.Context, roomID string) ([]model.RoomMemberOnline, error) {
-	if c.client == nil {
-		return nil, fmt.Errorf("Redis client not initialized")
-	}
-
-	key := fmt.Sprintf(roomMembersKey, roomID)
-	result, err := c.client.HGetAll(ctx, key).Result()
-	if err != nil {
-		return nil, err
-	}
-
-	members := make([]model.RoomMemberOnline, 0, len(result))
-	for _, data := range result {
-		var member model.RoomMemberOnline
-		if err := json.Unmarshal([]byte(data), &member); err == nil {
-			members = append(members, member)
-		}
-	}
-	return members, nil
-}
-
-// GetOnlineMemberCount 获取在线人数
-func (c *RoomCache) GetOnlineMemberCount(ctx context.Context, roomID string) (int64, error) {
-	if c.client == nil {
-		return 0, fmt.Errorf("Redis client not initialized")
-	}
-
-	key := fmt.Sprintf(roomMembersKey, roomID)
-	return c.client.HLen(ctx, key).Result()
-}
-
-// UpdateMemberMode 更新成员模式
-func (c *RoomCache) UpdateMemberMode(ctx context.Context, roomID string, userID int64, mode string) error {
-	member, err := c.GetMemberOnline(ctx, roomID, userID)
-	if err != nil {
-		return err
-	}
-	if member == nil {
-		return fmt.Errorf("member not found in room")
-	}
-
-	member.Mode = mode
-	return c.SetMemberOnline(ctx, roomID, member)
-}
-
-// UpdateMemberControl 更新成员控制权限
-func (c *RoomCache) UpdateMemberControl(ctx context.Context, roomID string, userID int64, canControl bool) error {
-	member, err := c.GetMemberOnline(ctx, roomID, userID)
-	if err != nil {
-		return err
-	}
-	if member == nil {
-		return fmt.Errorf("member not found in room")
-	}
-
-	member.CanControl = canControl
-	return c.SetMemberOnline(ctx, roomID, member)
-}
-
-// UpdateMemberRole 更新成员角色
-func (c *RoomCache) UpdateMemberRole(ctx context.Context, roomID string, userID int64, role string) error {
-	member, err := c.GetMemberOnline(ctx, roomID, userID)
-	if err != nil {
-		return err
-	}
-	if member == nil {
-		return fmt.Errorf("member not found in room")
-	}
-
-	member.Role = role
-	return c.SetMemberOnline(ctx, roomID, member)
 }
 
 // ========== 播放状态 ==========
@@ -298,7 +170,6 @@ func (c *RoomCache) ClearRoom(ctx context.Context, roomID string) error {
 	}
 
 	keys := []string{
-		fmt.Sprintf(roomMembersKey, roomID),
 		fmt.Sprintf(roomPlaylistKey, roomID),
 		fmt.Sprintf(roomPlaybackKey, roomID),
 	}

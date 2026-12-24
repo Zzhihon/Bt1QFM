@@ -256,7 +256,6 @@ export type RoomWSMessageType =
   | 'ping'
   | 'pong'
   | 'sync'
-  | 'member_list'
   | 'chat'
   | 'play'
   | 'pause'

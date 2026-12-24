@@ -171,6 +171,12 @@ func collectImports(t *testing.T, root string) map[string]map[string]bool {
 	return result
 }
 
+// isTestCode：测试文件与 internal/test* 下的测试支撑包（testredis、testrepo）不算生产代码，
+// 与 Makefile 的 go-dead 同一口径。生产代码导入这些包时 TestPackageLayering 报 "has no layer"，豁免不会漏进生产代码。
+func isTestCode(rel string) bool {
+	return strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "internal/test")
+}
+
 // inspectGoFiles 解析模块内除 web/、node_modules/、隐藏目录以外的全部 .go 文件。
 func inspectGoFiles(t *testing.T, visit func(rel string, fset *token.FileSet, file *ast.File)) {
 	t.Helper()
@@ -294,7 +300,7 @@ func TestEntryPointOnlyConstructors(t *testing.T) {
 		return rel == "server/server.go" || strings.HasPrefix(rel, "cmd/")
 	}
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
-		if isEntryPoint(rel) || strings.HasSuffix(rel, "_test.go") {
+		if isEntryPoint(rel) || isTestCode(rel) {
 			return
 		}
 		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
@@ -312,7 +318,7 @@ var serverSideHTTP = map[string]bool{"ResponseWriter": true, "Handler": true, "H
 // core 的模块提供领域能力，由 server 的 handler 调用。core 可以作为客户端发 HTTP 请求。
 func TestCoreDoesNotServeHTTP(t *testing.T) {
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
-		if !strings.HasPrefix(rel, "core/") || strings.HasSuffix(rel, "_test.go") {
+		if !strings.HasPrefix(rel, "core/") || isTestCode(rel) {
 			return
 		}
 		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
@@ -327,7 +333,7 @@ func TestCoreDoesNotServeHTTP(t *testing.T) {
 // 标准库 log 的输出没有级别与字段、绕开日志配置，log.Fatal 还会跳过 defer 直接退出进程。
 func TestNoStandardLog(t *testing.T) {
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
-		if strings.HasSuffix(rel, "_test.go") {
+		if isTestCode(rel) {
 			return
 		}
 		for _, imp := range file.Imports {
@@ -360,7 +366,7 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 	declIdents := map[*ast.Ident]bool{}
 	used := map[string]bool{}
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
-		if strings.HasSuffix(rel, "_test.go") {
+		if isTestCode(rel) {
 			return
 		}
 		for _, d := range file.Decls {
@@ -409,7 +415,7 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 // （前端、数据库里的 hls 路径、MinIO 对象键都依赖它），只能由 model.StreamKey 构造与解析。
 func TestStreamPathsBuiltOnlyByStreamKey(t *testing.T) {
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
-		if rel == "model/stream.go" || strings.HasSuffix(rel, "_test.go") {
+		if rel == "model/stream.go" || isTestCode(rel) {
 			return
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
