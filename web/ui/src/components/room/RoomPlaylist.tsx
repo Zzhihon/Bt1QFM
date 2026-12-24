@@ -98,18 +98,16 @@ const RoomPlaylist: React.FC = () => {
 
   // 添加歌曲到歌单
   const handleAddSong = (song: any) => {
-    const item: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'> = {
-      songId: `netease_${song.id}`,
-      name: song.name,
-      // API 返回的 artists 是字符串数组
-      artist: song.artists?.join(', ') || '未知艺人',
-      // 使用已获取的封面
-      cover: song.picUrl || '',
-      duration: Math.floor((song.duration || 0) / 1000),
+    // 搜索结果：artists 是字符串数组，时长是毫秒，封面已补查过
+    addSong({
+      id: song.id,
       source: 'netease',
-    };
-
-    addSong(item);
+      position: 0,
+      title: song.name,
+      artist: song.artists?.join(', '),
+      coverArtPath: song.picUrl || '',
+      duration: (song.duration || 0) / 1000,
+    });
     addToast({ type: 'success', message: `已添加 "${song.name}"`, duration: 2000 });
     setShowAddModal(false);
     setSearchQuery('');

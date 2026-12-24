@@ -212,7 +212,6 @@ type AddSongRequest struct {
 	Cover    string `json:"cover,omitempty"`
 	Duration int    `json:"duration,omitempty"`
 	Source   string `json:"source,omitempty"`
-	HlsURL   string `json:"hlsUrl,omitempty"`
 }
 
 // AddSongHandler 添加歌曲到房间歌单 (HTTP API)

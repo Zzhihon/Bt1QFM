@@ -136,14 +136,7 @@ const RoomChat: React.FC = () => {
 
   // 添加到房间歌单（经 WebSocket，服务端随后把新歌单发给所有人），不影响个人播放列表
   const handleAddToPlaylist = (song: SongCardData) => {
-    addSong({
-      songId: song.id,
-      name: song.name,
-      artist: song.artists.join(', '),
-      cover: song.coverUrl,
-      duration: Math.round(song.duration / 1000), // 房间歌单的时长是秒，搜索卡片给的是毫秒
-      source: song.source,
-    });
+    addSong(songCardToTrack(song));
     addToast({ type: 'success', message: '已添加到房间歌单', duration: 2000 });
   };
 

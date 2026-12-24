@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useRef, useEff
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { closeQuietly } from '../utils/socket';
+import { trackToRoomSong } from '../utils/stream';
 import { useListenSync } from './roomListenSync';
 import type { SongCardData } from '../components/common/SongCard';
 import {
@@ -18,18 +19,8 @@ import {
   ConnectionStatus,
   DisconnectReason,
   ConnectionStateData,
+  Track,
 } from '../types';
-
-// HTTP 添加歌曲请求参数
-interface AddSongToRoomParams {
-  songId: string;
-  name: string;
-  artist: string;
-  cover?: string;
-  duration?: number;
-  source?: string;
-  hlsUrl?: string;
-}
 
 interface RoomContextType {
   // 状态
@@ -60,8 +51,9 @@ interface RoomContextType {
   switchMode: (mode: 'chat' | 'listen') => Promise<boolean>;
 
   // 歌单操作
-  addSong: (song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => void;
-  addSongToRoom: (roomId: string, song: AddSongToRoomParams) => Promise<boolean>; // HTTP API 添加歌曲到指定房间
+  // 把一首歌加进房间歌单（转换见 trackToRoomSong）：addSong 经 WebSocket 加进当前房间，addSongToRoom 经 HTTP 加进指定房间
+  addSong: (track: Track) => void;
+  addSongToRoom: (roomId: string, track: Track) => Promise<boolean>;
   removeSong: (item: RoomPlaylistItem) => void;
   reorderPlaylist: (fromIndex: number, toIndex: number) => void; // 拖拽排序歌单
 
@@ -772,7 +764,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [authToken, currentRoom, resetRoom]);
 
   // 歌单操作
-  const addSong = useCallback((song: Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>) => {
+  const addSong = useCallback((track: Track) => {
+    const song = trackToRoomSong(track);
+    if (!song) {
+      console.error('[RoomContext] addSong: 这首歌没有 ID', track);
+      return;
+    }
     sendWSMessage('song_add', song);
   }, [sendWSMessage]);
 
@@ -799,9 +796,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [playlist, sendWSMessage]);
 
   // HTTP API 添加歌曲到指定房间（不需要 WebSocket 连接）
-  const addSongToRoom = useCallback(async (roomId: string, song: AddSongToRoomParams): Promise<boolean> => {
+  const addSongToRoom = useCallback(async (roomId: string, track: Track): Promise<boolean> => {
     if (!authToken) {
       console.error('[RoomContext] addSongToRoom: 未登录');
+      return false;
+    }
+    const song = trackToRoomSong(track);
+    if (!song) {
+      console.error('[RoomContext] addSongToRoom: 这首歌没有 ID', track);
       return false;
     }
 

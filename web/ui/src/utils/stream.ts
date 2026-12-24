@@ -111,6 +111,25 @@ export const roomItemToTrack = (item: RoomPlaylistItem): Track =>
     position: item.position,
   });
 
+/** 加进房间歌单的一首歌；位置、谁加的、何时加的由服务端填 */
+type RoomSongInput = Omit<RoomPlaylistItem, 'position' | 'addedBy' | 'addedAt'>;
+
+/**
+ * 播放器的 Track → 加进房间歌单的歌（roomItemToTrack 的逆运算）：songId 带来源前缀；
+ * 时长四舍五入为整秒：服务端是整数，本地曲目的时长带小数，原样发出整个请求会被拒绝。没有歌曲 ID 时返回 null
+ */
+export const trackToRoomSong = (track: Track): RoomSongInput | null => {
+  const stream = trackStream(track);
+  return stream && {
+    songId: `${stream.source}_${stream.id}`,
+    name: track.title,
+    artist: track.artist || 'Unknown Artist',
+    cover: track.coverArtPath || '',
+    duration: Math.round(track.duration || 0),
+    source: stream.source,
+  };
+};
+
 /** 房主上报（master_sync）与切歌（song_change）消息里正在播放的歌 */
 interface RoomSong {
   songId: string;

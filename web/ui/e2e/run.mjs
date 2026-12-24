@@ -1205,6 +1205,40 @@ const tests = [
     },
   },
   {
+    name: '曲库页把本地曲目加进房间：songId 带 local_ 前缀，时长取整为秒（服务端是整数，带小数的整个请求会被拒绝）',
+    async run({ chrome, app }) {
+      // 本地曲目的时长来自 ffprobe，带小数
+      const library = [{ id: 7, title: 'local-frac', artist: 'e2e', album: '', coverArtPath: '', duration: 213.6, source: 'library' }];
+      const myRoom = { id: ROOM_ID, name: 'e2e-room', ownerId: 2, ownerName: 'owner', memberCount: 2, isOwner: false, joinedAt: '2026-12-24T00:00:00Z', status: 'active' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks?*', body: library },
+          { urlPattern: '*/api/rooms/my', body: [myRoom] },
+          { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: { message: 'ok' } },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('local-frac')`, '曲库渲染');
+      await page.evaluate(`document.querySelector('button[title="添加到..."]').click()`);
+      const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('多人聊天室'))`, '打开添加菜单');
+      await clickText('多人聊天室');
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('e2e-room'))`, '列出我的房间');
+      await clickText('e2e-room');
+      const isAdd = (r) => r.method === 'POST' && new URL(r.url).pathname === `/api/rooms/${ROOM_ID}/playlist`;
+      await until(() => page.requests.some(isAdd), '向房间加歌');
+      const body = JSON.parse(page.requests.find(isAdd).postData);
+      assert(body.songId === 'local_7' && body.source === 'local', `应是本地曲目 local_7，实际 ${JSON.stringify(body)}`);
+      assert(body.duration === 214, `时长应取整为 214 秒，实际 ${body.duration}`);
+      assert(!('hlsUrl' in body), `服务端不读 hlsUrl，不应再发：${JSON.stringify(body)}`);
+      await page.waitFor(`document.body.innerText.includes('已添加 1 首歌曲到房间')`, '提示加歌成功');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间歌单的时长是秒：聊天里的搜歌卡片（毫秒）加进房间时换算成秒，歌单与卡片都显示 4:00',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
@@ -1216,6 +1250,7 @@ const tests = [
       await until(() => sentOfType(wsMessages.slice(since), 'song_add').length > 0, '加进房间歌单');
       const [added] = sentOfType(wsMessages.slice(since), 'song_add');
       assert(added.data.duration === 240, `加进房间歌单的时长应为 240 秒，实际 ${added.data.duration}`);
+      assert(added.data.songId === 'netease_186016', `加进房间歌单的 songId 应带来源前缀，实际 ${added.data.songId}`);
 
       wsSend({ type: 'playlist', roomId: ROOM_ID, data: [...ROOM_PLAYLIST, { ...added.data, position: ROOM_PLAYLIST.length, addedBy: 2, addedAt: Date.now() }] });
       // 窄屏下聊天与歌单是两个标签页：切到歌单

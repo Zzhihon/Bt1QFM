@@ -7,7 +7,7 @@ import { AlertTriangle, UploadCloud, Music2, PlayCircle, PauseCircle, ListMusic,
 import { useToast } from '../../contexts/ToastContext';
 import UploadForm from '../upload/UploadForm';
 import AddToTargetMenu from '../common/AddToTargetMenu';
-import { streamPlaylistUrl, trackStreamUrl } from '../../utils/stream';
+import { trackStreamUrl } from '../../utils/stream';
 
 const MusicLibraryView: React.FC = () => {
   const { currentUser } = useAuth();
@@ -190,15 +190,7 @@ const MusicLibraryView: React.FC = () => {
 
     let successCount = 0;
     for (const track of tracksToAdd) {
-      const success = await addSongToRoom(roomId, {
-        songId: `local_${track.id}`,
-        name: track.title,
-        artist: track.artist || 'Unknown Artist',
-        cover: track.coverArtPath || '',
-        duration: track.duration || 0,
-        source: 'local',
-        hlsUrl: streamPlaylistUrl('local', track.id),
-      });
+      const success = await addSongToRoom(roomId, track);
       if (success) successCount++;
     }
 

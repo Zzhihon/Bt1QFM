@@ -3374,3 +3374,45 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 变异：去掉按成员快照补 `myMember`，新用例失败（重连后按成员快照补上授权）。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 68/68。
+
+## 批次 85：往房间加歌只有一种转换，曲库里的本地曲目能加进房间了（2026-12-24）
+
+**问题**（T-WEB-49，批次 79 之后的前端扫描发现，本批核实后由 P2 升为 P1）：
+- 往房间歌单加歌有四份载荷构造，各写各的：
+  - Collections：HTTP，`netease_` 前缀，`Math.round`；
+  - MusicLibraryView：HTTP，`local_` 前缀，`duration: track.duration`；
+  - RoomPlaylist：WebSocket，`Math.floor`；
+  - RoomChat：WebSocket，**不带前缀**。
+- 本地曲目的时长来自 ffprobe，带小数，而服务端 `AddSongRequest.Duration` 是 `int`。本批用服务端的结构体实测，旧载荷解码失败：`json: cannot unmarshal number 213.6 into Go struct field AddSongRequest.duration of type int`。
+- 结果：从曲库往房间加本地曲目，几乎每首都回 400，只提示“添加歌曲失败”。
+- RoomChat 是最后一个写不带前缀 songId 的地方。
+- 前端发的 `hlsUrl` 服务端解码后丢弃：`SongData` 与歌单条目都没有这个字段。前端 `RoomPlaylistItem.hlsUrl` 也没有人读。
+
+**改动**：
+- `web/ui/src/utils/stream.ts`：新增 `trackToRoomSong(track)`，是 `roomItemToTrack` 的逆运算：
+  - songId 按 `trackStream` 带来源前缀；
+  - 时长四舍五入为整秒；
+  - 没有歌曲 ID 时返回 null。
+- `RoomContext` 的 `addSong`（WebSocket）与 `addSongToRoom`（HTTP）都改为接收 `Track`，在里面转换。删掉 `AddSongToRoomParams`。
+- 四个调用方只给出自己手里的 `Track`：
+  - MusicLibraryView 直接给曲目；
+  - Collections 用已有的 `convertSongToTrack`，删掉重复的标题拼接；
+  - RoomChat 用 `songCardToTrack`；
+  - RoomPlaylist 把搜索结果写成 `Track`。
+- 删掉前端 `RoomPlaylistItem.hlsUrl` 与服务端 `AddSongRequest.HlsURL`。还没刷新的旧页面照样发 `hlsUrl`，已实测：未知字段被忽略，整数时长的旧载荷照常解码。
+- `parseRoomSongId` 对不带前缀 songId 的兜底保留：Redis 里已存的房间歌单可能有旧数据。现在已经没有写入方产生这种 songId。
+
+**测试**（e2e）：
+- 新增“曲库页把本地曲目加进房间”：时长 213.6 秒的本地曲目 7 经添加菜单加进我的房间。请求体：
+  - songId 为 `local_7`、来源 `local`；
+  - 时长 214；
+  - 不带 `hlsUrl`；
+  - 页面提示成功。
+- “房间歌单的时长是秒”增加断言：聊天卡片加进房间的 songId 为 `netease_186016`。
+
+**验证**（本机 macOS）：
+- 旧代码回放：7 个前端源文件换回旧版，两个用例都失败：
+  - “时长应取整为 214 秒，实际 213.6”；
+  - “songId 应带来源前缀，实际 186016”。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 69/69。

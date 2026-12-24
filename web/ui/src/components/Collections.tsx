@@ -8,7 +8,6 @@ import { useRoom } from '../contexts/RoomContext';
 import { useToast } from '../contexts/ToastContext';
 import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
-import { streamPlaylistUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { formatDuration } from '../utils/duration';
 
@@ -387,18 +386,7 @@ const Collections: React.FC = () => {
 
     let successCount = 0;
     for (const song of songsToAdd) {
-      const songTitle = song.mainTitle || song.name;
-      const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-
-      const success = await addSongToRoom(roomId, {
-        songId: `netease_${song.id}`,
-        name: fullTitle,
-        artist: song.ar?.map(a => a.name).join(', ') || 'Unknown Artist',
-        cover: song.al?.picUrl || '',
-        duration: Math.round((song.dt || 0) / 1000), // 房间歌单的时长是秒，dt 是毫秒
-        source: 'netease',
-        hlsUrl: streamPlaylistUrl('netease', song.id),
-      });
+      const success = await addSongToRoom(roomId, convertSongToTrack(song));
       if (success) successCount++;
     }
 
@@ -420,7 +408,7 @@ const Collections: React.FC = () => {
       setSelectedTracks(new Set());
       setIsSelectMode(false);
     }
-  }, [trackToAdd, selectedTracks, selectedPlaylist, addSongToRoom, addToast]);
+  }, [trackToAdd, selectedTracks, selectedPlaylist, addSongToRoom, addToast, convertSongToTrack]);
 
   useEffect(() => {
     fetchUserProfile();
