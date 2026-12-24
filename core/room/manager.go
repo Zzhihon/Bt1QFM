@@ -591,8 +591,8 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		logger.Warn("网易云搜索失败",
 			logger.String("keyword", keyword),
 			logger.ErrorField(err))
-		// 发送错误消息
-		m.SendMessage(ctx, roomID, userID, username, "搜索失败: "+err.Error())
+		// 房间里每个人都看得到、还存进聊天记录：不带错误原文（其中有内网的网易云代理地址），详情只进日志
+		m.SendMessage(ctx, roomID, userID, username, "搜索失败，请稍后再试")
 		return
 	}
 
@@ -729,7 +729,9 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 				keyword := strings.TrimPrefix(content, "/netease ")
 				keyword = strings.TrimSpace(keyword)
 				if keyword != "" {
-					m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
+					// 不在读循环里等上游（一次最长 30 秒）：等的时候读不到浏览器的 pong 帧，读超时得不到延长。
+					// ctx 随连接结束，发起人这时已离开，结果不发也无妨
+					go m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
 				}
 			} else {
 				// 普通聊天消息

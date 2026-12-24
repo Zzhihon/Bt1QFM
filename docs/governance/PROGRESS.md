@@ -3477,3 +3477,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 仓库层读写这两个模型的 SQL 没有用真实 MySQL 验证（T-TOOL-06）。`Scan`/`Value` 由嵌入的 `sql.NullString` 提供，单元测试覆盖了驱动会给的 `[]byte` 与 `nil`。
 - 本批由我自查，没有另起审查代理。
 - 第一次 make check 因 archtest 报 `MarshalJSON` 没有被生产代码引用而失败：它由 `encoding/json` 经接口调用。登记后 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 70/70。
+
+## 批次 88：房间里搜歌失败不再把上游错误原文发给所有人，搜歌也不再卡住读循环（2026-12-24）
+
+**问题**（T-REL-20，批次 79 之后的后端扫描发现，本批核实后由 P3 升为 P2）：
+- 房间里 `/netease` 搜歌失败时，`"搜索失败: "+err.Error()` 作为发起人自己的聊天消息存库并广播。
+- `httpClient.Do` 返回的 `*url.Error` 带着完整的请求地址。本批实测，房间里每个人看到、聊天记录里存着：`搜索失败: 请求 /search 失败: Get "http://127.0.0.1:60911/search?keywords=…": dial tcp …: connection refused`。生产上这个地址就是内网的网易云代理地址。
+- 搜歌在 `ReadPump` 里同步执行：
+  - 上游一次最长 30 秒，搜歌还要再查一次详情；
+  - 等的这段时间读不到浏览器的 pong 帧，而读超时只靠 pong 延长；
+  - 上游慢时连接会被服务端当成断开，前端的心跳也会判定超时。
+
+**改动**（`core/room/manager.go`）：
+- 失败时房间里只看到“搜索失败，请稍后再试”，错误详情只进日志。消息仍以发起人的名义存库并广播，这是原来的行为，不改。只发给发起人的提示要前端新增一种消息类型，批次 72 删掉了从没被服务端发过的 `error` 类型，这里不新开。
+- `HandleMessage` 用 `go` 调用 `handleNeteaseSearch`，不在读循环里等上游。`SendMessage` 与广播本来就被多个连接的读循环并发调用。
+
+**测试**（`core/room/song_search_test.go`）：
+- `TestFailedRoomSearchDoesNotExposeUpstreamError`：上游连不上，广播与聊天记录都以“搜索失败”开头，不含上游地址。
+- `TestRoomSearchDoesNotBlockReadLoop`：上游的 `/search` 卡住时 `HandleMessage` 在 1 秒内返回；放行后房间照样收到 `song_search`。
+
+**验证**（本机 macOS）：
+- 先写测试再改：两个测试在改动前都失败，分别是：
+  - 广播里是带地址 `127.0.0.1:60911` 的错误原文；
+  - “HandleMessage 在等上游搜索：读循环被卡住”。
+- `go test -race` 通过。
+- 本批由我自查；批次 78～87 的独立审查代理在后台运行中。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 70/70。
