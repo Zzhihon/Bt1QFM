@@ -17,6 +17,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { LyricResponse, ParsedLyricLine, ParsedWord, LyricMetadata } from '../../types';
 import VinylRecord from '../ui/VinylRecord';
 import { getBackendUrl } from '../../utils/backend';
+import { neteaseSongId } from '../../utils/stream';
 
 const LyricView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -39,10 +40,9 @@ const LyricView: React.FC = () => {
   const userScrollTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   
   // 播放进度与正在播放的歌曲只取自 PlayerContext（同一个页面里的播放器）。
-  // 歌词与时间轴只有网易云歌曲有；播放器的封面按 neteaseId || id 打开歌词页
+  // 歌词与时间轴只有网易云歌曲有：URL 里是网易云 ID，正在播放的本地歌不会是页面上的这首
   const playingTrack = playerState.currentTrack;
-  const showsPlayingTrack = !!playingTrack && String(playingTrack.neteaseId || playingTrack.id) === id;
-  const currentSongId = playingTrack?.neteaseId ? String(playingTrack.neteaseId) : null;
+  const currentSongId = neteaseSongId(playingTrack);
   const isCurrentSong = currentSongId === id;
 
   const lyricContainerRef = useRef<HTMLDivElement>(null);
@@ -173,16 +173,16 @@ const LyricView: React.FC = () => {
   }, [currentSongId, id, navigate, addToast]);
 
   // 标题、歌手、专辑与封面只在页面上的就是播放器里的歌时取自播放器，否则只有 URL 里的歌曲 ID
-  const coverUrl = showsPlayingTrack ? playingTrack?.coverArtPath : undefined;
+  const coverUrl = isCurrentSong ? playingTrack?.coverArtPath : undefined;
   const metadata = useMemo<LyricMetadata>(() => {
-    const track = showsPlayingTrack ? playingTrack : null;
+    const track = isCurrentSong ? playingTrack : null;
     return {
       contributors: { lyricUser: lyricData?.lyricUser, transUser: lyricData?.transUser },
       title: track ? track.title : `歌曲 ${id}`,
       artist: track ? track.artist : '未知艺术家',
       album: track ? track.album : '未知专辑',
     };
-  }, [lyricData, showsPlayingTrack, playingTrack, id]);
+  }, [lyricData, isCurrentSong, playingTrack, id]);
 
   // 当前行由进度推导：提前 300 ms 高亮下一行；不是正在播放的歌曲时不高亮
   const currentLineIndex = useMemo(() => {

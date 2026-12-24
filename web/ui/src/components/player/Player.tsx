@@ -6,11 +6,13 @@ import {
 } from 'lucide-react';
 import { PlayMode } from '../../types';
 import { usePlayer } from '../../contexts/PlayerContext';
-import { sameStream, trackStreamUrl } from '../../utils/stream';
+import { useToast } from '../../contexts/ToastContext';
+import { neteaseSongId, sameStream, trackStreamUrl } from '../../utils/stream';
 import { PlaybackTime, ProgressBar } from './PlaybackProgress';
 
 const Player: React.FC = () => {
   const navigate = useNavigate();
+  const { addToast } = useToast();
   const {
     playerState,
     togglePlayPause,
@@ -167,16 +169,15 @@ const Player: React.FC = () => {
   
   const playModeInfo = getPlayModeInfo();
   
-  // 点击封面跳转到歌词页面
+  // 点击封面跳转到歌词页面：歌词只有网易云歌曲有，本地歌的 ID 与同号的网易云歌曲无关
   const handleCoverClick = useCallback(() => {
-    if (playerState.currentTrack) {
-      // 获取歌曲ID，优先使用neteaseId
-      const songId = playerState.currentTrack.neteaseId || playerState.currentTrack.id;
-      if (songId) {
-        navigate(`/lyric/${songId}`);
-      }
+    const songId = neteaseSongId(playerState.currentTrack);
+    if (songId) {
+      navigate(`/lyric/${songId}`);
+    } else if (playerState.currentTrack) {
+      addToast({ type: 'info', message: '本地歌曲没有歌词', duration: 2000 });
     }
-  }, [playerState.currentTrack, navigate]);
+  }, [playerState.currentTrack, navigate, addToast]);
 
   return (
     <>

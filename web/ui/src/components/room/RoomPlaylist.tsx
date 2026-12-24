@@ -13,15 +13,15 @@ import {
   PlayCircle,
   GripVertical,
 } from 'lucide-react';
-import type { RoomPlaylistItem, Track } from '../../types/index';
-import { parseRoomSongId, streamPlaylistUrl } from '../../utils/stream';
+import type { RoomPlaylistItem } from '../../types/index';
+import { parseRoomSongId, roomItemToTrack, sameStream } from '../../utils/stream';
 import { getSongMeta } from '../../utils/songMeta';
 import { formatDuration } from '../../utils/duration';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
   const { playlist, myMember, addSong, removeSong, reorderPlaylist } = useRoom();
-  const { playTrack, playerState } = usePlayer();
+  const { playRoomItem, playerState } = usePlayer();
   const [showAddModal, setShowAddModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
@@ -134,37 +134,8 @@ const RoomPlaylist: React.FC = () => {
       return;
     }
 
-    // 以条目的 source 为准，缺省按网易云
-    const source = item.source === 'local' ? 'local' : 'netease';
-    const actualId = parseRoomSongId(item.songId).id;
-    const hlsUrl = streamPlaylistUrl(source, actualId);
-
-    const track: Track = {
-      id: actualId,
-      neteaseId: source === 'netease' ? (Number(actualId) || undefined) : undefined,
-      title: item.name,
-      artist: item.artist,
-      album: '',
-      coverArtPath: getCover(item) || '',
-      position: 0,
-      source,
-    };
-
-    playTrack(track);
-
-    // 派发切歌同步事件，通知后端同步给其他用户
-    window.dispatchEvent(new CustomEvent('player-song-change', {
-      detail: {
-        songId: actualId,
-        songName: item.name,
-        artist: item.artist,
-        cover: getCover(item) || '',
-        duration: item.duration || 0,
-        hlsUrl: hlsUrl,
-        position: 0,
-        isPlaying: true,
-      }
-    }));
+    // 封面用补全过的（网易云歌曲的条目可能不带封面）
+    playRoomItem({ ...item, cover: getCover(item) });
 
     addToast({ type: 'success', message: `正在播放: ${item.name}`, duration: 2000 });
   };
@@ -236,10 +207,8 @@ const RoomPlaylist: React.FC = () => {
         ) : (
           <div className="divide-y divide-cyber-secondary/10">
             {playlist.map((item, index) => {
-              // 检查是否是当前播放的歌曲
-              const songId = item.songId.replace('netease_', '');
-              const isCurrentPlaying = String(playerState.currentTrack?.id) === songId ||
-                String(playerState.currentTrack?.neteaseId) === songId;
+              // 来源与 ID 都相同才是正在播放的这首（本地歌 2 与网易云歌曲 2 不是同一首）
+              const isCurrentPlaying = sameStream(playerState.currentTrack, roomItemToTrack(item));
               const isDragOver = dragOverIndex === index;
 
               return (

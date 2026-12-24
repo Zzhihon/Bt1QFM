@@ -46,6 +46,8 @@ interface PlayerContextType {
   // 房间听歌模式：上一首/下一首与房主的自动下一首按房间歌单走。进入时保存个人播放状态，退出时恢复；重复调用无副作用
   enterRoomMode: () => void;
   exitRoomMode: () => void;
+  // 播放房间歌单里的一首，并通知房间切歌（song_change）。权限与模式由调用方检查
+  playRoomItem: (item: RoomPlaylistItem) => void;
 }
 
 // startAt：从第几秒开始。autoplay 为 false 时只加载到可以播放、不出声（听歌模式下按房主的暂停状态切歌）
@@ -392,6 +394,10 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const item = playlist[(from + step + playlist.length) % playlist.length];
 
     console.log('[PlayerContext] 房间模式切歌:', item.name);
+    playRoomItem(item);
+  };
+
+  const playRoomItem = (item: RoomPlaylistItem) => {
     playTrack(roomItemToTrack(item));
     dispatchSongChangeEvent(item);
   };
@@ -1016,6 +1022,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         isListenMode: roomMode !== null,
         enterRoomMode,
         exitRoomMode,
+        playRoomItem,
       }}
     >
       {children}

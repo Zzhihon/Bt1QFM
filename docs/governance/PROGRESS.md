@@ -2396,3 +2396,34 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 把 `RoomChat.tsx` 换回改动前的版本，用例失败：“加进房间歌单的时长应为 240 秒，实际 240000”。收藏页的入口没有 e2e，它的换算与聊天卡片相同。
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 52/52。
+
+## 批次 61：房间歌单的“正在播放”与歌词页按来源判断，点播复用 PlayerContext（2026-12-24）
+
+**问题**（T-WEB-34，P2）：
+- 房间歌单自己判断哪首正在播放：把 `songId` 去掉 `netease_` 前缀后，同时与 `currentTrack.id`、`neteaseId` 比较。
+  - 本地歌的 `local_1` 去不掉前缀，永远对不上，所以本地歌从不显示“正在播放”；
+  - 播放本地歌 1 时，歌单里的网易云歌曲 1 反而亮起。
+- 房间歌单的点播手写了一遍 Track（来源按 `item.source`）和 `player-song-change` 事件。PlayerContext 的 `handleRoomStep` 已经用 `roomItemToTrack` 和 `dispatchSongChangeEvent` 做同一件事；点播那份发出的时长是秒，切歌消息约定的是毫秒。
+- 播放器封面按 `neteaseId || id` 打开歌词页，本地歌 3 会打开 `/lyric/3`，请求的是网易云歌曲 3 的歌词。歌词页也按 `neteaseId || id` 判断页面上的歌是不是正在播放的这首，于是把本地歌的标题、封面显示在网易云歌曲 3 的歌词上。
+
+**改动**：
+- `utils/stream.ts` 新增 `neteaseSongId(track)`，按 `trackStream` 的规则取网易云 ID，本地歌返回 null。播放器封面与歌词页共用它：
+  - 播放器封面只对网易云歌曲打开歌词页，本地歌提示“本地歌曲没有歌词”；
+  - 歌词页去掉了与 `isCurrentSong` 重复的 `showsPlayingTrack`。
+- PlayerContext 导出 `playRoomItem(item)`，即播放并派发切歌，`handleRoomStep` 也改为调用它。房间歌单的点播改为调用它，封面传补全过的那张；原来手写的 Track 与事件删除。
+- 房间歌单的高亮改用 `sameStream(currentTrack, roomItemToTrack(item))`。
+
+记为待办 T-WEB-43：上一首、下一首从哪里算起（`getCurrentRoomIndex`）以及后端预热的 `nextRoomSong`，仍然只比 ID、不比来源。两边规则一致，有测试锁定，要一起改。
+
+**测试**（e2e，两条新用例）：
+- “房间歌单的‘正在播放’按来源与 ID 判断……”：
+  - 歌单里有本地歌 1 和网易云歌曲 1。切到本地歌 1 后，只有本地歌 1 亮起。
+  - 点播网易云歌曲 1，发出的 `song_change` 是 `songId: '1'`、网易云的 `hlsUrl`、时长 30000 毫秒，之后它亮起、本地歌 1 不亮。
+- “本地歌没有歌词……”：
+  - 播放器里是本地歌 3，点封面后提示“本地歌曲没有歌词”，不跳页，也不请求歌词。
+  - 直接打开 `/lyric/3`，标题是“歌曲 3”，不是本地歌的标题。
+- 在改动前的 5 个文件上，两条都失败。
+
+**变异**，3 个都被抓住：歌词页按 `neteaseId || id` 判断；房间歌单只按 ID 判断；点播不通知房间切歌。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 54/54。

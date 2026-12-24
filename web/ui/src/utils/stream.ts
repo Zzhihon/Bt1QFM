@@ -41,6 +41,12 @@ export const trackStream = (track: StreamFields): StreamRef | null => {
   return id ? { source: 'local', id: String(id) } : null;
 };
 
+/** 一首歌的网易云 ID：歌词、歌词页只有网易云歌曲有。本地曲目返回 null（它的 ID 与同号的网易云歌曲无关） */
+export const neteaseSongId = (track: StreamFields | null | undefined): string | null => {
+  const stream = track && trackStream(track);
+  return stream?.source === 'netease' ? stream.id : null;
+};
+
 /** 个人播放列表接口里指定一首歌的查询参数：本地曲目是 trackId，网易云歌曲是 neteaseId（与服务端 streamFromQuery 对应） */
 export const playlistStreamQuery = (stream: StreamRef): string =>
   `${stream.source === 'netease' ? 'neteaseId' : 'trackId'}=${encodeURIComponent(stream.id)}`;

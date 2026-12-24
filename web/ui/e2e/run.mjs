@@ -743,6 +743,60 @@ const tests = [
     },
   },
   {
+    name: '房间歌单的“正在播放”按来源与 ID 判断：本地歌 1 亮起，同号的网易云歌曲 1 不亮；点播网易云歌曲 1 发出它的切歌消息',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const roomPlaylist = [
+        { songId: 'local_1', name: 'room-local', artist: 'e2e', cover: '', duration: 3, position: 0 },
+        { songId: 'netease_1', name: 'netease-one', artist: 'e2e', cover: 'http://cover.invalid/1.jpg', duration: 30, position: 1 },
+      ];
+      const page = await openListeningRoom(chrome, app, wsMessages, { roomPlaylist });
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
+      await page.waitFor(`document.body.innerText.includes('netease-one')`, '房间歌单渲染');
+      const highlighted = `[...document.querySelectorAll('[class*="bg-cyber-primary/10"]')].map((row) => row.innerText).join('|')`;
+
+      wsSend({
+        type: 'song_change',
+        data: { songId: '1', songName: 'room-local', artist: 'e2e', cover: '', duration: 3000, hlsUrl: '/streams/1/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
+      });
+      await page.waitFor(`${storedPlayer}?.currentTrack?.title === 'room-local'`, '跟着切到本地歌 1');
+      await page.waitFor(`${highlighted}.includes('room-local')`, '本地歌 1 显示为正在播放');
+      assert(!(await page.evaluate(highlighted)).includes('netease-one'), '同号的网易云歌曲 1 不应显示为正在播放');
+
+      const since = wsMessages.length;
+      await page.evaluate(`[...document.querySelectorAll('h4, p, span, div')].find((el) => el.childElementCount === 0 && el.innerText.trim() === 'netease-one').click()`);
+      await until(() => sentOfType(wsMessages.slice(since), 'song_change').length > 0, '点播后发出切歌消息');
+      const [change] = sentOfType(wsMessages.slice(since), 'song_change');
+      assert(change.data.songId === '1' && change.data.hlsUrl === '/streams/netease/1/playlist.m3u8' && change.data.duration === 30000,
+        `切歌消息应是网易云歌曲 1（时长 30000 毫秒）：${JSON.stringify(change.data)}`);
+      await page.waitFor(`${highlighted}.includes('netease-one') && !${highlighted}.includes('room-local')`, '点播后网易云歌曲 1 显示为正在播放');
+      await page.close();
+    },
+  },
+  {
+    name: '本地歌没有歌词：点播放器封面不打开歌词页；歌词页上同号的网易云歌曲不当作正在播放的这首',
+    async run({ chrome, app }) {
+      const saved = { currentTrack: { ...LOCAL_LONG, position: 0 }, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [{ ...LOCAL_LONG, position: 0 }] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/netease/lyric/new?id=3', body: { code: 200, lrc: { version: 1, lyric: '[00:00.00]网易云歌曲3的歌词' } } }],
+        initScript: loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!document.querySelector('[title="点击查看歌词"]')`, '播放器条渲染');
+      await page.evaluate(`document.querySelector('[title="点击查看歌词"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('本地歌曲没有歌词')`, '提示本地歌曲没有歌词');
+      assert(await page.evaluate(`location.pathname`) === `${BASE}/music-library`, '不应打开歌词页');
+      assert(!page.requests.some((r) => r.url.includes('/api/netease/lyric/new')), '不应请求歌词');
+
+      // 从别处打开网易云歌曲 3 的歌词页（播放器里是本地歌 3）：标题不取播放器里的歌
+      await page.goto(`${app}${BASE}/lyric/3`);
+      await page.waitFor(`document.body.innerText.includes('网易云歌曲3的歌词')`, '网易云歌曲 3 的歌词渲染');
+      assert(await page.evaluate(`document.body.innerText.includes('歌曲 3')`), '标题应为“歌曲 3”：歌词页把本地歌 3 当成了正在播放的这首');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间模式：切歌消息里的本地歌按 hlsUrl 播放，房主随后上报它的 ID 与地址',
     async run({ chrome, app, wsMessages, wsSend, backendLog }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
