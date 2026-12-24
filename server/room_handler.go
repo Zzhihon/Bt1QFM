@@ -121,10 +121,9 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(&JoinRoomResponse{Room: roomInfo, Member: member})
 }
 
-// LeaveRoomRequest 离开房间请求
+// LeaveRoomRequest 离开房间请求。离开不转让房主（见 RoomManager.LeaveRoom），旧客户端带的 transferTo 照常忽略
 type LeaveRoomRequest struct {
-	RoomID     string `json:"roomId"`
-	TransferTo *int64 `json:"transferTo,omitempty"`
+	RoomID string `json:"roomId"`
 }
 
 // LeaveRoomHandler 离开房间
@@ -143,7 +142,7 @@ func (h *RoomHandler) LeaveRoomHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.manager.LeaveRoom(ctx, req.RoomID, userID, req.TransferTo); err != nil {
+	if err := h.manager.LeaveRoom(ctx, req.RoomID, userID); err != nil {
 		logger.Warn("离开房间失败", logger.ErrorField(err))
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

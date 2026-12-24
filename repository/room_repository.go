@@ -16,7 +16,6 @@ type RoomRepository interface {
 	// 房间 CRUD
 	Create(ctx context.Context, room *model.Room) error
 	GetByID(ctx context.Context, id string) (*model.Room, error)
-	Update(ctx context.Context, room *model.Room) error
 	Close(ctx context.Context, id string) error
 	ExistsByID(ctx context.Context, id string) (bool, error)
 
@@ -32,7 +31,6 @@ type RoomRepository interface {
 
 	// 消息管理
 	CreateMessage(ctx context.Context, msg *model.RoomMessage) error
-	GetMessages(ctx context.Context, roomID string, limit, offset int) ([]*model.RoomMessage, error)
 	GetMessagesWithUser(ctx context.Context, roomID string, limit, offset int) ([]*model.RoomMessageWithUser, error)
 
 	// 用户房间
@@ -69,11 +67,6 @@ func (r *gormRoomRepository) GetByID(ctx context.Context, id string) (*model.Roo
 		return nil, err
 	}
 	return &room, nil
-}
-
-// Update 更新房间
-func (r *gormRoomRepository) Update(ctx context.Context, room *model.Room) error {
-	return r.db.WithContext(ctx).Save(room).Error
 }
 
 // Close 关闭房间
@@ -182,28 +175,6 @@ func (r *gormRoomRepository) UpdateMemberMode(ctx context.Context, roomID string
 // CreateMessage 创建消息
 func (r *gormRoomRepository) CreateMessage(ctx context.Context, msg *model.RoomMessage) error {
 	return r.db.WithContext(ctx).Create(msg).Error
-}
-
-// GetMessages 获取消息列表（按时间倒序获取，返回时按时间正序）
-func (r *gormRoomRepository) GetMessages(ctx context.Context, roomID string, limit, offset int) ([]*model.RoomMessage, error) {
-	var messages []*model.RoomMessage
-	err := r.db.WithContext(ctx).
-		Where("room_id = ?", roomID).
-		Order("created_at DESC").
-		Limit(limit).
-		Offset(offset).
-		Find(&messages).Error
-
-	if err != nil {
-		return nil, err
-	}
-
-	// 反转为时间正序
-	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
-		messages[i], messages[j] = messages[j], messages[i]
-	}
-
-	return messages, nil
 }
 
 // GetMessagesWithUser 获取带用户名的消息列表

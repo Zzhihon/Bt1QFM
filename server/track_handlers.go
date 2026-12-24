@@ -97,8 +97,6 @@ type UploadConfig struct {
 	AllowedTypes  []string
 	MaxConcurrent int
 	UploadTimeout time.Duration
-	RetryAttempts int
-	RetryDelay    time.Duration
 }
 
 // DefaultUploadConfig 返回默认的上传配置
@@ -114,8 +112,6 @@ func DefaultUploadConfig() *UploadConfig {
 		},
 		MaxConcurrent: 5,
 		UploadTimeout: 5 * time.Minute,
-		RetryAttempts: 3,
-		RetryDelay:    time.Second,
 	}
 }
 
@@ -355,17 +351,8 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 开始数据库事务
-	dbStart := time.Now()
-	tx, err := h.trackRepo.BeginTx()
-	if err != nil {
-		logger.Error("开始数据库事务失败", logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to begin transaction: %v", err), http.StatusInternalServerError)
-		return
-	}
-	defer h.trackRepo.RollbackTx(tx)
-
 	// 创建track记录
+	dbStart := time.Now()
 	newTrack := &model.Track{
 		UserID:       userID,
 		Title:        title,
@@ -376,9 +363,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		Status:       "processing", // 添加状态字段
 		Source:       "library",    // 标记来源为library
 	}
-
-	// 在事务中创建曲目
-	trackID, err := h.trackRepo.CreateTrackWithTx(tx, newTrack)
+	trackID, err := h.trackRepo.CreateTrack(newTrack)
 	if err != nil {
 		logger.Error("创建曲目记录失败",
 			logger.ErrorField(err),
@@ -394,15 +379,6 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	logger.Info("创建曲目记录成功",
 		logger.Int64("trackId", trackID),
 		logger.Duration("耗时", time.Since(dbStart)))
-
-	// 提交事务
-	commitStart := time.Now()
-	if err := h.trackRepo.CommitTx(tx); err != nil {
-		logger.Error("提交事务失败", logger.ErrorField(err))
-		http.Error(w, fmt.Sprintf("Failed to commit transaction: %v", err), http.StatusInternalServerError)
-		return
-	}
-	logger.Info("事务提交成功", logger.Duration("耗时", time.Since(commitStart)))
 
 	// 立即返回响应
 	w.WriteHeader(http.StatusCreated)

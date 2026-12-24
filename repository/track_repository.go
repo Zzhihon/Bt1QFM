@@ -17,10 +17,6 @@ type TrackRepository interface {
 	GetAllTracksByUserID(userID int64) ([]*model.Track, error)
 	UpdateTrackHLSPath(trackID int64, hlsPath string, duration float32) error
 	UpdateTrackCoverArtPath(trackID int64, coverPath string) error
-	BeginTx() (*sql.Tx, error)
-	RollbackTx(tx *sql.Tx)
-	CommitTx(tx *sql.Tx) error
-	CreateTrackWithTx(tx *sql.Tx, track *model.Track) (int64, error)
 	UpdateTrackStatus(trackID int64, status string) error
 	UpdateTrackState(trackID int64, state int8) error
 }
@@ -139,51 +135,6 @@ func (r *mysqlTrackRepository) UpdateTrackCoverArtPath(trackID int64, coverPath 
 	}
 	logger.Info("Cover art path updated", logger.Int64("trackId", trackID), logger.String("path", coverPath))
 	return nil
-}
-
-// BeginTx 开始一个新的事务
-func (r *mysqlTrackRepository) BeginTx() (*sql.Tx, error) {
-	return r.DB.Begin()
-}
-
-// RollbackTx 回滚事务
-func (r *mysqlTrackRepository) RollbackTx(tx *sql.Tx) {
-	if tx != nil {
-		tx.Rollback()
-	}
-}
-
-// CommitTx 提交事务
-func (r *mysqlTrackRepository) CommitTx(tx *sql.Tx) error {
-	return tx.Commit()
-}
-
-// CreateTrackWithTx 在事务中创建新曲目
-func (r *mysqlTrackRepository) CreateTrackWithTx(tx *sql.Tx, track *model.Track) (int64, error) {
-	query := `INSERT INTO tracks (title, artist, album, cover_art_path, hls_playlist_path, duration, user_id, source, created_at, updated_at)
-	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	stmt, err := tx.Prepare(query)
-	if err != nil {
-		return 0, fmt.Errorf("failed to prepare statement for CreateTrackWithTx: %w", err)
-	}
-	defer stmt.Close()
-
-	now := time.Now()
-	// 如果没有设置source，默认为library
-	if track.Source == "" {
-		track.Source = "library"
-	}
-	res, err := stmt.Exec(track.Title, track.Artist, track.Album, track.CoverArtPath, track.HLSPlaylistPath, track.Duration, track.UserID, track.Source, now, now)
-	if err != nil {
-		return 0, fmt.Errorf("failed to execute CreateTrackWithTx: %w", err)
-	}
-
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get last insert ID for CreateTrackWithTx: %w", err)
-	}
-	logger.Info("Track created with transaction", logger.Int64("trackId", id), logger.String("title", track.Title), logger.String("source", track.Source))
-	return id, nil
 }
 
 // UpdateTrackStatus updates the processing status for a given track ID.

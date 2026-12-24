@@ -157,7 +157,7 @@ func (m *RoomManager) JoinRoom(ctx context.Context, roomID string, userID int64,
 }
 
 // LeaveRoom 离开房间（暂时离开，不会解散房间）
-func (m *RoomManager) LeaveRoom(ctx context.Context, roomID string, userID int64, transferTo *int64) error {
+func (m *RoomManager) LeaveRoom(ctx context.Context, roomID string, userID int64) error {
 	// 获取成员信息
 	member, err := m.repo.GetMember(ctx, roomID, userID)
 	if err != nil {

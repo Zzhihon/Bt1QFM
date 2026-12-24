@@ -2801,3 +2801,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 宽松的代价只是放过一条旧上报，而且前端还有两道缓冲：听众收到切歌后有 5 秒静默期，房主收到切歌后有 3 秒不上报。
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。
+
+## 批次 68：删除零调用方的仓库方法、参数与配置项，上传不再为一条 INSERT 开事务（2026-12-24）
+
+**问题**（T-DEAD-03，P3）：以下几项没有调用方。archtest 是按名字检查的，同名的方法在别处出现过，所以没报出来：
+- `RoomRepository.Update`、`RoomRepository.GetMessages`。消息列表走的是 `GetMessagesWithUser`。
+- `RoomManager.LeaveRoom` 的 `transferTo` 参数，以及 `LeaveRoomRequest.TransferTo`。离开房间早就不转让房主了，函数体从不读这个参数，前端也不发。
+- `UploadConfig` 的 `RetryAttempts`、`RetryDelay`。只赋值，没人读。
+- `TrackRepository` 的 `BeginTx`、`RollbackTx`、`CommitTx`、`CreateTrackWithTx`。有调用方，但上传只用它们包一条 INSERT，而且这条 INSERT 与 `CreateTrack` 的逐字相同。
+
+**改动**：
+- 以上各项全部删除，上传改用 `CreateTrack`。
+  - 单条语句自动提交，与只含这一条语句的事务效果相同。
+  - 原来唯一键冲突回 409、其他错误回 500，这两条保持不变。
+  - 原来"开始事务失败""提交事务失败"会回 500，这两种情形本身已经不存在。
+- `POST /api/rooms/leave` 仍接受旧客户端带上的 `transferTo`：JSON 解码忽略未知字段。唯一的差别是，`transferTo` 类型不对时原来回 400，现在照常离开。
+
+**验证**：
+- 纯删除，靠 `go build`、`go vet` 与 deadcode 兜底，没有另起审查。
+- 上传没有自动化测试，需要 MySQL。这里的等价性靠逐字比对两条 INSERT 得出。
+- 本机 macOS 运行 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`，退出码 0，e2e 61/61。
+
+**后续**：T-TOOL-05（P3）把按名字检查改为按类型检查，才能堵住这类漏报。
