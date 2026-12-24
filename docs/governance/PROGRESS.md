@@ -4737,3 +4737,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 | 清空个人播放列表失败：DELETE 回 500，应提示失败、列表不变 | 等待超时：提示清空失败 |
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 91/91。本批不改 Go。
+
+## 批次 138：转码只取第一路音频，带封面的歌不再整首落进一个分片（T-PERF-04）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，本机复现）：
+- `ProcessToHLS` 的 ffmpeg 参数没有选流，ffmpeg 默认把输入里所有的流都带进输出。
+- 上传的 MP3、FLAC 常带内嵌封面（`attached_pic`），这张图会被编码成一路 H.264 视频。HLS 封装器只在视频关键帧处切分片，封面只有一帧。
+- 本机 ffmpeg 8.1、生产同样的参数下，带封面的 20 秒 MP3 与 FLAC 都只切出 1 个分片，播放列表是 `#EXT-X-TARGETDURATION:0`、`#EXTINF:0.000011`。
+- 渐进式播放要 2 个分片才开播（`progressive_hls.go`），这类歌要等整首转码完才能放。没有封面的同一段音频切出 6 个分片。
+
+**改动**：`ProcessToHLS` 在 `-i` 之后加 `-map 0:a:0 -vn`，只编码第一路音频。本机复测：带封面的 MP3 切出 6 个正常分片，与没有封面时相同。
+
+**测试**：
+- 新增 `testffmpeg.SineWaveWithCover(t, ffmpegPath, seconds, ext)`：先生成正弦波，再嵌一张 64×64 的 PNG 作为 `attached_pic`。
+- 新增 `TestProcessToHLSIgnoresEmbeddedCoverArt`（`core/audio/ffmpeg_processor_test.go`），`.mp3` 与 `.flac` 两个子测试，各为 20 秒带封面的音频。要求切出 5 个以上分片，且播放列表含 `#EXT-X-TARGETDURATION:4`。
+- 改动前先跑了这条测试，失败：“实际 1 个”。
+
+**已存的数据**：批次 138 之前转码、带封面的歌，MinIO 里仍是单分片的流。是否扫描并重新处理要先确认，登记为 T-PERF-D2。网易云歌曲可以删掉后重新转码；本地上传的原文件已删除，只能重传。
+
+**未验证**：
+- 生产镜像（alpine 3.20）里的 ffmpeg 6.1 没有实测。`-map`、`-vn` 是 ffmpeg 很早就有的通用选项。
+- 网易云的无损 FLAC 是否普遍带封面，没有统计。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `go test -race ./...`）。新测试本机实际运行，没有跳过：`-v` 显示 `.mp3`、`.flac` 两个子测试都 PASS。

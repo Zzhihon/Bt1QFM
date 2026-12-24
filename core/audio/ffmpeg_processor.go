@@ -43,6 +43,9 @@ func (p *FFmpegProcessor) ProcessToHLS(ctx context.Context, inputFile, outputM3U
 	args := []string{
 		"-threads", "0", // 自动使用所有可用 CPU 核心
 		"-i", inputFile,
+		// 只要第一路音频：内嵌封面（MP3、FLAC 常见）会被当成一路视频编码进去，分片只能在视频关键帧处切开，
+		// 整首歌落进一个分片，渐进式播放要等转码结束（TestProcessToHLSIgnoresEmbeddedCoverArt）
+		"-map", "0:a:0", "-vn",
 		"-c:a", "aac",
 		"-b:a", hlsAudioBitrate,
 		"-hls_time", strconv.Itoa(segmentSeconds),

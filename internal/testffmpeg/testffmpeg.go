@@ -34,3 +34,21 @@ func SineWave(t *testing.T, ffmpegPath string, seconds int, ext string) string {
 	}
 	return input
 }
+
+// SineWaveWithCover 与 SineWave 相同，另外嵌一张封面图（attached_pic）：上传的 MP3、FLAC 常带封面，
+// ffmpeg 把它当成一路视频流。ext 取 ".mp3" 或 ".flac"
+func SineWaveWithCover(t *testing.T, ffmpegPath string, seconds int, ext string) string {
+	t.Helper()
+	dir := t.TempDir()
+	cover := filepath.Join(dir, "cover.png")
+	if out, err := exec.Command(ffmpegPath, "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover).CombinedOutput(); err != nil {
+		t.Fatalf("生成封面失败: %v\n%s", err, out)
+	}
+	input := filepath.Join(dir, "sine-cover"+ext)
+	args := []string{"-v", "error", "-i", SineWave(t, ffmpegPath, seconds, ext), "-i", cover,
+		"-map", "0:a", "-map", "1:v", "-c:a", "copy", "-c:v", "mjpeg", "-disposition:v", "attached_pic", input}
+	if out, err := exec.Command(ffmpegPath, args...).CombinedOutput(); err != nil {
+		t.Fatalf("嵌入封面失败: %v\n%s", err, out)
+	}
+	return input
+}
