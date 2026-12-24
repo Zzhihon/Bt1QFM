@@ -21,6 +21,7 @@ import (
 func RegisterPlaylistRoutes(router *mux.Router, h *APIHandler, requireAuth func(http.HandlerFunc) http.HandlerFunc) {
 	router.HandleFunc("/api/playlist", requireAuth(h.PlaylistHandler)).Methods(http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete)
 	router.HandleFunc("/api/playlist/all", requireAuth(h.AddAllTracksToPlaylistHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/playlist/batch", requireAuth(h.AddBatchToPlaylistHandler)).Methods(http.MethodPost)
 }
 
 // PlaylistHandler 处理播放列表相关的请求
@@ -142,69 +143,67 @@ func (h *APIHandler) GetPlaylistHandler(ctx context.Context, userID int64, w htt
 	})
 }
 
+// playlistRequestItem 是加入播放列表的一首歌：单首接口的请求体，批量接口 items 里的一项
+type playlistRequestItem struct {
+	TrackID   int64  `json:"trackId,omitempty"`
+	NeteaseID int64  `json:"neteaseId,omitempty"`
+	Title     string `json:"title"`
+	Artist    string `json:"artist"`
+	Album     string `json:"album"`
+}
+
+// playlistItemProblem 是一首歌不能加入的原因：单首接口回的状态码，与回给客户端的固定文案
+type playlistItemProblem struct {
+	status  int
+	message string
+}
+
+// resolvePlaylistItem 核对要加入的一首歌，得出存进播放列表的那一项。
+// 网易云歌曲：库里没有时按请求里的信息建档，已有就用库里的歌名、歌手、专辑（播放时 netease.RecordSong 按歌曲详情写入）。
+// 本地曲目：只能加自己的（删掉的 GetTrackByID 不返回），别人的与不存在的一样是 404，不透露它在不在
+func (h *APIHandler) resolvePlaylistItem(userID int64, req playlistRequestItem) (cache.PlaylistItem, *playlistItemProblem) {
+	item := cache.PlaylistItem{TrackID: req.TrackID, NeteaseID: req.NeteaseID, Title: req.Title, Artist: req.Artist, Album: req.Album}
+	switch {
+	case req.NeteaseID != 0:
+		song, err := repository.NewNeteaseSongRepository().EnsureNeteaseSong(&model.NeteaseSongDB{
+			ID:              req.NeteaseID,
+			Title:           req.Title,
+			Artist:          req.Artist,
+			Album:           req.Album,
+			HLSPlaylistPath: model.NeteaseStream(req.NeteaseID).PlaylistURL(),
+		})
+		if err != nil {
+			logger.Error("写入网易云歌曲记录失败", logger.Int64("neteaseId", req.NeteaseID), logger.ErrorField(err))
+			return item, &playlistItemProblem{http.StatusInternalServerError, "Failed to save netease song"}
+		}
+		item.Title, item.Artist, item.Album = song.Title, song.Artist, song.Album
+	case req.TrackID != 0:
+		track, err := h.trackRepo.GetTrackByID(req.TrackID)
+		if err != nil {
+			logger.Error("查询歌曲失败", logger.Int64("trackId", req.TrackID), logger.ErrorField(err))
+			return item, &playlistItemProblem{http.StatusInternalServerError, "Failed to get track information"}
+		}
+		if track == nil || track.UserID != userID {
+			return item, &playlistItemProblem{http.StatusNotFound, "Track not found"}
+		}
+	default:
+		return item, &playlistItemProblem{http.StatusBadRequest, "Either trackId or neteaseId must be provided"}
+	}
+	return item, nil
+}
+
 // AddToPlaylistHandler 将歌曲添加到播放列表
 func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
-	var requestData struct {
-		TrackID   int64  `json:"trackId,omitempty"`
-		NeteaseID int64  `json:"neteaseId,omitempty"`
-		Title     string `json:"title"`
-		Artist    string `json:"artist"`
-		Album     string `json:"album"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&requestData); err != nil {
+	var req playlistRequestItem
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		logger.Warn("解析加入播放列表请求失败", logger.Int64("userId", userID), logger.ErrorField(err))
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-
-	// 检查是否提供了有效的ID
-	if requestData.TrackID == 0 && requestData.NeteaseID == 0 {
-		http.Error(w, "Either trackId or neteaseId must be provided", http.StatusBadRequest)
+	item, problem := h.resolvePlaylistItem(userID, req)
+	if problem != nil {
+		http.Error(w, problem.message, problem.status)
 		return
-	}
-
-	// 如果是网易云音乐的歌曲
-	if requestData.NeteaseID != 0 {
-		// 库里没有这首歌时按请求里的信息建档；已有就用库里的（播放时 netease.RecordSong 按歌曲详情写入）
-		song, err := repository.NewNeteaseSongRepository().EnsureNeteaseSong(&model.NeteaseSongDB{
-			ID:              requestData.NeteaseID,
-			Title:           requestData.Title,
-			Artist:          requestData.Artist,
-			Album:           requestData.Album,
-			HLSPlaylistPath: model.NeteaseStream(requestData.NeteaseID).PlaylistURL(),
-		})
-		if err != nil {
-			logger.Error("写入网易云歌曲记录失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
-			http.Error(w, "Failed to save netease song", http.StatusInternalServerError)
-			return
-		}
-
-		// 使用数据库中的信息更新请求数据
-		requestData.Title = song.Title
-		requestData.Artist = song.Artist
-		requestData.Album = song.Album
-	} else if requestData.TrackID != 0 {
-		// 如果是普通歌曲，验证歌曲信息
-		track, err := h.trackRepo.GetTrackByID(requestData.TrackID)
-		if err != nil {
-			logger.Error("查询歌曲失败", logger.Int64("trackId", requestData.TrackID), logger.ErrorField(err))
-			http.Error(w, "Failed to get track information", http.StatusInternalServerError)
-			return
-		}
-		// 只能加自己的曲目（删掉的 GetTrackByID 不返回）；别人的与不存在的一样回 404，不透露它在不在
-		if track == nil || track.UserID != userID {
-			http.Error(w, "Track not found", http.StatusNotFound)
-			return
-		}
-	}
-
-	item := cache.PlaylistItem{
-		TrackID:   requestData.TrackID,
-		NeteaseID: requestData.NeteaseID,
-		Title:     requestData.Title,
-		Artist:    requestData.Artist,
-		Album:     requestData.Album,
 	}
 
 	// added 为 false：这首已经在列表里，没有再加一份（前端提示“已在播放列表”，不算新加的）
@@ -220,6 +219,62 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"message": "Track added to playlist successfully", "added": true})
+}
+
+// maxPlaylistBatch 是批量加入一次最多带的歌数；前端按它分批（web/ui/src/contexts/PlayerContext.tsx 的 PLAYLIST_BATCH_SIZE）
+const maxPlaylistBatch = 500
+
+// playlistBatchResult 是批量加入里一首歌的结果，与请求的 items 一一对应：
+// added 为 true 是新加的；为 false 且没有 error 是已在列表里；error 是不能加入的原因（与单首接口的错误文案相同）
+type playlistBatchResult struct {
+	Added bool   `json:"added"`
+	Error string `json:"error,omitempty"`
+}
+
+// AddBatchToPlaylistHandler 处理 POST /api/playlist/batch：body 为 {items: [与单首接口相同的歌, ...]}，
+// 一个事务里查重、按顺序追加，回 {results: [...]}。
+// 原来批量添加逐首 POST /api/playlist：收藏页 300 首的歌单发 300 个请求、走 300 次事务，并发时还会互相冲突重试
+func (h *APIHandler) AddBatchToPlaylistHandler(w http.ResponseWriter, r *http.Request) {
+	caller, ok := currentUser(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Items []playlistRequestItem `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(body.Items) == 0 || len(body.Items) > maxPlaylistBatch {
+		http.Error(w, fmt.Sprintf("items must contain 1 to %d tracks", maxPlaylistBatch), http.StatusBadRequest)
+		return
+	}
+
+	results := make([]playlistBatchResult, len(body.Items))
+	var items []cache.PlaylistItem
+	var positions []int // items[j] 对应请求里的第 positions[j] 首
+	for i, req := range body.Items {
+		item, problem := h.resolvePlaylistItem(caller.UserID, req)
+		if problem != nil {
+			results[i].Error = problem.message
+			continue
+		}
+		items = append(items, item)
+		positions = append(positions, i)
+	}
+	if len(items) > 0 {
+		added, err := cache.AddTracksToPlaylist(r.Context(), caller.UserID, items)
+		if err != nil {
+			logger.Error("批量加入播放列表失败", logger.Int64("userId", caller.UserID), logger.Int("count", len(items)), logger.ErrorField(err))
+			http.Error(w, "Failed to add tracks to playlist", http.StatusInternalServerError)
+			return
+		}
+		for j, i := range positions {
+			results[i].Added = added[j]
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
 // streamFromQuery 读出请求指定的歌：?trackId= 是本地曲目，?neteaseId= 是网易云歌曲。

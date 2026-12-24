@@ -54,20 +54,53 @@ func ReplacePlaylist(ctx context.Context, userID int64, items []PlaylistItem) er
 var ErrAlreadyInPlaylist = errors.New("track already in playlist")
 
 // AddTrackToPlaylist 把 item 加到用户播放列表的最后；同一首（来源与 ID 都相同）已经在列表里时不改动，
-// 返回 ErrAlreadyInPlaylist。查重与写入在一个事务里：两个标签页、快速双击或重复的批量添加同时到达也只留一份。
-// 原来不查重，读出列表算好位置后直接 ZAdd，再加一次就多一份
+// 返回 ErrAlreadyInPlaylist。见 AddTracksToPlaylist
 func AddTrackToPlaylist(ctx context.Context, userID int64, item PlaylistItem) error {
-	store := personalPlaylist(userID)
-	store.ttl = personalPlaylistTTL
-	stream := playlistItemStream(item)
-	_, err := store.update(ctx, func(items []PlaylistItem) ([]PlaylistItem, error) {
-		if slices.ContainsFunc(items, func(existing PlaylistItem) bool { return playlistItemStream(existing) == stream }) {
-			return nil, ErrAlreadyInPlaylist
-		}
-		return append(items, item), nil
-	})
+	added, err := AddTracksToPlaylist(ctx, userID, []PlaylistItem{item})
+	if err == nil && !added[0] {
+		return ErrAlreadyInPlaylist
+	}
 	return err
 }
+
+// AddTracksToPlaylist 按顺序把 items 加到用户播放列表的最后，返回每一首是否真的加了：
+// 同一首（来源与 ID 都相同）已经在列表里、或在 items 里排在前面的已经加过时跳过，记为 false。
+// 查重与写入在一个事务里：两个标签页、快速双击或重复的批量添加同时到达也只留一份。
+// 原来不查重，读出列表算好位置后直接 ZAdd，再加一次就多一份；批量添加原来逐首各走一次事务
+func AddTracksToPlaylist(ctx context.Context, userID int64, items []PlaylistItem) ([]bool, error) {
+	store := personalPlaylist(userID)
+	store.ttl = personalPlaylistTTL
+	var added []bool
+	_, err := store.update(ctx, func(current []PlaylistItem) ([]PlaylistItem, error) {
+		// 事务冲突时这个函数会重跑：每次从头算
+		added = make([]bool, len(items))
+		listed := make(map[model.StreamKey]bool, len(current)+len(items))
+		for _, existing := range current {
+			listed[playlistItemStream(existing)] = true
+		}
+		next := current
+		for i, item := range items {
+			stream := playlistItemStream(item)
+			if listed[stream] {
+				continue
+			}
+			listed[stream] = true
+			added[i] = true
+			next = append(next, item)
+		}
+		if len(next) == len(current) {
+			return nil, errNothingToAdd
+		}
+		return next, nil
+	})
+	if errors.Is(err, errNothingToAdd) {
+		return added, nil
+	}
+	return added, err
+}
+
+// errNothingToAdd 让 AddTracksToPlaylist 在每一首都已在列表里时不写 Redis（不重设过期时间，与原来单首加歌时一致）
+var errNothingToAdd = errors.New("nothing to add")
 
 // playlistItemStream 是个人播放列表里一项对应的流：有网易云 ID 的是网易云歌曲，否则是本地曲目
 // （与加入播放列表、返回播放列表时的判断一致）

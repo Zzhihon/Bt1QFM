@@ -110,34 +110,97 @@ interface PersonalSnapshot {
   progress: PlayerProgress;
 }
 
-// 把一首歌加进个人播放列表（POST /api/playlist）；网易云歌曲用 meta 补全歌手、专辑与封面。失败时抛出原因
-// 返回服务端是否真的加了一份：这首已经在列表里时（别的标签页刚加过、快速双击）服务端不再加，回 added: false
-async function postPlaylistItem(track: Track, meta: Map<string, SongMeta>): Promise<boolean> {
+// 加入个人播放列表的一首歌在请求里的样子（单首 POST /api/playlist 的请求体，批量接口 items 里的一项）；
+// 网易云歌曲用 meta 补全歌手、专辑与封面。没有歌曲 ID 时抛出原因
+function playlistItemBody(track: Track, meta: Map<string, SongMeta>) {
   const neteaseId = neteaseSongId(track);
   const playlistTrack: Track = neteaseId
     ? { ...withSongMeta(track, meta.get(neteaseId)), neteaseId: Number(neteaseId) }
     : track;
   const stream = trackStream(playlistTrack);
   if (!stream) throw new Error(`《${track.title}》没有歌曲 ID，无法添加`);
+  return {
+    trackId: stream.source === 'local' ? Number(stream.id) : 0,
+    neteaseId: stream.source === 'netease' ? Number(stream.id) : 0,
+    title: playlistTrack.title,
+    artist: playlistTrack.artist || '',
+    album: playlistTrack.album || '',
+    coverArtPath: playlistTrack.coverArtPath,
+  };
+}
+
+// 一首歌加入的结果：新加的、服务端说已在列表里的（别的标签页刚加过、快速双击），或失败的原因
+type PlaylistAddResult = 'added' | 'listed' | Error;
+
+async function responseError(response: Response): Promise<Error> {
+  const text = await response.text().catch(() => '');
+  return new Error(text.trim() || `HTTP error ${response.status}`);
+}
+
+// 单首 POST /api/playlist：只在后端还没有批量接口时用（见 postPlaylistItems）
+async function postPlaylistItem(body: ReturnType<typeof playlistItemBody>): Promise<PlaylistAddResult> {
   const response = await fetch('/api/playlist', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      trackId: stream.source === 'local' ? Number(stream.id) : 0,
-      neteaseId: stream.source === 'netease' ? Number(stream.id) : 0,
-      title: playlistTrack.title,
-      artist: playlistTrack.artist || '',
-      album: playlistTrack.album || '',
-      coverArtPath: playlistTrack.coverArtPath,
-    }),
+    body: JSON.stringify(body),
   });
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
-    console.error('Server response:', errorData);
-    throw new Error(errorData.error || `HTTP error ${response.status}`);
+  if (!response.ok) return responseError(response);
+  const result = await response.json().catch(() => ({}));
+  return result.added === false ? 'listed' : 'added';
+}
+
+// 批量接口一次最多带的歌数，与 server/playlist_handler.go 的 maxPlaylistBatch 一致
+const PLAYLIST_BATCH_SIZE = 500;
+
+// 把一组歌加进个人播放列表，返回与 tracks 一一对应的结果。每 PLAYLIST_BATCH_SIZE 首一个请求
+// （POST /api/playlist/batch，服务端一个事务里查重、追加）；原来逐首 POST，300 首要发 300 个请求。
+// 前端与后端分开部署：后端还没有批量接口（404、405）时这一批及之后的逐首 POST
+async function postPlaylistItems(tracks: Track[], meta: Map<string, SongMeta>): Promise<PlaylistAddResult[]> {
+  const results: PlaylistAddResult[] = new Array(tracks.length);
+  const bodies: ReturnType<typeof playlistItemBody>[] = [];
+  const positions: number[] = []; // bodies[k] 是 tracks[positions[k]]
+  tracks.forEach((track, i) => {
+    try {
+      bodies.push(playlistItemBody(track, meta));
+      positions.push(i);
+    } catch (error) {
+      results[i] = error instanceof Error ? error : new Error(String(error));
+    }
+  });
+
+  for (let start = 0; start < bodies.length; start += PLAYLIST_BATCH_SIZE) {
+    const chunk = bodies.slice(start, start + PLAYLIST_BATCH_SIZE);
+    let response: Response;
+    try {
+      response = await fetch('/api/playlist/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: chunk }),
+      });
+    } catch (error) {
+      chunk.forEach((_, k) => { results[positions[start + k]] = error instanceof Error ? error : new Error(String(error)); });
+      continue;
+    }
+    if (response.status === 404 || response.status === 405) {
+      for (let k = start; k < bodies.length; k++) {
+        results[positions[k]] = await postPlaylistItem(bodies[k]).catch((error) => error);
+      }
+      break;
+    }
+    if (!response.ok) {
+      const error = await responseError(response);
+      chunk.forEach((_, k) => { results[positions[start + k]] = error; });
+      continue;
+    }
+    const { results: items = [] } = (await response.json().catch(() => ({}))) as { results?: { added: boolean; error?: string }[] };
+    chunk.forEach((_, k) => {
+      const item = items[k];
+      results[positions[start + k]] = !item ? new Error('服务端没有返回这首歌的结果')
+        : item.error ? new Error(item.error)
+        : item.added ? 'added' : 'listed';
+    });
   }
-  const body = await response.json().catch(() => ({}));
-  return body.added !== false;
+  return results;
 }
 
 // 加入播放列表后的那一条提示：单首按原来的三种说法，批量给出加入、已在列表与失败的数目
@@ -688,7 +751,7 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   
 
   // 加入个人播放列表的唯一实现，单首（addToPlaylist）与批量都走这里：已在列表里的跳过；
-  // 网易云歌曲的歌手、专辑与封面一次批量补全（随歌单项保存在后端）；逐首 POST（服务端没有批量接口），
+  // 网易云歌曲的歌手、专辑与封面一次批量补全（随歌单项保存在后端）；经批量接口加入（postPlaylistItems），
   // 最后只重取一次播放列表、只给一条提示。返回加入了几首。
   // 原来批量添加对每首歌都单独补全、POST、重取播放列表并提示：收藏页“添加全部” 300 首要发 900 个请求、弹 300 个提示
   const addTracksToPlaylist = useCallback(async (tracks: Track[]): Promise<number> => {
@@ -702,18 +765,12 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const meta = await getSongMeta(fresh.map(neteaseSongId).filter((id): id is string => id !== null));
 
     // 本地看到的列表可能是旧的：查重以服务端为准，它说已在列表里的也算“已在列表中”，并重取列表
-    let added = 0;
-    let listedOnServer = 0;
-    let lastError: unknown = null;
-    for (const track of fresh) {
-      try {
-        if (await postPlaylistItem(track, meta)) added++;
-        else listedOnServer++;
-      } catch (error) {
-        console.error('Error adding to playlist:', error);
-        lastError = error;
-      }
-    }
+    const results = await postPlaylistItems(fresh, meta);
+    const added = results.filter((result) => result === 'added').length;
+    const listedOnServer = results.filter((result) => result === 'listed').length;
+    const errors = results.filter((result): result is Error => result instanceof Error);
+    errors.forEach((error) => console.error('Error adding to playlist:', error));
+    const lastError = errors.length > 0 ? errors[errors.length - 1] : null;
     if (added + listedOnServer > 0) await fetchPlaylist();
     addToast(addedSummary(tracks, added, tracks.length - fresh.length + listedOnServer, lastError));
     return added;

@@ -286,3 +286,42 @@ func TestAddTrackToPlaylistKeepsOneCopy(t *testing.T) {
 		t.Fatalf("并发加同一首应只成功一次、列表为 local-5、netease-5 与一份 local-9，实际成功 %d 次、列表 %q", added, titles)
 	}
 }
+
+// 批量加入：已在列表里的、在这一批里排在前面已经加过的都跳过，其余按顺序追加；来源不同、ID 相同的是两首歌。
+// 每一首都已在列表里时不写 Redis，过期时间不被重设（与单首加歌时一致）
+func TestAddTracksToPlaylistSkipsListedAndRepeated(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	userID := time.Now().UnixNano()
+	t.Cleanup(func() { RedisClient.Del(ctx, GetPlaylistKey(userID)) })
+	if err := AddTrackToPlaylist(ctx, userID, PlaylistItem{TrackID: 1, Title: "local-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	added, err := AddTracksToPlaylist(ctx, userID, []PlaylistItem{
+		{TrackID: 1, Title: "local-1 again"},
+		{NeteaseID: 1, Title: "netease-1"},
+		{NeteaseID: 1, Title: "netease-1 again"},
+		{TrackID: 2, Title: "local-2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []bool{false, true, false, true}; !slices.Equal(added, want) {
+		t.Fatalf("added = %v，应为 %v", added, want)
+	}
+	if titles := playlistTitles(t, ctx, userID); !slices.Equal(titles, []string{"local-1", "netease-1", "local-2"}) {
+		t.Fatalf("列表应为 local-1、netease-1、local-2，实际 %q", titles)
+	}
+
+	if err := RedisClient.Expire(ctx, GetPlaylistKey(userID), time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	added, err = AddTracksToPlaylist(ctx, userID, []PlaylistItem{{TrackID: 2, Title: "local-2 again"}, {NeteaseID: 1, Title: "netease-1 again"}})
+	if err != nil || slices.Contains(added, true) {
+		t.Fatalf("都已在列表里时应全部跳过，实际 %v（%v）", added, err)
+	}
+	if ttl := RedisClient.TTL(ctx, GetPlaylistKey(userID)).Val(); ttl > time.Minute {
+		t.Fatalf("没有新加的歌时不应重设过期时间，TTL 变成了 %v", ttl)
+	}
+}

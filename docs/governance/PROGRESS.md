@@ -5579,3 +5579,35 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 `-race -count=3` 通过。换回上一版 `hub.go`、`manager.go` 复跑，整个测试进程以 `panic: 处理时出了意外` 退出。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+## 批次 181：批量加入个人播放列表一个请求、一个事务（T-PERF-12，2026-12-25）
+
+**问题**（批次 167 登记）：收藏页“添加全部”、曲库批量添加逐首 `POST /api/playlist`。300 首要发 300 个请求、走 300 次 WATCH 事务，期间看不到结果。几个标签页同时加时还会互相冲突重试，批次 163–168 的审查实测不间断并发时 20%–30% 在 3 次重试后失败。
+
+**改动**：
+- `cache.AddTracksToPlaylist(ctx, userID, items) ([]bool, error)`：
+  - 一个事务里查重、按顺序追加，返回每一首是否真的加了；
+  - 已在列表里的、这一批里排在前面已经加过的记为 false；
+  - 一首都没加时不写 Redis（`errNothingToAdd`），过期时间不被重设，与单首加歌一致。
+  - `AddTrackToPlaylist` 改为调用它，查重与追加只有一份实现。
+- `server/playlist_handler.go`：
+  - 抽出 `resolvePlaylistItem`：核对一首歌（网易云歌曲建档、本地曲目只能加自己的），返回存进列表的项或 `playlistItemProblem`（状态码与固定文案）。单首接口与批量接口共用。
+  - 新增 `POST /api/playlist/batch`：body `{items: [...]}`，一次最多 `maxPlaylistBatch` = 500 首。回 `{results: [...]}`，与 items 一一对应：`added` 为 true 是新加的；为 false 且没有 `error` 是已在列表里；`error` 是不能加入的原因，文案与单首接口相同。
+- 前端 `PlayerContext`：
+  - `addTracksToPlaylist` 经 `postPlaylistItems` 每 500 首一个批量请求；单首添加也走它，只有一条路径；
+  - 请求体由 `playlistItemBody` 生成；失败原因改用服务端回的文字，原来对纯文本错误解析 JSON 失败，提示成“Unknown error”。
+- **兼容**：前端（`web/ui/**` 推到 master 即部署）可能先于后端上线，批量接口回 404/405 时，这一批及之后的逐首 `POST /api/playlist`。登记为 T-DEAD-05，后端上线后删除。
+
+**测试**：
+- `TestAddTracksToPlaylistSkipsListedAndRepeated`（真实 Redis）：
+  - 已在列表的、批内重复的跳过；本地 1 与网易云 1 是两首；
+  - 全部已在列表时 TTL 不被重设。
+- `TestAddBatchToPlaylistReportsEachTrack`：新加、别人的曲目、没有 ID、批内重复、新加五种结果逐项对应，列表里只有能加的两首；空 items 与 501 首回 400。
+- 原有单首加歌的测试（含 8 个协程并发加同一首只成功一次）照常通过。
+- e2e：
+  - “曲库批量加入播放列表”改为两轮：有批量接口时一个批量请求带 `[1,3]`、没有逐首 POST；批量接口回 404 时逐首 POST `[1,3]`。两轮都只重取一次播放列表、提示“已添加 2 首……1 首已在列表中”。
+  - “收藏页‘添加全部’”改为断言只有一个批量请求、带歌曲 `[2,4]`，加入期间再点不会再发。
+  - “Bot 页”的替身加上批量接口。
+- 换回上一版 `PlayerContext.tsx` 复跑：“有批量接口：……实际批量 []、逐首 [1,3]”，FAIL。后端的新测试用到新函数，旧代码上编译不过。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 111/111。

@@ -781,50 +781,59 @@ const tests = [
     },
   },
   {
-    name: '曲库批量加入播放列表：按实际结果提示一次（已在列表的跳过），只重取一次播放列表',
+    name: '曲库批量加入播放列表：已在列表的不发，其余一个批量请求加入，按实际结果提示一次、只重取一次播放列表；后端没有批量接口（404）时逐首 POST',
     async run({ chrome, app }) {
       const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));
       const playlist = [{ trackId: 2, title: 'lib-2', artist: 'e2e', position: 0 }]; // lib-2 已在播放列表里
-      const page = await chrome.newPage({
-        blockedUrls,
-        responses: [
-          { urlPattern: '*/api/tracks*', body: tracks },
-          {
-            urlPattern: '*/api/playlist',
-            body: (_url, method) => {
-              if (method === 'POST') return { message: 'ok' };
-              return { playlist };
+      for (const batchSupported of [true, false]) {
+        const backend = batchSupported ? '有批量接口' : '没有批量接口';
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [
+            { urlPattern: '*/api/tracks*', body: tracks },
+            // 前端先于后端上线时，旧后端没有这条路由：落到静态文件服务，回 404
+            { urlPattern: '*/api/playlist/batch', status: batchSupported ? 200 : 404, body: batchSupported ? { results: [{ added: true }, { added: true }] } : {} },
+            {
+              urlPattern: '*/api/playlist',
+              body: (_url, method) => {
+                if (method === 'POST') return { message: 'ok' };
+                return { playlist };
+              },
             },
-          },
-        ],
-        initScript: loggedIn(''),
-      });
-      const clickButton = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
-      const hasButton = (text) => `[...document.querySelectorAll('button')].some((b) => b.innerText.includes(${JSON.stringify(text)}))`;
-      await page.goto(`${app}${BASE}/music-library`);
-      await page.waitFor(`document.body.innerText.includes('lib-3')`, '曲库列出三首歌');
-      await until(() => page.requests.some((r) => r.method === 'GET' && new URL(r.url).pathname === '/api/playlist'), '取回播放列表');
-      await page.waitFor(`JSON.parse(localStorage.getItem('playerState') || '{}').playlist?.length === 1`, '播放列表里有 lib-2');
-      const since = page.requests.length;
-      await clickButton('批量操作');
-      await page.waitFor(hasButton('全选'), '进入批量操作');
-      await clickButton('全选');
-      await page.waitFor(hasButton('添加 3 首'), '选中三首');
-      await clickButton('添加 3 首');
-      await page.waitFor(hasButton('个人播放列表'), '打开添加菜单');
-      await clickButton('个人播放列表');
-      await page.waitFor(`document.body.innerText.includes('已添加 2 首到播放列表')`, '提示添加结果');
-      await sleep(300);
-      const text = await page.evaluate('document.body.innerText');
-      assert(text.includes('已添加 2 首到播放列表，1 首已在列表中'), `提示应按实际结果，实际：${text.match(/已添加[^\n]*/g)}`);
-      assert(!text.includes('《lib-1》已添加') && !text.includes('已在播放列表中'), '批量添加不应逐首提示');
-      const api = page.requests.slice(since).filter((r) => new URL(r.url).pathname === '/api/playlist');
-      const posts = api.filter((r) => r.method === 'POST').map((r) => JSON.parse(r.postData).trackId);
-      const gets = api.filter((r) => r.method === 'GET').length;
-      assert(posts.join() === '1,3' && gets === 1, `应只 POST lib-1 与 lib-3、重取一次播放列表，实际 POST ${posts.join()}、GET ${gets} 次`);
-      assert(await page.evaluate(`![...document.querySelectorAll('button')].some((b) => b.innerText.includes('取消选择'))`), '添加后退出批量操作');
-      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
-      await page.close();
+          ],
+          initScript: loggedIn(''),
+        });
+        const clickButton = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)})).click()`);
+        const hasButton = (text) => `[...document.querySelectorAll('button')].some((b) => b.innerText.includes(${JSON.stringify(text)}))`;
+        await page.goto(`${app}${BASE}/music-library`);
+        await page.waitFor(`document.body.innerText.includes('lib-3')`, '曲库列出三首歌');
+        await until(() => page.requests.some((r) => r.method === 'GET' && new URL(r.url).pathname === '/api/playlist'), '取回播放列表');
+        await page.waitFor(`JSON.parse(localStorage.getItem('playerState') || '{}').playlist?.length === 1`, '播放列表里有 lib-2');
+        const since = page.requests.length;
+        await clickButton('批量操作');
+        await page.waitFor(hasButton('全选'), '进入批量操作');
+        await clickButton('全选');
+        await page.waitFor(hasButton('添加 3 首'), '选中三首');
+        await clickButton('添加 3 首');
+        await page.waitFor(hasButton('个人播放列表'), '打开添加菜单');
+        await clickButton('个人播放列表');
+        await page.waitFor(`document.body.innerText.includes('已添加 2 首到播放列表')`, `${backend}：提示添加结果`);
+        await sleep(300);
+        const text = await page.evaluate('document.body.innerText');
+        assert(text.includes('已添加 2 首到播放列表，1 首已在列表中'), `${backend}：提示应按实际结果，实际：${text.match(/已添加[^\n]*/g)}`);
+        assert(!text.includes('《lib-1》已添加') && !text.includes('已在播放列表中'), `${backend}：批量添加不应逐首提示`);
+        const api = page.requests.slice(since).filter((r) => r.method !== 'OPTIONS');
+        const posted = (path) => api.filter((r) => r.method === 'POST' && new URL(r.url).pathname === path).map((r) => JSON.parse(r.postData));
+        const batches = posted('/api/playlist/batch').map((body) => body.items.map((item) => item.trackId).join());
+        const singles = posted('/api/playlist').map((body) => body.trackId).join();
+        const gets = api.filter((r) => r.method === 'GET' && new URL(r.url).pathname === '/api/playlist').length;
+        const expected = batchSupported ? { batches: '1,3', singles: '' } : { batches: '1,3', singles: '1,3' };
+        assert(batches.join('|') === expected.batches && singles === expected.singles && gets === 1,
+          `${backend}：应批量 POST [${expected.batches}]、逐首 POST [${expected.singles}]、重取一次播放列表，实际批量 [${batches.join('|')}]、逐首 [${singles}]、GET ${gets} 次`);
+        assert(await page.evaluate(`![...document.querySelectorAll('button')].some((b) => b.innerText.includes('取消选择'))`), `${backend}：添加后退出批量操作`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      }
     },
   },
   {
@@ -3139,7 +3148,7 @@ const tests = [
         const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
         const page = await chrome.newPage({
           blockedUrls,
-          responses: [search, { urlPattern: '*/api/playlist*', body: { playlist } }],
+          responses: [search, { urlPattern: '*/api/playlist/batch', body: { results: [{ added: true }] } }, { urlPattern: '*/api/playlist*', body: { playlist } }],
           initScript: loggedIn(seed),
         });
         await page.goto(`${app}${BASE}/bot`);
@@ -3187,13 +3196,12 @@ const tests = [
     },
   },
   {
-    name: '收藏页“添加全部”：逐首加入期间按钮禁用，再点不会再发一批；服务端说已在列表里的（added:false）算作已在列表中',
+    name: '收藏页“添加全部”：加入期间按钮禁用，再点不会再发一批；服务端说已在列表里的（added:false）算作已在列表中',
     async run({ chrome, app }) {
       const song = (id, name) => ({ id, name, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] });
       const summary = { id: 77, name: '收藏歌单-e2e', coverImgUrl: '', playCount: 0, description: '', trackCount: 2, updateTime: 0 };
       const detail = { ...summary, createTime: 0, creator: { nickname: 'e2e' }, tracks: [song(2, 'room-netease'), song(4, 'short-netease')] };
-      // 替身后端：逐首加入，每首慢 300ms，好在期间再点一次；第二首（歌曲 4）别的标签页刚加过，服务端回 added: false
-      let posts = 0;
+      // 替身后端：批量加入慢 300ms，好在期间再点一次；第二首（歌曲 4）别的标签页刚加过，服务端回 added: false
       const page = await chrome.newPage({
         blockedUrls,
         responses: [
@@ -3201,11 +3209,8 @@ const tests = [
           { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
           { urlPattern: '*/api/netease/playlist/detail*', body: { success: true, data: { playlist: detail } } },
           { urlPattern: '*/api/netease/song/details*', body: { data: [] } },
-          {
-            urlPattern: '*/api/playlist*',
-            delay: (url, method) => (method === 'POST' ? 300 : 0),
-            body: (url, method) => (method === 'POST' ? { added: ++posts === 1 } : { playlist: [] }),
-          },
+          { urlPattern: '*/api/playlist/batch', delay: 300, body: { results: [{ added: true }, { added: false }] } },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
         ],
         initScript: loggedIn(),
       });
@@ -3217,12 +3222,12 @@ const tests = [
       await page.waitFor(`!!${addAll} && document.body.innerText.includes('short-netease')`, '打开歌单详情');
 
       await page.evaluate(`${addAll}.click()`);
-      await page.waitFor(`${addAll}.disabled && ${addAll}.innerText.includes('正在添加')`, '逐首加入期间按钮禁用');
+      await page.waitFor(`${addAll}.disabled && ${addAll}.innerText.includes('正在添加')`, '加入期间按钮禁用');
       await page.evaluate(`${addAll}.click()`); // 原来没禁用：再点一次，每首各加两份
       await page.waitFor(`document.body.innerText.includes('已添加 1 首到播放列表，1 首已在列表中')`, '按服务端的结果提示：1 首新加，1 首已在列表中');
       await page.waitFor(`!${addAll}.disabled`, '加完后按钮恢复');
-      const added = page.requests.filter((r) => r.method === 'POST' && r.url.includes('/api/playlist')).length;
-      assert(added === 2, `两首歌应只各请求一次加入，实际 ${added} 次`);
+      const posts = page.requests.filter((r) => r.method === 'POST' && r.url.includes('/api/playlist')).map((r) => `${new URL(r.url).pathname} ${JSON.parse(r.postData).items?.map((item) => item.neteaseId).join()}`);
+      assert(posts.join('|') === '/api/playlist/batch 2,4', `两首歌应在一个批量请求里加入、只请求一次，实际 ${posts.join(' | ')}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
