@@ -84,23 +84,19 @@ const RoomChat: React.FC = () => {
     setMessages([]);
   }, [currentRoom?.id]);
 
-  // 监听 WebSocket 消息（通过全局事件）
+  // 监听 WebSocket 消息（通过全局事件）。自己发的也以服务端广播回来的为准：服务端把聊天广播给房间里所有人，含发送者。
+  // 原来先在本地显示、再滤掉自己的广播：以 / 开头的消息不在本地显示（服务端只把 /netease 当命令），自己永远看不到；
+  // 同一账号在另一个标签页发的也被滤掉
   useEffect(() => {
     const handleRoomMessage = (event: CustomEvent<ChatMessage>) => {
-      const newMessage = event.detail;
-      // 过滤掉自己发送的普通聊天消息（已通过乐观更新显示）
-      // 但 song_search 类型需要显示（包含歌曲卡片数据）
-      if (newMessage.userId === currentUser?.id && newMessage.type !== 'song_search') {
-        return;
-      }
-      setMessages((prev) => [...prev, newMessage]);
+      setMessages((prev) => [...prev, event.detail]);
     };
 
     window.addEventListener('room-chat-message', handleRoomMessage as EventListener);
     return () => {
       window.removeEventListener('room-chat-message', handleRoomMessage as EventListener);
     };
-  }, [currentUser?.id]);
+  }, []);
 
   // 发送消息
   const handleSend = async () => {
@@ -108,23 +104,8 @@ const RoomChat: React.FC = () => {
 
     const content = inputValue.trim();
     setInputValue('');
-
-    // 所有消息都发送到服务器（包括 /netease 命令）
+    // 包括 /netease 命令：消息与搜歌结果都由服务端广播回来
     sendMessage(content);
-
-    // 本地显示（乐观更新）- 只对非命令消息显示
-    // /netease 命令的结果会通过 WebSocket 广播回来
-    if (!content.startsWith('/')) {
-      const localMessage: ChatMessage = {
-        id: Date.now(),
-        userId: currentUser?.id as number,
-        username: currentUser?.username || '我',
-        content,
-        timestamp: Date.now(),
-        type: 'chat',
-      };
-      setMessages((prev) => [...prev, localMessage]);
-    }
   };
 
   // 播放歌曲：等播放结果再提示成功；放不了时 playTrack 自己提示失败

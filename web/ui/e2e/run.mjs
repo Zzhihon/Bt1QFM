@@ -1512,6 +1512,32 @@ const tests = [
     },
   },
   {
+    name: '房间聊天里自己的消息以服务端广播回来的为准：以 / 开头的普通消息自己也看得到，普通消息只显示一次，同一账号在另一个标签页发的也显示',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await enterRoom(chrome, app);
+      const textarea = `document.querySelector('textarea[placeholder="发送消息..."]')`;
+      await page.waitFor(`!!${textarea} && !${textarea}.disabled`, '聊天框可用');
+      const shown = (text) => `document.body.textContent.split(${JSON.stringify(text)}).length - 1`;
+      // 与服务端一样：收到的聊天（/netease 搜歌命令以外）原样广播给房间里所有人，含发送者自己
+      const broadcast = (content) => wsSend({ type: 'chat', roomId: ROOM_ID, userId: user.id, username: user.username, timestamp: Date.now(), data: { content } });
+      for (const text of ['/哈哈', 'hello-self']) {
+        const since = wsMessages.length;
+        await page.evaluate(`${textarea}.focus()`);
+        await page.send('Input.insertText', { text });
+        await page.evaluate(`${textarea}.parentElement.querySelector('button').click()`);
+        await until(() => sentOfType(wsMessages.slice(since), 'chat').some((m) => m.data?.content === text), `发出 ${text}`);
+        broadcast(text);
+        await page.waitFor(`${shown(text)} > 0`, `显示自己发的 ${text}`);
+        await sleep(200);
+        assert(await page.evaluate(`${shown(text)} === 1`), `${text} 应只显示一次，实际 ${await page.evaluate(shown(text))} 次`);
+      }
+      broadcast('from-other-tab'); // 同一账号在另一个标签页发的
+      await page.waitFor(`${shown('from-other-tab')} === 1`, '显示同一账号在另一个标签页发的消息');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间里我的权限变了（授权、收回、成为房主）：歌单的操作立即按新权限显示；断线期间错过的授权按重连后的成员快照补上',
     async run({ chrome, app, wsMessages, wsSend, closeSockets, openSockets }) {
       // 重连后取的成员快照：granted 之后我有切歌权限
