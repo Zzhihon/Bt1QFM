@@ -4133,3 +4133,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**：
 - 第一次 `make check` 跑到 e2e 时本机 1 分钟负载升到 40（别的进程），超过 10 分钟被终止，没有结果。mac-air 没有 ffmpeg、neo-hs 连不上，e2e 只能在本机跑；等负载回落到 10 以下后重跑。
 - 本批没有 Go 改动（Go 部分沿用批次 112 的完整检查）。`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 退出码 0，e2e 77/77。
+
+## 批次 114：仓库 SQL 与新库表结构的契约测试（2026-12-24）
+
+**问题**：批次 105、107、112 与 T-DB-04 都是同一类：代码用到的表或列，`db.InitDB` 新建的库里没有，要等到新库上的请求才暴露。现有测试只覆盖被测到的那几条语句（T-DB-05）。
+
+**改动**：新增 `repository/schema_contract_test.go`。
+- `repositoryQueries` 解析本包的非测试源码，求出所有常量 SQL：字符串字面量、包级常量与它们的 `+` 拼接。SQL 片段与非常量拼在一起时报错，因为那样的语句检查不到。
+- `TestRepositoryQueriesAreConstant`：不需要数据库。找到的 SQL 少于 40 条就失败，防止抽取逻辑失效后测试空转（现在 43 条）。
+- `TestRepositoryQueriesPrepareOnFreshSchema`（真实 MySQL）检查三件事：
+  - 每条语句在新库上 `PREPARE`，表或列不存在报 1146 / 1054；
+  - 每条 `INSERT` 的列清单都包含 NOT NULL、无默认值、非自增、非生成的列（查 `information_schema.COLUMNS`），漏掉的列 `PREPARE` 不报错、执行时才报 1364；
+  - T-DB-04 的四张表列在 `tablesWithoutDDL`，用到它们的语句必须报 1146；补上建表语句后测试失败，提醒删名单。
+
+**复跑**（mac-air，MySQL 8.0）：
+- 当前代码通过。
+- 换回批次 112 之前的 `db/database.go`，报出用户仓库 5 条语句缺 `netease_username`（1054）。
+- 换回批次 105 之前的，报出 `track_repository.go:35` 的 INSERT 漏写 `file_path`。
+- 加一条 `"… IN (" + strings.Repeat(…) + "?)"`，报出“SQL 与非常量拼接”。
+
+**验证**：
+- mac-air 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0。之后删掉测试容器、停掉 colima，docker context 恢复为 default。
+
+- 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端，没有重跑 web-check 与 e2e。
