@@ -70,7 +70,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 		urlCalls.Add(1)
 		return srv.URL + "/song.wav", nil
 	})
-	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 10)
+	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 10, ".wav")
 
 	// 每次运行用新 ID：TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	songID := fmt.Sprintf("start-netease-%d", time.Now().UnixNano())
@@ -242,11 +242,11 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 	srv := httptest.NewServer(cdn)
 	defer srv.Close()
 	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.wav", nil })
-	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6)
+	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6, ".wav")
 
 	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	local, netease := model.LocalStream(trackID), model.NeteaseStream(trackID)
-	upload := testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6) // StartLocal 处理完会删掉输入文件
+	upload := testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6, ".wav") // StartLocal 处理完会删掉输入文件
 	var duration float32
 	var doneErr error
 	if err := sp.StartLocal(trackID, upload, func(d float32, err error) { duration, doneErr = d, err }); err != nil {

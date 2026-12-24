@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
-import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/upload';
+import { AUDIO_ACCEPT, COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isAudioFile, isCoverImage } from '../../utils/upload';
 
 interface UploadFormProps {
   onUploadSuccess?: () => void;
@@ -28,32 +28,13 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
     coverFile: null
   });
 
-  // 定义支持的文件类型
-  const SUPPORTED_AUDIO_TYPES = {
-    'audio/mpeg': '.mp3',
-    'audio/wav': '.wav',
-    'audio/flac': '.flac',
-    'audio/x-flac': '.flac',
-    'audio/aac': '.aac',
-    'audio/mp4': '.m4a'
-  };
-
-  // 验证文件类型
-  const validateFileType = (file: File): boolean => {
-    if (SUPPORTED_AUDIO_TYPES[file.type as keyof typeof SUPPORTED_AUDIO_TYPES]) {
-      return true;
-    }
-    const extension = file.name.toLowerCase().split('.').pop();
-    return extension === 'mp3' || extension === 'wav' || extension === 'flac' || extension === 'aac' || extension === 'm4a';
-  };
-
   // 处理文件选择
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     const validFiles = Array.from(files).filter(file => {
-      if (!validateFileType(file)) {
+      if (!isAudioFile(file)) {
         addToast({ type: 'error', message: `不支持的文件类型: ${file.name}`, duration: 3000 });
         return false;
       }
@@ -140,7 +121,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
         <div className="border-2 border-dashed border-cyber-secondary rounded-lg p-4">
           <input
             type="file"
-            accept="audio/*"
+            accept={AUDIO_ACCEPT}
             onChange={handleFileSelect}
             className="hidden"
             id="track-upload"

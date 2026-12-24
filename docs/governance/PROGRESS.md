@@ -4373,3 +4373,30 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **未做**：前端探测收到 503 仍直接报错，不按 `Retry-After` 重试，登记为 T-WEB-68。重试的总时长要先定下来。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、`go test -race`、deadcode）。本批不改前端。
+
+## 批次 125：两个上传接口用同一套规则，按文件内容判断音频格式（2026-12-25）
+
+**问题**（T-API-06，已复核）：上传校验有三套规则。
+- 曲库上传（`UploadTrackHandler`）查客户端声明的 Content-Type、单个文件大小与并发上限。macOS 上浏览器把 `.m4a` 声明为 `audio/x-m4a`，不在名单里，被拒为 400，界面只显示“上传失败”。声明为 `audio/mpeg` 的任何文件都会被收下。
+- 专辑上传（`UploadTracksToAlbumHandler`）什么都不查：文本文件也建成曲目，回 `count:1, failed:0`。批次 121 之后转码失败的曲目会被作废，所以界面先提示上传成功，曲目随后消失。专辑上传也不占并发名额。
+- 前端两个表单各有一份相同的判断，按 `file.type` 或扩展名放行。
+
+**改动**：
+- 新文件 `server/audio_upload.go`，是上传规则唯一的一处：
+  - `audioSignatures` 按文件开头判断 MP3（ID3 或 MPEG 帧头）、AAC（ADTS）、WAV、FLAC、M4A（`ftyp`）；
+  - `audioUploadProblem(file, size)` 检查单个文件不超过 `maxAudioFileSize`（100 MB）且格式在名单里；
+  - `acquireUploadSlot` 管两个接口合计的并发上限（5 个请求）。
+- 曲库上传改用这三样，删掉 `UploadConfig`、`DefaultUploadConfig` 与 `uploadSemaphore`。
+- 专辑上传：先占并发名额；每个文件先过 `audioUploadProblem`，不合规则的不建曲目，计入 `failed`。全部不合规则时回 400，有处理失败的仍回 500。
+- 前端 `utils/upload.ts` 新增 `AUDIO_ACCEPT` 与 `isAudioFile`，只按扩展名判断。两个表单删掉各自的判断，`accept` 从 `audio/*` 改成这五个扩展名。
+- `testffmpeg.SineWave` 加格式参数，原有 6 处调用都传 `".wav"`。
+
+**测试**：
+- `TestSniffAudioRecognisesSupportedFormats`：ffmpeg 生成的五种格式都能认出；PNG、JPEG、SVG、文本、空文件认不出；判断完文件指针回到开头。
+- `TestTrackUploadIsCheckedByContent`：声明为 `audio/mpeg` 的文本回 400 且不建曲目；声明为 `audio/x-m4a` 的真实 m4a 回 201。
+- `TestAlbumUploadRejectsFilesThatAreNotAudio`：一个文本一个音频回 `count:1, failed:1`，只建一首；全是文本回 400。
+- `TestUploadsShareTheConcurrencyLimit`：名额占满后两个接口都回 503。
+- 原来用 `"not really mp3"` 当音频的上传测试改用 `silentWAV()`，这是测试里按 WAV 格式写出的 0.1 秒静音。
+- 用旧 handler 回放：文本被收下（201），专辑回 `count:2, failed:0`；名额占满时曲库上传照常往下走，在空的流处理器上 panic。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（Go：fmt、build、vet、`go test -race`、deadcode；前端：typecheck、lint、build、e2e 80/80）。

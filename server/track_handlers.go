@@ -51,34 +51,9 @@ func NewAPIHandler(
 	}
 }
 
-// UploadConfig 定义上传配置
-type UploadConfig struct {
-	MaxFileSize   int64
-	AllowedTypes  []string
-	MaxConcurrent int
-}
-
-// DefaultUploadConfig 返回默认的上传配置
-func DefaultUploadConfig() *UploadConfig {
-	return &UploadConfig{
-		MaxFileSize: 100 << 20, // 100MB
-		AllowedTypes: []string{
-			"audio/mpeg", "audio/mp3", // MP3
-			"audio/wav", "audio/x-wav", // WAV
-			"audio/flac", "audio/x-flac", // FLAC
-			"audio/aac", // AAC
-			"audio/mp4", // M4A
-		},
-		MaxConcurrent: 5,
-	}
-}
-
 // uploadFormMemory 是解析上传表单时留在内存里的上限，文件超出的部分写进临时文件。
 // 曲目原来按 MaxFileSize（100 MB）整份留在内存，再复制一份进 bytes.Buffer：5 个并发上传最多占 1 GB 内存
 const uploadFormMemory = 32 << 20
-
-// uploadSemaphore 用于控制并发上传
-var uploadSemaphore = make(chan struct{}, DefaultUploadConfig().MaxConcurrent)
 
 // UploadTrackHandler handles audio file uploads and metadata.
 func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) {
@@ -90,26 +65,21 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Int64("contentLength", r.ContentLength),
 	)
 
-	config := DefaultUploadConfig()
-
 	// 检查请求大小
-	if r.ContentLength > config.MaxFileSize {
+	if r.ContentLength > maxAudioFileSize {
 		logger.Warn("请求体过大，拒绝处理",
 			logger.Int64("contentLength", r.ContentLength),
-			logger.Int64("maxSize", config.MaxFileSize))
-		http.Error(w, fmt.Sprintf("Request too large. Maximum size is %d MB", config.MaxFileSize>>20), http.StatusRequestEntityTooLarge)
+			logger.Int64("maxSize", maxAudioFileSize))
+		http.Error(w, fmt.Sprintf("Request too large. Maximum size is %d MB", maxAudioFileSize>>20), http.StatusRequestEntityTooLarge)
 		return
 	}
 
-	// 获取信号量，控制并发
-	select {
-	case uploadSemaphore <- struct{}{}:
-		defer func() { <-uploadSemaphore }()
-	default:
+	release, ok := acquireUploadSlot(w)
+	if !ok {
 		logger.Warn("服务器繁忙，拒绝新的上传请求")
-		http.Error(w, "Server is busy, please try again later", http.StatusServiceUnavailable)
 		return
 	}
+	defer release()
 
 	// Get user ID from context
 	caller, ok := currentUser(w, r)
@@ -147,8 +117,8 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 			logger.Error("请求体过大导致表单解析失败",
 				logger.ErrorField(err),
 				logger.Int64("contentLength", r.ContentLength),
-				logger.Int64("maxSize", config.MaxFileSize))
-			http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", config.MaxFileSize>>20), http.StatusRequestEntityTooLarge)
+				logger.Int64("maxSize", maxAudioFileSize))
+			http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", maxAudioFileSize>>20), http.StatusRequestEntityTooLarge)
 			return
 		}
 
@@ -181,36 +151,24 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	defer trackFile.Close()
 
-	// 验证文件大小
-	if trackHeader.Size > config.MaxFileSize {
-		logger.Warn("文件过大",
-			logger.Int64("size", trackHeader.Size),
-			logger.Int64("maxSize", config.MaxFileSize),
-			logger.String("filename", trackHeader.Filename))
-		http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", config.MaxFileSize>>20), http.StatusBadRequest)
+	problem, err := audioUploadProblem(trackFile, trackHeader.Size)
+	if err != nil {
+		logger.Error("读取音频文件失败", logger.ErrorField(err), logger.String("filename", trackHeader.Filename))
+		http.Error(w, "Failed to process uploaded file.", http.StatusInternalServerError)
 		return
 	}
-
-	// 验证文件类型
-	contentType := trackHeader.Header.Get("Content-Type")
-	validType := false
-	for _, t := range config.AllowedTypes {
-		if contentType == t {
-			validType = true
-			break
-		}
-	}
-	if !validType {
-		logger.Warn("不支持的文件类型",
-			logger.String("contentType", contentType),
+	if problem != "" {
+		logger.Warn("拒绝上传的音频文件",
+			logger.String("problem", problem),
+			logger.Int64("size", trackHeader.Size),
+			logger.String("contentType", trackHeader.Header.Get("Content-Type")),
 			logger.String("filename", trackHeader.Filename))
-		http.Error(w, "Invalid file type. Supported formats: MP3, WAV, FLAC, AAC, M4A.", http.StatusBadRequest)
+		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}
 	logger.Info("文件验证完成",
 		logger.Duration("耗时", time.Since(validateStart)),
 		logger.Int64("fileSize", trackHeader.Size),
-		logger.String("contentType", contentType),
 		logger.String("filename", trackHeader.Filename))
 
 	// 获取其他表单数据

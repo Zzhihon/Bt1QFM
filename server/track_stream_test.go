@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"mime/multipart"
 	"net/http"
@@ -100,8 +101,34 @@ func waitStreamDone(t *testing.T, sp *audio.StreamProcessor, trackID int64) {
 	}
 }
 
-// postTrack 以前端 UploadForm 的表单形状调用 POST /api/upload
-func postTrack(t *testing.T, h *APIHandler, audioBytes []byte) *httptest.ResponseRecorder {
+// silentWAV 是一段 0.1 秒、8 kHz 单声道 16 位的静音 wav：合上传规则的真实音频，不需要 ffmpeg 就能生成
+func silentWAV() []byte {
+	const sampleRate, samples = 8000, 800
+	header := struct {
+		Riff       [4]byte
+		Size       uint32
+		Wave, Fmt  [4]byte
+		FmtSize    uint32
+		Format     uint16
+		Channels   uint16
+		SampleRate uint32
+		ByteRate   uint32
+		BlockAlign uint16
+		Bits       uint16
+		Data       [4]byte
+		DataSize   uint32
+	}{
+		[4]byte{'R', 'I', 'F', 'F'}, 36 + samples*2, [4]byte{'W', 'A', 'V', 'E'}, [4]byte{'f', 'm', 't', ' '},
+		16, 1, 1, sampleRate, sampleRate * 2, 2, 16, [4]byte{'d', 'a', 't', 'a'}, samples * 2,
+	}
+	var b bytes.Buffer
+	binary.Write(&b, binary.LittleEndian, header)
+	b.Write(make([]byte, samples*2))
+	return b.Bytes()
+}
+
+// postTrack 以前端 UploadForm 的表单形状调用 POST /api/upload；contentType 是浏览器按扩展名声明的类型
+func postTrack(t *testing.T, h *APIHandler, contentType string, audioBytes []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -109,7 +136,7 @@ func postTrack(t *testing.T, h *APIHandler, audioBytes []byte) *httptest.Respons
 	form.WriteField("artist", "周杰伦")
 	header := textproto.MIMEHeader{}
 	header.Set("Content-Disposition", `form-data; name="trackFile"; filename="daoxiang.mp3"`)
-	header.Set("Content-Type", "audio/mpeg")
+	header.Set("Content-Type", contentType)
 	part, err := form.CreatePart(header)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +190,7 @@ func TestUploadedTrackIsHandedToStreamBeforeResponse(t *testing.T) {
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
 	h := NewAPIHandler(repo, nil, nil, sp, &config.Config{})
 
-	rec := postTrack(t, h, []byte("not really mp3"))
+	rec := postTrack(t, h, "audio/wav", silentWAV())
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("上传应回 201，实际 %d：%s", rec.Code, rec.Body)
 	}
@@ -188,12 +215,12 @@ func TestUploadedTrackGetsDurationWhenTranscoded(t *testing.T) {
 	h := NewAPIHandler(repo, nil, nil, sp, &config.Config{})
 
 	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
-	audioFile, err := os.Open(testffmpeg.SineWave(t, ffmpegPath, 6))
+	sine, err := os.Open(testffmpeg.SineWave(t, ffmpegPath, 6, ".wav"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer audioFile.Close()
-	if err := h.startTrackStream(trackID, audioFile); err != nil {
+	defer sine.Close()
+	if err := h.startTrackStream(trackID, sine); err != nil {
 		t.Fatal(err)
 	}
 	waitStreamDone(t, sp, trackID)
@@ -214,7 +241,7 @@ func TestUploadReportsAudioProcessingFailure(t *testing.T) {
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
 	h := NewAPIHandler(repo, nil, nil, sp, &config.Config{})
 
-	rec := postTrack(t, h, []byte("not really mp3"))
+	rec := postTrack(t, h, "audio/wav", silentWAV())
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("处理失败应回 500，实际 %d：%s", rec.Code, rec.Body)
 	}
@@ -241,18 +268,27 @@ func (r *albumTracks) AddTracksToAlbum(_ context.Context, _ int64, trackIDs []in
 	return nil
 }
 
+// uploadFile 是表单里的一个文件
+type uploadFile struct {
+	name    string
+	content []byte
+}
+
+// audioFile 是一个合上传规则的音频文件（silentWAV）
+func audioFile(name string) uploadFile { return uploadFile{name, silentWAV()} }
+
 // postAlbumTracks 以前端 AlbumTrackUploadForm 的表单形状调用 POST /api/albums/upload-tracks
-func postAlbumTracks(t *testing.T, h *APIHandler, files ...string) *httptest.ResponseRecorder {
+func postAlbumTracks(t *testing.T, h *APIHandler, files ...uploadFile) *httptest.ResponseRecorder {
 	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	form.WriteField("albumId", "7")
-	for _, name := range files {
-		part, err := form.CreateFormFile("files", name)
+	for _, file := range files {
+		part, err := form.CreateFormFile("files", file.name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		part.Write([]byte("not really mp3"))
+		part.Write(file.content)
 	}
 	form.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/albums/upload-tracks", &body)
@@ -270,7 +306,7 @@ func TestAlbumUploadFailsWhenNoTrackCouldBeProcessed(t *testing.T) {
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
 	h := NewAPIHandler(tracks, nil, albums, sp, &config.Config{})
 
-	rec := postAlbumTracks(t, h, "a.mp3", "b.mp3")
+	rec := postAlbumTracks(t, h, audioFile("a.wav"), audioFile("b.wav"))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("全部处理失败应回 500，实际 %d：%s", rec.Code, rec.Body)
 	}
@@ -287,7 +323,7 @@ func TestAlbumUploadSkipsFileWhoseTrackCannotBeSaved(t *testing.T) {
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
 	h := NewAPIHandler(tracks, nil, albums, sp, &config.Config{})
 
-	rec := postAlbumTracks(t, h, "good.mp3", "bad.mp3")
+	rec := postAlbumTracks(t, h, audioFile("good.wav"), audioFile("bad.wav"))
 	waitStreamDone(t, sp, 42)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("部分文件失败应回 200，实际 %d：%s", rec.Code, rec.Body)

@@ -23,10 +23,11 @@ func Require(t *testing.T) string {
 	return path
 }
 
-// SineWave 在测试的临时目录里生成一段 seconds 秒、440Hz 的双声道 wav，返回文件路径。
-func SineWave(t *testing.T, ffmpegPath string, seconds int) string {
+// SineWave 在测试的临时目录里生成一段 seconds 秒、440Hz 的双声道音频，返回文件路径。
+// ext 决定格式（".wav"、".mp3"、".flac"、".aac"、".m4a"……），由 ffmpeg 按扩展名选封装与编码。
+func SineWave(t *testing.T, ffmpegPath string, seconds int, ext string) string {
 	t.Helper()
-	input := filepath.Join(t.TempDir(), "sine.wav")
+	input := filepath.Join(t.TempDir(), "sine"+ext)
 	src := fmt.Sprintf("sine=frequency=440:duration=%d", seconds)
 	if out, err := exec.Command(ffmpegPath, "-v", "error", "-f", "lavfi", "-i", src, "-ac", "2", input).CombinedOutput(); err != nil {
 		t.Fatalf("生成测试音频失败: %v\n%s", err, out)

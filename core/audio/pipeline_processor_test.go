@@ -29,7 +29,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 
 	p := NewPipelineProcessor(NewFFmpegProcessor(ffmpegPath), cfg, 8)
 	tempDir := filepath.Join(t.TempDir(), "out")
-	result, err := p.ProcessWithPipeline(context.Background(), key, testffmpeg.SineWave(t, ffmpegPath, 30), tempDir)
+	result, err := p.ProcessWithPipeline(context.Background(), key, testffmpeg.SineWave(t, ffmpegPath, 30, ".wav"), tempDir)
 	if err != nil {
 		t.Fatalf("ProcessWithPipeline: %v", err)
 	}

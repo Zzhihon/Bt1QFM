@@ -157,7 +157,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 	defer upstream.Close()
 
 	env := newStreamTestEnv(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil })
-	audioFile = testffmpeg.SineWave(t, env.ffmpeg, 12)
+	audioFile = testffmpeg.SineWave(t, env.ffmpeg, 12, ".wav")
 	id := uniqueID("9")
 	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
 

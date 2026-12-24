@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -65,6 +66,12 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	}
 	userID := caller.UserID
 
+	release, ok := acquireUploadSlot(w)
+	if !ok {
+		return
+	}
+	defer release()
+
 	// 解析multipart表单
 	err := r.ParseMultipartForm(uploadFormMemory)
 	if err != nil {
@@ -88,18 +95,28 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	// 一个文件失败只记这一首、接着处理其余的：原来打不开文件或建曲目失败就直接回 500，
 	// 同一请求里已处理好的曲目不再加进专辑，只留在曲库里
 	var trackIDs []int64
-	failed := 0
+	failed, rejected := 0, 0
 	for _, fileHeader := range files {
 		trackID, err := h.addUploadedAlbumTrack(userID, album, fileHeader)
-		if err != nil {
+		var rejection uploadRejection
+		switch {
+		case errors.As(err, &rejection):
+			logger.Warn("拒绝上传到专辑的文件", logger.String("file", fileHeader.Filename), logger.String("problem", string(rejection)))
+			failed++
+			rejected++
+		case err != nil:
 			logger.Error("上传到专辑的文件处理失败", logger.String("file", fileHeader.Filename), logger.Int64("albumId", albumID), logger.ErrorField(err))
 			failed++
-			continue
+		default:
+			trackIDs = append(trackIDs, trackID)
 		}
-		trackIDs = append(trackIDs, trackID)
 	}
 
 	// 一首都没处理成：原来照样回 200 “Tracks uploaded successfully”、count 为 0，前端提示上传成功
+	if len(trackIDs) == 0 && rejected == len(files) {
+		http.Error(w, "None of the files is a supported audio file (MP3, WAV, FLAC, AAC, M4A, at most 100 MB each)", http.StatusBadRequest)
+		return
+	}
 	if len(trackIDs) == 0 {
 		http.Error(w, "Failed to process audio files", http.StatusInternalServerError)
 		return
@@ -121,14 +138,27 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 	})
 }
 
+// uploadRejection 是不合上传规则（audioUploadProblem）的文件被拒的原因
+type uploadRejection string
+
+func (r uploadRejection) Error() string { return string(r) }
+
 // addUploadedAlbumTrack 为上传到专辑的一个文件建曲目（标题取文件名，歌手、专辑取专辑的），
-// 在 handler 返回前交给流处理器（multipart 的文件随后被删除）。交给流处理器失败的曲目已被 startTrackStream 删除
+// 在 handler 返回前交给流处理器（multipart 的文件随后被删除）。不合上传规则时返回 uploadRejection、不建曲目；
+// 交给流处理器失败的曲目已被 startTrackStream 删除
 func (h *APIHandler) addUploadedAlbumTrack(userID int64, album *model.Album, fileHeader *multipart.FileHeader) (int64, error) {
 	file, err := fileHeader.Open()
 	if err != nil {
 		return 0, fmt.Errorf("open upload: %w", err)
 	}
 	defer file.Close()
+	problem, err := audioUploadProblem(file, fileHeader.Size)
+	if err != nil {
+		return 0, fmt.Errorf("read upload: %w", err)
+	}
+	if problem != "" {
+		return 0, uploadRejection(problem)
+	}
 
 	trackID, err := h.trackRepo.CreateTrack(&model.Track{
 		UserID: userID,
