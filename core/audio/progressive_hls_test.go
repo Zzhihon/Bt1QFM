@@ -63,9 +63,6 @@ func TestProgressivePlaylistTypeAndEndList(t *testing.T) {
 	if !strings.Contains(done, "#EXTINF:4.000000,\n/streams/7/segment_000.ts\n#EXTINF:2.500000,\n/streams/7/segment_001.ts\n") {
 		t.Fatalf("分片时长错误：\n%s", done)
 	}
-	if s.IsProcessing() {
-		t.Fatal("转码完成后的状态错误")
-	}
 }
 
 // 转码中至少要 2 个连续分片才开始播放；转码完成后哪怕只有 1 个分片（短音频）也可以播放。

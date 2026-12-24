@@ -43,8 +43,8 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 	}
 
 	state := GetProgressiveHLSManager().GetState(key)
-	if state == nil || state.IsProcessing() {
-		t.Fatal("流水线结束后状态应为已完成")
+	if state == nil || !strings.HasSuffix(state.GenerateM3U8(), "#EXT-X-ENDLIST\n") {
+		t.Fatal("流水线结束后状态应为已完成（播放列表以 ENDLIST 结尾）")
 	}
 	if got := state.GetCompletedSegmentCount(); got != len(files) {
 		t.Fatalf("连续可播放分片 %d != 磁盘分片数 %d", got, len(files))

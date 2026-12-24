@@ -154,13 +154,6 @@ func (s *ProgressiveHLSState) GenerateM3U8() string {
 	return b.String()
 }
 
-// IsProcessing 检查是否正在处理中
-func (s *ProgressiveHLSState) IsProcessing() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return !s.complete
-}
-
 // minimumLocked 返回开始播放所需的最少连续分片数：转码完成后短音频只有 1 个分片也能播放
 func (s *ProgressiveHLSState) minimumLocked() int {
 	if s.complete {

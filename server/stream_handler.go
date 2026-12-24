@@ -50,7 +50,7 @@ func (h *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 尝试直接获取已存在的文件
 	data, contentType, err := h.streamProcessor.StreamGet(req.key, req.fileName)
 	if err == nil {
-		writeStream(w, data, contentType, true)
+		writeStream(w, req.fileName, data, contentType)
 		return
 	}
 
@@ -80,7 +80,7 @@ func (h *StreamHandler) handleProcessingStream(w http.ResponseWriter, r *http.Re
 func (h *StreamHandler) handleSegmentRequest(w http.ResponseWriter, r *http.Request, req *streamRequest) {
 	data, contentType := h.waitForSegment(r.Context(), req, 3*time.Second)
 	if data != nil {
-		writeStream(w, data, contentType, true)
+		writeStream(w, req.fileName, data, contentType)
 		return
 	}
 	if r.Context().Err() != nil {
@@ -175,26 +175,28 @@ func (h *StreamHandler) serveStored(w http.ResponseWriter, req *streamRequest) b
 	if err != nil {
 		return false
 	}
-	writeStream(w, data, contentType, true)
+	writeStream(w, req.fileName, data, contentType)
 	return true
 }
 
-// writeStream 写回流文件。immutable 为 true 表示内容不会再变（已完成的分片与播放列表），允许浏览器与 CDN 长期缓存；
-// 仍在增长的渐进式播放列表必须每次重新获取。
-func writeStream(w http.ResponseWriter, data []byte, contentType string, immutable bool) {
+// writeStream 写回流里的文件 fileName。分片写成后内容不再变，允许浏览器与 CDN 长期缓存。
+// 播放列表一律每次重新获取（只有几 KB）：仍在增长的渐进式播放列表自不必说；本地临时目录里的播放列表也不一定是最终的——
+// 转码中途失败时它没有结尾，分片上传失败时 MinIO 里没有它，两种情况都要等临时目录清理后由下一次请求重新处理。
+// 原来从存储读到的播放列表一律缓存一年，浏览器之后不再请求它，重新处理就触发不了
+func writeStream(w http.ResponseWriter, fileName string, data []byte, contentType string) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if immutable {
-		w.Header().Set("Cache-Control", "public, max-age=31536000")
-	} else {
+	if fileName == model.StreamPlaylistName {
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=31536000")
 	}
 	if _, err := w.Write(data); err != nil {
 		logger.Error("写入响应失败", logger.ErrorField(err))
 	}
 }
 
-// writeProgressivePlaylist 写回按已完成分片生成的播放列表；处理结束后它与最终播放列表一致，才可长期缓存
+// writeProgressivePlaylist 写回按已完成分片生成的播放列表
 func writeProgressivePlaylist(w http.ResponseWriter, hlsState *audio.ProgressiveHLSState) {
-	writeStream(w, []byte(hlsState.GenerateM3U8()), "application/vnd.apple.mpegurl", !hlsState.IsProcessing())
+	writeStream(w, model.StreamPlaylistName, []byte(hlsState.GenerateM3U8()), "application/vnd.apple.mpegurl")
 }

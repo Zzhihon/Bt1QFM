@@ -4848,3 +4848,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 原有的 netease 测试（业务码 -460 的批量详情回 500、歌词失败保持结构）不改照样通过。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
+
+## 批次 144：播放列表不再长期缓存（T-REL-35）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，已核对代码）：`StreamHandler` 从存储读到的文件一律 `Cache-Control: public, max-age=31536000`，播放列表也不例外。`StreamGet` 的第一级是本地临时目录，那里的播放列表不一定是最终的：
+- 转码中途失败（ffmpeg 出错、超过处理时限）时，临时目录里留着没有 `#EXT-X-ENDLIST` 的播放列表；
+- 转完但有分片上传失败时，`persistPlaylist` 按不变式不把播放列表存进 MinIO，临时目录里却有完整的一份。
+两种情况都靠临时目录 15 分钟后清理、下一次请求重新处理来自愈；可浏览器已把播放列表缓存一年，hls.js 不再请求它，重新处理触发不了。
+
+**改动**：
+- `writeStream(w, fileName, data, contentType)` 按文件名决定缓存：播放列表一律 `no-cache, no-store, must-revalidate`，分片照旧长期缓存。播放列表只有几 KB，代价是每次播放多一次小请求。
+- 删掉 `immutable` 参数：原来四个调用方三个写死 `true`，渐进式播放列表按“处理是否结束”算，现在都按文件名。`ProgressiveHLSState.IsProcessing` 随之没有调用方（archtest 指出），删掉；两个测试改为看播放列表是否以 `ENDLIST` 结尾。
+
+**测试**：`TestStoredStreamFilesAreServedImmutable` 改为 `TestStoredStreamFileHeaders`：临时目录里的播放列表应为 `no-cache`，分片仍为一年。原测试把播放列表缓存一年当成契约锁住了。
+- 换回旧的 `stream_handler.go` 复跑失败：播放列表的 `Cache-Control` 为 `public, max-age=31536000`。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。

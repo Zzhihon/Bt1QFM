@@ -100,17 +100,19 @@ func TestStreamPathTraversalIsRejected(t *testing.T) {
 	}
 }
 
-// 已完成的流文件按扩展名给 Content-Type，允许跨域，内容不会再变所以长期缓存。
-func TestStoredStreamFilesAreServedImmutable(t *testing.T) {
+// 流文件按扩展名给 Content-Type，允许跨域。分片长期缓存；播放列表每次重新获取：
+// 这里读到的是本地临时目录里的播放列表，转码中途失败时留下的也是这样一份（没有结尾），
+// 原来按一年缓存，浏览器之后不再请求它，临时目录清理后的重新处理触发不了
+func TestStoredStreamFileHeaders(t *testing.T) {
 	env := newStreamTestEnv(t, nil)
 	id := uniqueID("7")
 	dir := filepath.Join(env.staticDir, "transcode", filepath.FromSlash(model.StreamKey{ID: id}.Dir())) // 本地分片目录，StreamGet 先读这里
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string]string{
-		"playlist.m3u8":  "application/vnd.apple.mpegurl",
-		"segment_000.ts": "video/MP2T",
+	files := map[string]struct{ contentType, cacheControl string }{
+		"playlist.m3u8":  {"application/vnd.apple.mpegurl", "no-cache, no-store, must-revalidate"},
+		"segment_000.ts": {"video/MP2T", "public, max-age=31536000"},
 	}
 	for name := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("content of "+name), 0644); err != nil {
@@ -118,15 +120,15 @@ func TestStoredStreamFilesAreServedImmutable(t *testing.T) {
 		}
 	}
 
-	for name, contentType := range files {
+	for name, want := range files {
 		resp, body := env.get(t, "/streams/"+id+"/"+name)
 		if resp.StatusCode != http.StatusOK || string(body) != "content of "+name {
 			t.Fatalf("GET %s = %d %q", name, resp.StatusCode, body)
 		}
 		for header, want := range map[string]string{
-			"Content-Type":                contentType,
+			"Content-Type":                want.contentType,
 			"Access-Control-Allow-Origin": "*",
-			"Cache-Control":               "public, max-age=31536000",
+			"Cache-Control":               want.cacheControl,
 		} {
 			if got := resp.Header.Get(header); got != want {
 				t.Errorf("GET %s %s = %q, want %q", name, header, got, want)
