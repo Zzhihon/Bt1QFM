@@ -2640,3 +2640,65 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **未验证**：
 - 从往返缓存恢复时的整页重新加载。
 - 真实后端的 401：e2e 的 401 来自夹具服务器的替身。
+
+## 批次 65：测试辅助函数收进 internal/test*，core/audio 的测试改连真实 Redis（2026-12-24）
+
+**问题**（T-TOOL-04，P3）：
+- 三个测试辅助函数各有两份：
+  - `requireFFmpeg`、`sineWave`：`core/audio/pipeline_processor_test.go` 与 `server/stream_handler_test.go`；
+  - `useUnreachableRedis`：`server/stream_handler_test.go` 与 `core/room/preheat_test.go`。
+- 副本的注释都写着"测试辅助无法跨包共享，放进非测试代码会被 make go-dead 判为不可达"。但批次 57 起 `internal/test*` 就是测试支撑包，`go-dead` 和 archtest 都不把它算作生产代码。
+- 副本已经各改各的：`requireFFmpeg` 一份用 `skipUnlessCI`，一份自己判 `CI`，报错文字也不同。
+- `core/audio` 的 `useRedis` 未设置 `TEST_REDIS_ADDR` 时悄悄退回不可达地址，与 ADR 0001 第 4 条不一致。ADR 0001 的约定是先用 `TEST_REDIS_ADDR`，否则在本机起 redis-server，都没有才 Skip。结果两头都有空白：
+  - 本机（有 redis-server）跑不到 Redis 这一级。批次 63 的 Redis 键变异只有在设置了 `TEST_REDIS_ADDR` 时才抓得住。
+  - CI（有 Redis）里"同号两路流"的读取全落在 Redis，跑不到 MinIO 这一级。
+
+**改动**：
+- 新包 `internal/testffmpeg`：
+  - `Require(t)` 返回 ffmpeg 路径。缺 ffmpeg 或 ffprobe 时，本机跳过，CI 中失败。
+  - `SineWave(t, ffmpegPath, seconds)` 生成测试音频。
+- `internal/testredis`：
+  - 新增 `Unreachable(t, &client)`：让缓存操作都在 200ms 内失败、不重试。给不依赖 Redis 的测试用，它们不必为此启动 Redis，本机没有 Redis 也不会跳过。
+  - 与 `Use` 共用"换上、结束时关闭并恢复"的 `swap`。
+- 调用方改为使用这两个包，三组副本删除：
+  - `core/audio` 的 `useRedis` 删除，改用 `testredis.Use`；
+  - 只剩 MinIO 一处使用的 `skipUnlessCI` 内联到 `startMinIO`。
+- "同号两路流"的用例（`TestLocalAndNeteaseStreamsWithSameIDStaySeparate`）删掉临时目录后先从 Redis 读，再用 `testredis.Unreachable` 断开 Redis 从 MinIO 读，两级都要按来源区分。
+- archtest：
+  - 新规则 `TestRedisClientsCreatedInOnePlace`：Redis 客户端只在 `cache/redis.go`（生产）与 `internal/testredis`（测试）里创建。
+  - 新规则 `TestTestHelpersNotCopiedAcrossPackages`：不同包的测试文件里不许有同名的未导出函数，共用的放进 `internal/test*`。
+  - `packageRefs` 由导入路径推断包名时原来用 `path.Base`，`github.com/go-redis/redis/v8` 被当成包 `v8`，带主版本后缀的导入一律认不出。改为按 goimports 的约定推断：去掉 `/vN`、`go-` 前缀，截到第一个非标识符字符。现有规则只看模块内路径与 `net/http`，结果不变。
+
+**验证"本机跑不到 Redis、CI 跑不到 MinIO"这两个空白已经补上**（变异在 `/private/tmp/bt1q/mut/b65-tree` 副本里做）：
+- Redis 键不分来源（`segmentCacheKey` 只用裸 ID）：本机未设置 `TEST_REDIS_ADDR`，被新测试抓住。改动前在本机存活。
+- MinIO 读取路径不分来源（`StreamGet` 第三级固定读网易云路径）：被新测试抓住，报"从 MinIO 读到的 …/playlist.m3u8 播放列表应引用它自己的分片"。改动前的测试在 CI 的配置下（真实 Redis，`TEST_REDIS_ADDR=127.0.0.1:6391`）存活。
+- `testffmpeg.Require`：`PATH` 里只留 go 时，本机两个用例 `SKIP`（"未安装 ffmpeg"）；加 `CI=1` 时两个用例 `FAIL`（"CI 中缺少 ffmpeg……"）。
+- 两条新 archtest 规则放到改动前的测试文件上：报出 3 处 `redis.NewClient` 与 3 组同名辅助函数，共 6 处。把包名推断改回 `path.Base` 后，Redis 那条规则通过，说明不修这一处这条规则等于没有。
+- `core/audio`、`server`、`core/room` 的用例在本机全部真正执行，没有 `SKIP`。
+
+**独立审查**：没有阻塞合入的问题，以下几处已在本批修复：
+- **缺 Redis 时 CI 会悄悄跳过测试（应修）**：
+  - 原因：`core/audio` 的 5 个流水线测试改用 `testredis.Use` 后多依赖了一个 Redis。`Use` 在没有 Redis 时直接 `Skip`，不看 `CI`。
+  - 后果：CI 删掉 Redis 服务、runner 上又没有 redis-server 时，这 5 个测试会全部跳过，包结果仍是 `ok`。改动前它们照常运行。同一批测试缺 ffmpeg 或 minio 时在 CI 中会失败。
+  - 处理："本机缺依赖跳过、CI 中失败"原来在 `testffmpeg`、`startMinIO` 里各写一份，现在收为 `internal/testenv.SkipUnlessCI`，`testredis.Use` 也改用它。ADR 0001 第 4 条已补上这一句。
+  - 验证：`CI=1`，没有 `TEST_REDIS_ADDR`，`PATH` 里没有 redis-server 时，`TestPipelinePersistsCompleteStream` 报 FAIL；去掉 `CI` 后报 SKIP。
+- **从 Redis 读的那一步证明不了读的是 Redis**：Redis 未命中时会落到 MinIO，"播放列表根本没写进 Redis"这种错误抓不到。处理：读之前先断言两路流的播放列表都已在 Redis 里。
+- **MinIO 那一步有竞态窗口**：在测试中途把客户端换成不可达的，从 MinIO 读到后起的回填 goroutine 可能晚于测试结束才执行，这时 `cache.RedisClient` 已被还原（最坏情况是 nil）。处理：
+  - 不再换客户端，改为用真实客户端删掉 Redis 里的两份播放列表再读；
+  - 然后等回填写回 Redis，既锁住回填行为，也保证后台写入在测试结束前完成；
+  - `-race -count=8` 通过。
+- **其他**：
+  - `packageRefs` 的文档注释被插进来的 `assumedPackageName` 占走了，已移回；
+  - Redis 规则补上 `NewRing`，以及 v9 的模块路径 `github.com/redis/go-redis`；
+  - `Makefile` 与 archtest 注释里列举的"（testredis、testrepo）"改为不列举。
+- **已知漏报**：重复辅助函数的规则只按函数名比对。`core/room` 的 `waitIdle` 与 `core/audio` 的 `waitUntilIdle` 是近似副本，但超时一个 5 秒、一个 2 分钟，各有理由，保留。
+
+**变异**（修复后重跑，4 个全部抓住）：
+- Redis 键不分来源：报"网易云歌曲还没处理过，不应读到播放列表"；
+- MinIO 读取路径不分来源：报"从 MinIO 读到的……应引用它自己的分片"；
+- 播放列表不写进 Redis：报"……的播放列表应已写进 Redis"；
+- MinIO 命中后不回填：报"……后应回填 Redis"。
+
+两条 archtest 规则用改动前的测试文件重跑，仍报出 6 处。
+
+**验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 61/61。审查前也跑过一次，同样退出码 0，e2e 61/61。

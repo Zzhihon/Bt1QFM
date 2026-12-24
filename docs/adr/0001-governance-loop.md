@@ -17,7 +17,8 @@
 3. **每批改动闭环**：扫描 → 方案对比 → 行为基线/测试 → 完整迁移 → 删除旧实现 → 复审 → 验证 → 防回归约束 → 记录。
    记录写在 `docs/governance/PROGRESS.md`，待办与待确认事项写在 `docs/governance/TASKS.md`。
 4. **真实依赖测试**：需要 Redis 的测试优先使用 `TEST_REDIS_ADDR`，否则自动启动本机 `redis-server`，
-   都没有则 `Skip` 并写明原因，不用假 mock 冒充通过。
+   都没有则 `Skip` 并写明原因，不用假 mock 冒充通过。CI 中（设置了 `CI`）缺少依赖则失败而不是跳过（`internal/testenv.SkipUnlessCI`，批次 65），
+   ffmpeg、minio 等其他外部依赖同样如此。
 5. **需要产品决策或破坏性迁移的事项**只记录到 `TASKS.md` 的"待确认"区，不擅自实施。
 
 ## 后果

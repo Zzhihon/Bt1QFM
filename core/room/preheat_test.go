@@ -13,8 +13,6 @@ import (
 	"Bt1QFM/internal/testredis"
 	"Bt1QFM/internal/testrepo"
 	"Bt1QFM/model"
-
-	"github.com/go-redis/redis/v8"
 )
 
 // 预热的是前端真正会切到的那一首：规则必须与 PlayerContext.handleRoomStep 一致。
@@ -102,7 +100,7 @@ func TestNearEnd(t *testing.T) {
 // 用真实的 StreamProcessor：上游地址请求被记录下来并返回错误，处理随即结束。
 // 本地歌曲不预热；同一首歌只预热一次；正被点播处理时不算预热过，之后的上报还能再试。
 func TestPreheatStartsEachNeteaseSongOnce(t *testing.T) {
-	useUnreachableRedis(t)
+	testredis.Unreachable(t, &cache.RedisClient)
 	requested := make(chan string, 8)
 	release := make(chan struct{})
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(songID string) (string, error) {
@@ -146,7 +144,7 @@ func TestPreheatStartsEachNeteaseSongOnce(t *testing.T) {
 
 // 当前歌还在转码时不预热：浏览器报的时长只是已转好的分片之和，看起来总是"快放完了"
 func TestShouldPreheatWaitsForCurrentSongTranscode(t *testing.T) {
-	useUnreachableRedis(t)
+	testredis.Unreachable(t, &cache.RedisClient)
 	release := make(chan struct{})
 	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(string) (string, error) {
 		<-release
@@ -201,15 +199,4 @@ func waitIdle(t *testing.T, sp *audio.StreamProcessor, songID string) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// 与 server/stream_handler_test.go 中的同名函数相同：测试辅助无法跨包共享，放进非测试代码会被 make go-dead 判为不可达。
-func useUnreachableRedis(t *testing.T) {
-	t.Helper()
-	prev := cache.RedisClient
-	cache.RedisClient = redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
-	t.Cleanup(func() {
-		cache.RedisClient.Close()
-		cache.RedisClient = prev
-	})
 }

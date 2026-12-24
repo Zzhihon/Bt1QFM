@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,50 +17,15 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/core/audio"
+	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
-
-	"github.com/go-redis/redis/v8"
 )
 
 // 流 HTTP 接口的契约：前端（hls.js 与 playTrack 的 HEAD 探测）依赖这里的状态码、Content-Type 与缓存头。
 //
 // 只用真实 ffmpeg；MinIO 不初始化（流水线照常转码，分片从临时目录读取，只是不持久化），
-// Redis 指向不可达地址（缓存失败只记日志）。下面三个辅助函数与 core/audio 测试里的同名函数相同：
-// 测试辅助无法跨包共享——放进非测试代码会被 make go-dead 判为不可达。
-
-func requireFFmpeg(t *testing.T) string {
-	t.Helper()
-	for _, bin := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			if os.Getenv("CI") != "" {
-				t.Fatalf("CI 中缺少 %s：流接口测试会被悄悄关掉", bin)
-			}
-			t.Skipf("未安装 %s", bin)
-		}
-	}
-	path, _ := exec.LookPath("ffmpeg")
-	return path
-}
-
-func useUnreachableRedis(t *testing.T) {
-	t.Helper()
-	prev := cache.RedisClient
-	cache.RedisClient = redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
-	t.Cleanup(func() {
-		cache.RedisClient.Close()
-		cache.RedisClient = prev
-	})
-}
-
-func sineWave(t *testing.T, ffmpegPath string, seconds int) string {
-	t.Helper()
-	input := filepath.Join(t.TempDir(), "sine.wav")
-	src := fmt.Sprintf("sine=frequency=440:duration=%d", seconds)
-	if out, err := exec.Command(ffmpegPath, "-v", "error", "-f", "lavfi", "-i", src, "-ac", "2", input).CombinedOutput(); err != nil {
-		t.Fatalf("生成测试音频失败: %v\n%s", err, out)
-	}
-	return input
-}
+// Redis 指向不可达地址（缓存失败只记日志）。
 
 type streamTestEnv struct {
 	server    *httptest.Server
@@ -71,8 +35,8 @@ type streamTestEnv struct {
 
 func newStreamTestEnv(t *testing.T, songURL audio.SongURLProvider) *streamTestEnv {
 	t.Helper()
-	ffmpegPath := requireFFmpeg(t)
-	useUnreachableRedis(t)
+	ffmpegPath := testffmpeg.Require(t)
+	testredis.Unreachable(t, &cache.RedisClient)
 	cfg := &config.Config{FFmpegPath: ffmpegPath, StaticDir: t.TempDir()}
 	srv := httptest.NewServer(NewStreamHandler(audio.NewStreamProcessor(cfg, songURL)))
 	t.Cleanup(srv.Close)
@@ -172,7 +136,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 	defer upstream.Close()
 
 	env := newStreamTestEnv(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil })
-	audioFile = sineWave(t, env.ffmpeg, 12)
+	audioFile = testffmpeg.SineWave(t, env.ffmpeg, 12)
 	id := uniqueID("9")
 	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
 

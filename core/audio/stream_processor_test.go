@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"Bt1QFM/cache"
 	"Bt1QFM/config"
+	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
 )
 
@@ -35,8 +39,8 @@ func (s *gatedAudioServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newTestStreamProcessor(t *testing.T, songURL SongURLProvider) *StreamProcessor {
 	t.Helper()
-	ffmpegPath := requireFFmpeg(t)
-	useRedis(t)
+	ffmpegPath := testffmpeg.Require(t)
+	testredis.Use(t, &cache.RedisClient)
 	cfg := useMinIO(t)
 	cfg.FFmpegPath = ffmpegPath
 	cfg.StaticDir = t.TempDir()
@@ -65,7 +69,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 		urlCalls.Add(1)
 		return srv.URL + "/song.wav", nil
 	})
-	cdn.audio = sineWave(t, sp.cfg.FFmpegPath, 10)
+	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 10)
 
 	// 每次运行用新 ID：TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	songID := fmt.Sprintf("start-netease-%d", time.Now().UnixNano())
@@ -233,11 +237,11 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 	srv := httptest.NewServer(cdn)
 	defer srv.Close()
 	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.wav", nil })
-	cdn.audio = sineWave(t, sp.cfg.FFmpegPath, 6)
+	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6)
 
 	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	local, netease := model.LocalStream(trackID), model.NeteaseStream(trackID)
-	upload := sineWave(t, sp.cfg.FFmpegPath, 6) // StartLocal 处理完会删掉输入文件
+	upload := testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6) // StartLocal 处理完会删掉输入文件
 	if err := sp.StartLocal(trackID, upload); err != nil {
 		t.Fatal(err)
 	}
@@ -254,19 +258,54 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 	}
 	waitUntilIdle(t, sp, netease)
 
-	// 删掉本地分片目录，从 Redis（CI 设置了 TEST_REDIS_ADDR）或 MinIO 读：这两级同样要按来源区分
-	for _, key := range []model.StreamKey{local, netease} {
+	// 删掉本地分片目录，先从 Redis 读，再删掉 Redis 里的播放列表从 MinIO 读：这两级同样要按来源区分
+	streams := []model.StreamKey{local, netease}
+	for _, key := range streams {
 		if err := os.RemoveAll(sp.tempDir(key)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, key := range []model.StreamKey{local, netease} {
-		data, _, err := sp.StreamGet(key, model.StreamPlaylistName)
+	cachedPlaylist := func(key model.StreamKey) []byte {
+		t.Helper()
+		data, err := cache.GetSegmentCache(segmentCacheKey(key, model.StreamPlaylistName))
 		if err != nil {
-			t.Fatalf("%s 的播放列表: %v", key.PlaylistURL(), err)
+			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), key.BaseURL()+"segment_") {
-			t.Fatalf("%s 的播放列表应引用它自己的分片：\n%s", key.PlaylistURL(), data)
+		return data
+	}
+	readOwnPlaylists := func(level string) {
+		t.Helper()
+		for _, key := range streams {
+			data, _, err := sp.StreamGet(key, model.StreamPlaylistName)
+			if err != nil {
+				t.Fatalf("从 %s 读 %s 的播放列表: %v", level, key.PlaylistURL(), err)
+			}
+			if !strings.Contains(string(data), key.BaseURL()+"segment_") {
+				t.Fatalf("从 %s 读到的 %s 播放列表应引用它自己的分片：\n%s", level, key.PlaylistURL(), data)
+			}
+		}
+	}
+	for _, key := range streams {
+		if len(cachedPlaylist(key)) == 0 {
+			t.Fatalf("%s 的播放列表应已写进 Redis", key.PlaylistURL())
+		}
+	}
+	readOwnPlaylists("Redis")
+
+	for _, key := range streams {
+		if err := cache.RedisClient.Del(context.Background(), segmentCacheKey(key, model.StreamPlaylistName)).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readOwnPlaylists("MinIO")
+	// 从 MinIO 读到后会异步回填 Redis。等回填写完再结束，免得后台的写入落在测试换回 Redis 客户端之后
+	deadline := time.Now().Add(5 * time.Second)
+	for _, key := range streams {
+		for len(cachedPlaylist(key)) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("从 MinIO 读到 %s 的播放列表后应回填 Redis", key.PlaylistURL())
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 }

@@ -2,7 +2,6 @@ package audio
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,30 +14,17 @@ import (
 
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
+	"Bt1QFM/internal/testenv"
+	"Bt1QFM/internal/testffmpeg"
+	"Bt1QFM/internal/testredis"
 	"Bt1QFM/model"
 	"Bt1QFM/storage"
 
 	"github.com/fsnotify/fsnotify"
-	"github.com/go-redis/redis/v8"
 	"github.com/minio/minio-go/v7"
 )
 
 const testBucket = "bt1qfm-test"
-
-// useRedis 让分片缓存指向 TEST_REDIS_ADDR；未设置时指向一个不可达地址，模拟 Redis 故障（只记日志，不影响流水线）。
-func useRedis(t *testing.T) {
-	t.Helper()
-	addr := os.Getenv("TEST_REDIS_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:1"
-	}
-	prev := cache.RedisClient
-	cache.RedisClient = redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
-	t.Cleanup(func() {
-		cache.RedisClient.Close()
-		cache.RedisClient = prev
-	})
-}
 
 // useMinIO 连接真实的 MinIO：优先用 TEST_MINIO_ENDPOINT，否则用本机 minio 二进制在临时目录起一个；都没有就跳过。
 func useMinIO(t *testing.T) *config.Config {
@@ -66,7 +52,7 @@ func startMinIO(t *testing.T) (endpoint, user, pass string) {
 	t.Helper()
 	bin, err := exec.LookPath("minio")
 	if err != nil {
-		skipUnlessCI(t, "未设置 TEST_MINIO_ENDPOINT，且未安装 minio")
+		testenv.SkipUnlessCI(t, "未设置 TEST_MINIO_ENDPOINT，且未安装 minio")
 	}
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -103,15 +89,6 @@ func startMinIO(t *testing.T) (endpoint, user, pass string) {
 	}
 }
 
-// skipUnlessCI 本地缺少媒体依赖时跳过；CI 中缺失说明流水线测试被悄悄关掉了，必须失败。
-func skipUnlessCI(t *testing.T, reason string) {
-	t.Helper()
-	if os.Getenv("CI") != "" {
-		t.Fatal(reason)
-	}
-	t.Skip(reason)
-}
-
 func readObject(t *testing.T, key string) ([]byte, bool) {
 	t.Helper()
 	obj, err := storage.GetMinioClient().GetObject(context.Background(), testBucket, key, minio.GetObjectOptions{})
@@ -129,33 +106,11 @@ func readObject(t *testing.T, key string) ([]byte, bool) {
 	return data, true
 }
 
-func sineWave(t *testing.T, ffmpegPath string, seconds int) string {
-	t.Helper()
-	input := filepath.Join(t.TempDir(), "sine.wav")
-	src := fmt.Sprintf("sine=frequency=440:duration=%d", seconds)
-	if out, err := exec.Command(ffmpegPath, "-v", "error", "-f", "lavfi", "-i", src, "-ac", "2", input).CombinedOutput(); err != nil {
-		t.Fatalf("生成测试音频失败: %v\n%s", err, out)
-	}
-	return input
-}
-
-func requireFFmpeg(t *testing.T) string {
-	t.Helper()
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		skipUnlessCI(t, "未安装 ffmpeg")
-	}
-	if _, err := exec.LookPath("ffprobe"); err != nil {
-		skipUnlessCI(t, "未安装 ffprobe")
-	}
-	return ffmpegPath
-}
-
 // 真实 ffmpeg + 真实 MinIO 跑完整流水线：30 秒正弦波 → 4 秒分片，8 个 worker 并发。
 // 锁定：每个分片都被登记且连续；全部分片与最终播放列表都持久化到 MinIO，播放列表引用的分片都存在且字节完整。
 func TestPipelinePersistsCompleteStream(t *testing.T) {
-	ffmpegPath := requireFFmpeg(t)
-	useRedis(t)
+	ffmpegPath := testffmpeg.Require(t)
+	testredis.Use(t, &cache.RedisClient)
 	cfg := useMinIO(t)
 
 	key := model.StreamKey{ID: "pipeline-test", Netease: true}
@@ -163,7 +118,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 
 	p := NewPipelineProcessor(NewFFmpegProcessor(ffmpegPath), cfg, 8)
 	tempDir := filepath.Join(t.TempDir(), "out")
-	result, err := p.ProcessWithPipeline(context.Background(), key, sineWave(t, ffmpegPath, 30), tempDir)
+	result, err := p.ProcessWithPipeline(context.Background(), key, testffmpeg.SineWave(t, ffmpegPath, 30), tempDir)
 	if err != nil {
 		t.Fatalf("ProcessWithPipeline: %v", err)
 	}
@@ -214,7 +169,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 
 // 有分片没进 MinIO 时不能保存播放列表：缺播放列表会触发重新处理自愈，指向缺失分片的播放列表只会播放失败。
 func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
-	useRedis(t)
+	testredis.Use(t, &cache.RedisClient)
 	cfg := useMinIO(t)
 
 	tempDir := t.TempDir()

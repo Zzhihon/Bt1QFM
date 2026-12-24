@@ -21,7 +21,7 @@ go-fmt:
 	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # 不可达函数为零：删掉调用方时必须一并删掉被调用方。版本固定，与 go.mod 的 go 1.24 兼容。
-# 只统计从 main 可达的代码；internal/test*（testredis、testrepo）是只给测试导入的支撑包，不计入。
+# 只统计从 main 可达的代码；internal/test* 是只给测试导入的支撑包，不计入。
 DEADCODE := golang.org/x/tools/cmd/deadcode@v0.38.0
 go-dead:
 	@out=$$(GOTOOLCHAIN=local go run $(DEADCODE) ./... | grep -v '^internal/test'); if [ -n "$$out" ]; then echo "unreachable functions:"; echo "$$out"; exit 1; fi

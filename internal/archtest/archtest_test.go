@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const modulePath = "Bt1QFM"
@@ -171,7 +172,7 @@ func collectImports(t *testing.T, root string) map[string]map[string]bool {
 	return result
 }
 
-// isTestCode：测试文件与 internal/test* 下的测试支撑包（testredis、testrepo）不算生产代码，
+// isTestCode：测试文件与 internal/test* 下的测试支撑包不算生产代码，
 // 与 Makefile 的 go-dead 同一口径。生产代码导入这些包时 TestPackageLayering 报 "has no layer"，豁免不会漏进生产代码。
 func isTestCode(rel string) bool {
 	return strings.HasSuffix(rel, "_test.go") || strings.HasPrefix(rel, "internal/test")
@@ -242,6 +243,24 @@ func TestNoStringContextKeys(t *testing.T) {
 	})
 }
 
+// assumedPackageName 按 goimports 的约定由导入路径推断包名：去掉主版本后缀与 "go-" 前缀，截到第一个非标识符字符。
+// "github.com/go-redis/redis/v8" → redis，"github.com/minio/minio-go/v7" → minio。
+func assumedPackageName(importPath string) string {
+	base := path.Base(importPath)
+	if version, ok := strings.CutPrefix(base, "v"); ok && path.Dir(importPath) != "." {
+		if _, err := strconv.Atoi(version); err == nil {
+			base = path.Base(path.Dir(importPath))
+		}
+	}
+	base = strings.TrimPrefix(base, "go-")
+	if i := strings.IndexFunc(base, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}); i >= 0 {
+		base = base[:i]
+	}
+	return base
+}
+
 // packageRefs 对 file 里每处对包级标识符的引用调用 visit(导入路径, 标识符, 位置)。
 // 按导入路径而不是源码里的包名识别：别名导入（ne "Bt1QFM/core/netease"）照样识别，
 // 本包内不带包名的引用记为本包的路径。取函数值（mk := netease.NewClient）与调用一样算引用。
@@ -250,7 +269,7 @@ func packageRefs(rel string, file *ast.File, visit func(importPath, name string,
 	imports := map[string]string{} // 文件内使用的包名 -> 导入路径
 	for _, spec := range file.Imports {
 		importPath, _ := strconv.Unquote(spec.Path.Value)
-		name := path.Base(importPath)
+		name := assumedPackageName(importPath)
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
@@ -432,4 +451,66 @@ func TestStreamPathsBuiltOnlyByStreamKey(t *testing.T) {
 			return true
 		})
 	})
+}
+
+// TestRedisClientsCreatedInOnePlace：Redis 客户端只在 cache/redis.go（生产）与 internal/testredis（测试）里创建。
+// 测试要么用 testredis.Use 连真实 Redis，要么用 testredis.Unreachable 让缓存操作都失败（ADR 0001）；
+// 测试里自己拼一个客户端，就会再出现"未设置 TEST_REDIS_ADDR 时悄悄退回不可达地址"这类各写各的约定。
+func TestRedisClientsCreatedInOnePlace(t *testing.T) {
+	// 升级到 v9（模块改名为 github.com/redis/go-redis）后规则照样生效
+	isRedisClientPackage := func(importPath string) bool {
+		return strings.HasPrefix(importPath, "github.com/go-redis/redis") || strings.HasPrefix(importPath, "github.com/redis/go-redis")
+	}
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if rel == "cache/redis.go" || strings.HasPrefix(rel, "internal/testredis/") {
+			return
+		}
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if isRedisClientPackage(importPath) && (name == "NewRing" || strings.HasPrefix(name, "New") && strings.HasSuffix(name, "Client")) {
+				t.Errorf("%s: redis.%s; use cache.RedisClient, or testredis.Use / testredis.Unreachable in tests", fset.Position(pos), name)
+			}
+		})
+	})
+}
+
+// TestTestHelpersNotCopiedAcrossPackages：不同包的测试文件里不许出现同名的辅助函数。
+// 同名通常是复制来的，复制之后会各自改动（批次 65 收拢的 requireFFmpeg 两份已经不一样了）；
+// 多个包共用的测试辅助放进 internal/test* 下的测试支撑包，那里不算生产代码，make go-dead 也不检查。
+func TestTestHelpersNotCopiedAcrossPackages(t *testing.T) {
+	defined := map[string]map[string]token.Position{} // 函数名 -> 包目录 -> 第一次定义的位置
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasSuffix(rel, "_test.go") {
+			return
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || ast.IsExported(fn.Name.Name) || fn.Name.Name == "init" {
+				continue
+			}
+			dirs := defined[fn.Name.Name]
+			if dirs == nil {
+				dirs = map[string]token.Position{}
+				defined[fn.Name.Name] = dirs
+			}
+			if _, ok := dirs[path.Dir(rel)]; !ok {
+				dirs[path.Dir(rel)] = fset.Position(fn.Pos())
+			}
+		}
+	})
+	names := make([]string, 0, len(defined))
+	for name := range defined {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if len(defined[name]) < 2 {
+			continue
+		}
+		var places []string
+		for _, pos := range defined[name] {
+			places = append(places, pos.String())
+		}
+		sort.Strings(places)
+		t.Errorf("test helper %s is defined in several packages: %s; move it into an internal/test* package", name, strings.Join(places, ", "))
+	}
 }
