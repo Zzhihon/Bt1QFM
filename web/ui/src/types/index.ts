@@ -188,7 +188,6 @@ export interface UserRoomInfo {
 
 // 房间完整信息
 export interface RoomInfo extends Room {
-  ownerName: string;
   memberCount: number;
   members: RoomMemberOnline[];
 }

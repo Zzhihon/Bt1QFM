@@ -15,6 +15,9 @@ import (
 // Config stores the application configuration.
 // For V1, these are mostly hardcoded or have simple defaults.
 type Config struct {
+	// LogLevel 是服务端日志级别（LOG_LEVEL，默认 info）。原来写死为 debug：
+	// AI 回复流式输出的每一行、每个 HLS 请求都记一条，日志文件按 100 MB 滚动也很快写满
+	LogLevel       string
 	FFmpegPath     string
 	StaticDir      string // 本地临时文件的根目录：转码中与刚转完的 HLS 流在 <StaticDir>/transcode 下；/static/ 由 MinIO 提供，不读这里
 	WebAppDir      string // Path to the web application's UI files
@@ -99,6 +102,7 @@ func Load() *Config {
 	staticBase := "static"
 
 	return &Config{
+		LogLevel:       getEnv("LOG_LEVEL", "info"),
 		FFmpegPath:     ffmpegPath,
 		StaticDir:      staticBase,
 		WebAppDir:      filepath.Join("web", "ui"),

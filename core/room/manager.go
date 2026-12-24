@@ -234,7 +234,7 @@ func (m *RoomManager) GetRoom(ctx context.Context, roomID string) (*model.Room, 
 }
 
 // GetRoomInfo 获取房间完整信息
-func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string, ownerName string) (*model.RoomInfo, error) {
+func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string) (*model.RoomInfo, error) {
 	room, err := m.repo.GetByID(ctx, roomID)
 	if err != nil {
 		return nil, err
@@ -251,7 +251,6 @@ func (m *RoomManager) GetRoomInfo(ctx context.Context, roomID string, ownerName 
 
 	return &model.RoomInfo{
 		Room:        *room,
-		OwnerName:   ownerName,
 		MemberCount: len(members),
 		Members:     members,
 	}, nil

@@ -59,14 +59,16 @@ func (Room) TableName() string {
 
 // RoomMember 房间成员
 type RoomMember struct {
-	ID         int64      `json:"id" gorm:"primaryKey;autoIncrement"`
-	RoomID     string     `json:"roomId" gorm:"size:8;index;not null"`
-	UserID     int64      `json:"userId" gorm:"index;not null"`
-	Role       string     `json:"role" gorm:"size:20;default:'member'"` // RoomRoleOwner 或 RoomRoleMember
-	Mode       string     `json:"mode" gorm:"size:20;default:'chat'"`   // chat, listen
-	CanControl bool       `json:"canControl" gorm:"default:false"`      // 播放控制权限
-	JoinedAt   time.Time  `json:"joinedAt"`
-	LeftAt     *time.Time `json:"leftAt,omitempty"`
+	ID         int64     `json:"id" gorm:"primaryKey;autoIncrement"`
+	RoomID     string    `json:"roomId" gorm:"size:8;index;not null"`
+	UserID     int64     `json:"userId" gorm:"index;not null"`
+	Role       string    `json:"role" gorm:"size:20;default:'member'"` // RoomRoleOwner 或 RoomRoleMember
+	Mode       string    `json:"mode" gorm:"size:20;default:'chat'"`   // chat, listen
+	CanControl bool      `json:"canControl" gorm:"default:false"`      // 播放控制权限
+	JoinedAt   time.Time `json:"joinedAt"`
+	// LeftAt 现在不再写入（成员记录保留，见 T-SEC-D2），但最早的版本（b4753ec）离开房间时会写：
+	// 库里可能有 left_at 非空的旧记录，代表已经离开。成员查询都带 left_at IS NULL，不能删
+	LeftAt *time.Time `json:"leftAt,omitempty"`
 }
 
 // TableName 指定表名
@@ -117,10 +119,10 @@ type RoomPlaybackState struct {
 	SongChangedAt int64 `json:"songChangedAt,omitempty"`
 }
 
-// RoomInfo 房间完整信息（API 响应用）
+// RoomInfo 房间完整信息（API 响应用）。原来还有一个 ownerName，永远是空串，前端也不读，已删除；
+// 房主是谁看 ownerId 与 members 里的 role
 type RoomInfo struct {
 	Room
-	OwnerName   string             `json:"ownerName"`
 	MemberCount int                `json:"memberCount"`
 	Members     []RoomMemberOnline `json:"members,omitempty"`
 }

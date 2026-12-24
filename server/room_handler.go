@@ -152,7 +152,7 @@ func (h *RoomHandler) GetRoomHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	roomID := vars["room_id"]
 
-	roomInfo, err := h.manager.GetRoomInfo(ctx, roomID, "")
+	roomInfo, err := h.manager.GetRoomInfo(ctx, roomID)
 	if err != nil {
 		writeRoomError(w, err, "获取房间信息失败")
 		return

@@ -29,19 +29,9 @@ func newFallbackLogger() *zap.Logger {
 	return zap.New(core, zap.AddCaller(), zap.AddCallerSkip(1))
 }
 
-// LogLevel 定义日志级别
-type LogLevel string
-
-const (
-	DebugLevel LogLevel = "debug"
-	InfoLevel  LogLevel = "info"
-	WarnLevel  LogLevel = "warn"
-	ErrorLevel LogLevel = "error"
-)
-
 // Config 定义日志配置
 type Config struct {
-	Level      LogLevel
+	Level      string // debug、info、warn、error（zapcore.ParseLevel 认得的写法）；认不出时用 info 并记一条警告
 	OutputPath string
 	MaxSize    int
 	MaxBackups int
@@ -68,19 +58,9 @@ func customCallerEncoder(caller zapcore.EntryCaller, enc zapcore.PrimitiveArrayE
 // InitLogger 初始化日志系统
 func InitLogger(config Config) {
 	once.Do(func() {
-		// 设置日志级别
-		var level zapcore.Level
-		switch config.Level {
-		case DebugLevel:
-			level = zapcore.DebugLevel
-		case InfoLevel:
+		level, levelErr := zapcore.ParseLevel(config.Level)
+		if levelErr != nil {
 			level = zapcore.InfoLevel
-		case WarnLevel:
-			level = zapcore.WarnLevel
-		case ErrorLevel:
-			level = zapcore.ErrorLevel
-		default:
-			level = zapcore.DebugLevel // 默认使用 Debug 级别
 		}
 
 		// 配置编码器
@@ -147,6 +127,9 @@ func InitLogger(config Config) {
 			zap.AddStacktrace(zapcore.ErrorLevel), // 在错误级别添加堆栈跟踪
 			zap.Development(),                     // 开发模式，提供更多调试信息
 		)
+		if levelErr != nil {
+			globalLogger.Warn("日志级别认不出，使用 info", zap.String("level", config.Level))
+		}
 	})
 }
 

@@ -4442,3 +4442,25 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧代码复跑，两条都失败：一条等“停止播放”超时，另一条等“提示获取房间信息失败”超时。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 83/83。本批不改 Go。
+
+## 批次 128：删掉永远为空的 RoomInfo.ownerName；日志级别可配置，默认 info（2026-12-25）
+
+**逐项复核 T-DEAD-07**：
+- `RoomInfo.ownerName`：唯一的调用方 `GetRoomHandler` 传 `""`，前端没有地方读它。删掉这个字段、`GetRoomInfo` 的 `ownerName` 参数，以及前端 `RoomInfo` 类型里的这一项。房主由 `ownerId` 与成员的 `role` 表示。`UserRoomInfo.ownerName` 由 SQL 连表填写，保留。
+- `left_at`：经查要保留。最早的房间代码（`b4753ec`）离开房间时会写 `left_at`，库里可能有这样的旧记录，代表已经离开。查询里的 `left_at IS NULL` 是数据兼容需要的，在 `model.RoomMember.LeftAt` 上写明原因。
+- `netease_song` 的两种写法：复核时发现两处真问题，拆成 T-REL-32 单独做。
+  - `RecordSong` 先 UPDATE、改了 0 行再 INSERT。`updated_at` 只精确到秒，同一秒内重复写会撞主键。
+  - 加入歌单是先查后插，与后台写入并发时回 500。
+- 日志级别：`server.Start` 写死为 debug，AI 回复流式输出的每一行都记一条。
+
+**改动**：
+- `config.Config.LogLevel` 读 `LOG_LEVEL`，默认 `info`。`.env.example` 加了说明。
+- `logger.Config.Level` 改成字符串，用 `zapcore.ParseLevel` 解析。认不出的写法按 info 处理，并记一条警告；原来认不出时退回 debug。删掉不再使用的 `LogLevel` 类型与四个常量。
+- 行为变化：没设 `LOG_LEVEL` 的部署不再输出 debug 日志。排查问题时设 `LOG_LEVEL=debug`。
+
+**测试**：
+- 新增 `TestLogLevelComesFromConfig`，在子进程里初始化日志：info 不记 Debug，debug 都记，`verbose` 按 info 处理并警告。
+- 变异回放：认不出时退回 debug，测试失败。
+- `ownerName` 是纯删除。前端类型检查通过，e2e 替身里房间信息的 `ownerName` 一并删掉。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（Go 全套与前端全套，e2e 83/83）。

@@ -30,12 +30,12 @@ func Start() {
 
 	// 初始化日志系统
 	logger.InitLogger(logger.Config{
-		Level:      logger.DebugLevel, // 设置为 Debug 级别以显示所有日志
-		OutputPath: "logs/app.log",    // 日志文件路径
-		MaxSize:    100,               // 单个日志文件最大大小（MB）
-		MaxBackups: 10,                // 保留的旧日志文件数量
-		MaxAge:     30,                // 日志文件保留天数
-		Compress:   true,              // 压缩旧日志文件
+		Level:      cfg.LogLevel,   // LOG_LEVEL，默认 info
+		OutputPath: "logs/app.log", // 日志文件路径
+		MaxSize:    100,            // 单个日志文件最大大小（MB）
+		MaxBackups: 10,             // 保留的旧日志文件数量
+		MaxAge:     30,             // 日志文件保留天数
+		Compress:   true,           // 压缩旧日志文件
 	})
 
 	// 设置服务器超时

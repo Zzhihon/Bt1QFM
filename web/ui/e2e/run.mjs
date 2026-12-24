@@ -156,7 +156,7 @@ const roomResponses = ({ asOwner = true, roomPlaylist = ROOM_PLAYLIST } = {}) =>
   const ownerId = asOwner ? user.id : 2;
   return [
     { urlPattern: '*/api/rooms/join', body: { member: { id: 1, roomId: ROOM_ID, userId: user.id, role, mode: 'chat', canControl: asOwner, joinedAt: '' } } },
-    { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId, ownerName: asOwner ? user.username : 'owner', maxMembers: 10, status: 'active', members } },
+    { urlPattern: `*/api/rooms/${ROOM_ID}`, body: { id: ROOM_ID, name: 'e2e-room', ownerId, maxMembers: 10, status: 'active', members } },
     { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, body: roomPlaylist },
     { urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, body: [] },
     { urlPattern: '*/api/rooms/mode', body: {} },
@@ -1216,7 +1216,7 @@ const tests = [
       // 重连后取的成员快照：granted 之后我有切歌权限
       let granted = false;
       const owner = { userId: 2, username: 'owner', role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
-      const info = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: 2, ownerName: 'owner', maxMembers: 10, status: 'active',
+      const info = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: 2, maxMembers: 10, status: 'active',
         members: [owner, { userId: user.id, username: user.username, role: 'member', mode: 'listen', canControl: granted, joinedAt: 0 }] });
       const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false, responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: info }] });
       const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
@@ -1698,7 +1698,7 @@ const tests = [
       // 服务端以连着的 WebSocket 算在线：加入后、连接注册前取到的房间信息里还没有自己
       const me = { userId: user.id, username: user.username, role: 'owner', mode: 'listen', canControl: true, joinedAt: 0 };
       let roomCalls = 0;
-      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me] });
+      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me] });
       const page = await enterRoom(chrome, app, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room }] });
       await page.waitFor(`document.body.innerText.includes('0 人在线')`, '加入时的在线成员里还没有自己');
       const playlistLoads = () => page.requests.filter((r) => r.url.endsWith(`/api/rooms/${ROOM_ID}/playlist`)).length;
@@ -1732,7 +1732,7 @@ const tests = [
       const ghost = { userId: 7, username: 'ghost7', role: 'member', mode: 'chat', canControl: false, joinedAt: 1 };
       // 第二次取房间信息（连接注册好后的快照）晚 1.5 秒到；快照是服务端在请求到达时生成的：那时 ghost7 还在、dj 还没上线
       let roomCalls = 0;
-      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, ownerName: user.username, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me, ghost] });
+      const room = () => ({ id: ROOM_ID, name: 'e2e-room', ownerId: user.id, maxMembers: 10, status: 'active', members: roomCalls++ === 0 ? [] : [me, ghost] });
       const page = await enterRoom(chrome, app, {
         responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}`, body: room, delay: () => (roomCalls === 0 ? 0 : 1500) }],
       });

@@ -140,7 +140,7 @@ func (r *presenceRoom) join(userID int64) error {
 // online 返回 GET /api/rooms/{id} 里的在线成员，写成 "用户:角色" 的列表
 func (r *presenceRoom) online() string {
 	r.t.Helper()
-	info, err := r.m.GetRoomInfo(r.ctx, r.roomID, "")
+	info, err := r.m.GetRoomInfo(r.ctx, r.roomID)
 	if err != nil {
 		r.t.Fatal(err)
 	}
