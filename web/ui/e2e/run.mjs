@@ -444,6 +444,24 @@ const tests = [
     },
   },
   {
+    name: '公告管理页：接口失败时显示服务端给的原因（如“需要管理员权限”），不是 HTTP 状态码',
+    async run({ chrome, app }) {
+      const denied = { success: false, message: '需要管理员权限' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/announcements*', status: 403, body: denied }],
+        initScript: loggedIn(''),
+      });
+      await page.goto(`${app}${BASE}/announcements`);
+      await page.waitFor(`document.body.innerText.includes('需要管理员权限')`, '显示服务端给的原因').catch(async (error) => {
+        throw new Error(`${error.message}\n页面：${(await page.evaluate('document.body.innerText')).slice(0, 300)}`);
+      });
+      assert(!(await page.evaluate(`document.body.innerText.includes('HTTP 403')`)), '不应只显示 HTTP 状态码');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '主题：保存的主题按类名套用当前定义的颜色（旧版存下的颜色不再沿用），在设置页换主题后保存成旧版页面也能读的形状',
     async run({ chrome, app }) {
       // 旧版存的是整个主题对象；这里的颜色是过时的，应以当前定义为准

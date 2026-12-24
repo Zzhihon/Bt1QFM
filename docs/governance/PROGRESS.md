@@ -3804,3 +3804,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**（本机 macOS）：
 - 旧代码回放：用例放到旧的 `main.tsx`、`SettingsView.tsx`、`index.css` 上失败（“暗夜模式的背景应为当前定义的 #1A1A1A，实际 #123456”）。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 74/74。
+
+## 批次 100：公告接口只有一个 request()，失败时显示服务端给的原因（2026-12-24）
+
+**问题**（T-WEB-53 的一部分，P3，批次 79 之后的前端扫描发现，本批核实）：
+- `web/ui/src/api/announcement.ts` 的七个函数各写一遍 `fetch`：
+  - 六个在 `!response.ok` 时抛 `HTTP 403: Forbidden` 这样的错误，不读响应体；
+  - `updateAnnouncement` 另有一套，捕获错误后包成 `{success: false, message}` 返回。
+- 服务端（`server/announcement_handler.go`）失败时回的是 `{success: false, message: "需要管理员权限"}` 之类，公告管理页只能显示状态码。
+- `getUnreadAnnouncements` 在前端没有调用方。
+
+**改动**：
+- 一个 `request<T>(path, method, body?)`：先解析 JSON；状态码不是 2xx 或解析不出时，抛出服务端的 `message`，没有 `message` 时抛“公告接口请求失败：HTTP <码>”。各个接口都改成一行调用。
+- `updateAnnouncement` 改为与其余接口一样抛出错误。调用方原来就是把 `success: false` 转成 `throw`，页面上的表现不变。
+- 删掉前端的 `getUnreadAnnouncements`。服务端的 `/api/announcements/unread` 保留，可能有外部调用方，与 T-DEAD-04 一起确认。
+- 去掉 `credentials: 'include'` 和不带请求体时的 `Content-Type`：同源请求默认带 cookie，令牌由拦截器加。
+
+**测试**（e2e）：新增“公告管理页”用例：接口回 403 `{success: false, message: "需要管理员权限"}` 时，页面显示“需要管理员权限”，不只显示状态码。
+
+**验证**（本机 macOS）：
+- 旧代码回放：用例放到旧的 `announcement.ts` 上失败（等不到“需要管理员权限”）。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 75/75。
