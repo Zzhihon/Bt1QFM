@@ -3416,3 +3416,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
   - “songId 应带来源前缀，实际 186016”。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 69/69。
+
+## 批次 86：搜歌只请求上游一次，不再为每条结果取动态封面（2026-12-24）
+
+**问题**（T-PERF-11，P2，批次 79 之后的后端扫描发现，本批核实）：
+- `/api/netease/search` 拿到搜索结果后，为每条结果用站点账号各调用一次 `/song/dynamic/cover`（8 路并发），填进 `videoUrl`。
+- 房间加歌每次搜 20 条：一次搜索 = 1 次搜索 + 20 次动态封面。本批用旧代码实测为 `map[/search:1 /song/dynamic/cover:20]`，至少多 3 轮上游往返的延迟。
+- 前端从不读 `videoUrl`：BotView 抄进状态后没有任何地方用它。也不能用：`check-conventions` 规定播放元素只有 PlayerContext 的一个，不许渲染 `<video>`（T-WEB-07）。
+- 这是“压根没有存在的必要”的一段：每次搜歌都在消耗站点账号的上游配额与延迟，换来一个没人读的字段。
+
+**改动**：
+- `server/netease_handler.go`：删掉 `fillDynamicCovers`、`dynamicCoverConcurrency` 与 `searchSongItem` 的 `VideoURL`、从不赋值的 `URL`。两个字段都是 `omitempty`：没有动态封面的歌本来就不带它们，调用方必须已经能处理字段不存在。
+- `web/ui/src/components/views/BotView.tsx`：删掉 `videoUrl`。
+- 按需取动态封面的 `GET /api/netease/song/dynamic/cover` 暂时保留：仓库里没有调用方，删除与否要确认仓库外有没有调用方，并入 T-DEAD-04。以后真要做动态封面，按需请求单首也比搜索时全取合理。
+
+**测试**（`server/netease_handler_test.go`）：
+- 删掉检查动态封面并发与顺序的 `TestSearchFetchesDynamicCoversConcurrentlyAndKeepsOrder` 及其上游替身。
+- 新增 `TestSearchMakesOneUpstreamRequest`：搜 20 条只向上游请求 `/search` 一次，结果顺序不变。
+- `TestNeteaseRequestsUseTheRightIdentity` 原来靠搜索间接请求 `/song/dynamic/cover` 来检查它带站点账号，现在直接调用动态封面接口检查。
+
+**验证**（本机 macOS）：
+- 旧代码回放：新测试放到旧的 `netease_handler.go` 上失败（`map[/search:1 /song/dynamic/cover:20]`）。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 69/69。

@@ -25,7 +25,6 @@ interface NeteaseSong {
   album: string;
   duration: number;
   picUrl: string;
-  videoUrl?: string;
   addedToPlaylist: boolean;
   coverUrl?: string;
 }
@@ -151,7 +150,6 @@ const BotView: React.FC = () => {
             album: item.album || '',
             duration: detail?.durationMs || item.duration || 0,
             picUrl: item.picUrl || '',
-            videoUrl: item.videoUrl || '',
             coverUrl: detail?.coverArtPath || '',
             addedToPlaylist: false,
             source: 'netease'

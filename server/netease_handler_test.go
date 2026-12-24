@@ -10,90 +10,44 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"Bt1QFM/core/netease"
 )
 
-// coverUpstream 按网易云 API 代理的协议应答 /search 与 /song/dynamic/cover，
-// 每次封面请求固定耗时 delay，并记录同时在途的最大请求数。
-type coverUpstream struct {
-	songs    int
-	failID   int64
-	delay    time.Duration
-	inFlight atomic.Int32
-	peak     atomic.Int32
-}
-
-func (u *coverUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/search":
-		songs := make([]map[string]any, u.songs)
-		for i := range songs {
-			songs[i] = map[string]any{"id": i + 1, "name": fmt.Sprintf("song-%d", i+1)}
-		}
-		json.NewEncoder(w).Encode(map[string]any{"code": 200, "result": map[string]any{"songs": songs}})
-	case "/song/dynamic/cover":
-		n := u.inFlight.Add(1)
-		defer u.inFlight.Add(-1)
-		for {
-			p := u.peak.Load()
-			if n <= p || u.peak.CompareAndSwap(p, n) {
-				break
-			}
-		}
-		time.Sleep(u.delay)
-		id := r.URL.Query().Get("id")
-		if id == fmt.Sprint(u.failID) {
-			json.NewEncoder(w).Encode(map[string]any{"code": 404, "message": "no cover"})
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]any{"videoPlayUrl": "video-" + id}})
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func TestSearchFetchesDynamicCoversConcurrentlyAndKeepsOrder(t *testing.T) {
+// 搜索只向上游发一次 /search：原来还为每条结果各取一次动态封面（房间加歌搜 20 条就多 20 次上游请求），
+// 而前端从不读 videoUrl（也不许渲染 <video>）
+func TestSearchMakesOneUpstreamRequest(t *testing.T) {
 	const songs = 20
-	const delay = 100 * time.Millisecond
-	up := &coverUpstream{songs: songs, failID: 7, delay: delay}
-	srv := httptest.NewServer(up)
+	var requests sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := requests.LoadOrStore(r.URL.Path, new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
+		items := make([]map[string]any, songs)
+		for i := range items {
+			items[i] = map[string]any{"id": i + 1, "name": fmt.Sprintf("song-%d", i+1)}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "result": map[string]any{"songs": items}})
+	}))
 	defer srv.Close()
 
 	h := newNeteaseHandler(netease.NewClient(srv.URL, ""))
-	rec := httptest.NewRecorder()
-	start := time.Now()
-	h.search(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/netease/search?q=x&limit=%d", songs), nil))
-	elapsed := time.Since(start)
-
+	rec := serve(h.search, fmt.Sprintf("/api/netease/search?q=x&limit=%d", songs))
 	var resp searchResponse
-	if err := json.NewDecoder(strings.NewReader(rec.Body.String())).Decode(&resp); err != nil {
-		t.Fatalf("decode response: %v (body=%q)", err, rec.Body.String())
-	}
-	if !resp.Success || len(resp.Data) != songs {
-		t.Fatalf("success=%v len=%d, want success with %d items", resp.Success, len(resp.Data), songs)
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.Success || len(resp.Data) != songs {
+		t.Fatalf("应成功返回 %d 首，实际 %+v（%v，body=%q）", songs, resp, err, rec.Body.String())
 	}
 	for i, item := range resp.Data {
-		wantID := int64(i + 1)
-		if item.ID != wantID {
-			t.Fatalf("item %d has id %d: result order changed", i, item.ID)
-		}
-		want := fmt.Sprintf("video-%d", wantID)
-		if wantID == up.failID {
-			want = ""
-		}
-		if item.VideoURL != want {
-			t.Errorf("item %d videoUrl = %q, want %q", wantID, item.VideoURL, want)
+		if item.ID != int64(i+1) {
+			t.Fatalf("第 %d 首的 id 为 %d：结果顺序变了", i, item.ID)
 		}
 	}
-
-	if peak := up.peak.Load(); peak < 2 || peak > dynamicCoverConcurrency {
-		t.Errorf("peak in-flight cover requests = %d, want 2..%d", peak, dynamicCoverConcurrency)
-	}
-	// 串行需要 songs*delay = 2s；上限 8 并发时约 3 轮 = 300ms。
-	if serial := songs * delay; elapsed >= serial/2 {
-		t.Errorf("search took %v, serial fetch would take %v: covers are not fetched concurrently", elapsed, serial)
+	paths := map[string]int32{}
+	requests.Range(func(path, n any) bool {
+		paths[path.(string)] = n.(*atomic.Int32).Load()
+		return true
+	})
+	if !reflect.DeepEqual(paths, map[string]int32{"/search": 1}) {
+		t.Fatalf("搜索应只请求上游 /search 一次，实际 %v", paths)
 	}
 }
 
@@ -166,6 +120,7 @@ func TestNeteaseRequestsUseTheRightIdentity(t *testing.T) {
 		url     string
 	}{
 		{h.search, "/api/netease/search?q=a"},
+		{h.dynamicCover, "/api/netease/song/dynamic/cover?id=1"},
 		{h.songDetail, "/api/netease/song/detail?ids=1"},
 		{h.lyric, "/api/netease/lyric/new?id=1"},
 		{h.userPlaylists, "/api/netease/user/playlist?uid=1"},

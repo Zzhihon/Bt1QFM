@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	"Bt1QFM/core/netease"
 	"Bt1QFM/logger"
@@ -15,10 +14,6 @@ import (
 
 // maxSongDetailIDs 是 /api/netease/song/details 一次查询的歌曲数上限（前端按它分批）
 const maxSongDetailIDs = 100
-
-// dynamicCoverConcurrency 是单次搜索同时向上游请求动态封面的上限：
-// 足以把 20 条结果的等待从 20 个 RTT 压到 3 个，又不至于把上游代理打满。
-const dynamicCoverConcurrency = 8
 
 // neteaseHandler 把网易云客户端的查询结果写成 /api/netease/* 的响应；与代理通信只经由 netease.Client。
 type neteaseHandler struct {
@@ -42,9 +37,7 @@ type searchSongItem struct {
 	Artists  []string `json:"artists"`
 	Album    string   `json:"album"`
 	Duration int      `json:"duration"`
-	URL      string   `json:"url,omitempty"`
 	PicURL   string   `json:"picUrl,omitempty"`
-	VideoURL string   `json:"videoUrl,omitempty"` // 动态封面视频URL
 }
 
 // search 处理 GET /api/netease/search?q=|keywords=&limit=（默认 3 条，最多 50 条）
@@ -84,30 +77,7 @@ func (h *neteaseHandler) search(w http.ResponseWriter, r *http.Request) {
 			PicURL:   song.Album.PicURL,
 		}
 	}
-	h.fillDynamicCovers(items)
 	writeJSON(w, http.StatusOK, searchResponse{Success: true, Data: items})
-}
-
-// fillDynamicCovers 以有限并发为每首歌补上动态封面，结果顺序不变。
-// 动态封面只是锦上添花：单首失败只记日志，不影响整个搜索结果。
-func (h *neteaseHandler) fillDynamicCovers(items []searchSongItem) {
-	sem := make(chan struct{}, dynamicCoverConcurrency)
-	var wg sync.WaitGroup
-	for i := range items {
-		item := &items[i]
-		sem <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			videoURL, err := h.client.GetDynamicCover(strconv.FormatInt(item.ID, 10))
-			if err != nil {
-				logger.Warn("获取动态封面失败", logger.Int64("song_id", item.ID), logger.ErrorField(err))
-				return
-			}
-			item.VideoURL = videoURL
-		}()
-	}
-	wg.Wait()
 }
 
 // songDetail 处理 GET /api/netease/song/detail?ids=：只返回第一首；没有这首歌时为 200 且 success 为 false
