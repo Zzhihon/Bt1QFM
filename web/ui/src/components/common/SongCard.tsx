@@ -1,5 +1,5 @@
 import React from 'react';
-import { Music2, PlayCircle, Plus } from 'lucide-react';
+import { Music2, PauseCircle, PlayCircle, Plus } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { Track } from '../../types';
 import { sameStream } from '../../utils/stream';
@@ -40,6 +40,7 @@ const SongCard: React.FC<SongCardProps> = ({ song }) => {
   const track = songCardToTrack(song);
   const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
   const isCurrentTrack = sameStream(playerState.currentTrack, track);
+  const isPlaying = isCurrentTrack && playerState.isPlaying; // 点它会暂停：按钮如实显示成暂停
 
   const handlePlay = () => playOrToggle(track);
 
@@ -85,9 +86,9 @@ const SongCard: React.FC<SongCardProps> = ({ song }) => {
             handlePlay();
           }}
           className="p-1.5 rounded-full hover:bg-cyber-primary/20 text-cyber-primary transition-colors"
-          title="播放"
+          title={isPlaying ? '暂停' : '播放'}
         >
-          <PlayCircle className="w-5 h-5" />
+          {isPlaying ? <PauseCircle className="w-5 h-5" /> : <PlayCircle className="w-5 h-5" />}
         </button>
         <button
           onClick={(e) => {

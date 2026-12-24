@@ -190,12 +190,13 @@ async function enterRoom(chrome, app, { asOwner = true, saved, roomPlaylist, res
 
 const isChat = (path) => path.startsWith('/ws/chat');
 
-// 打开 Bot 页的聊天助手（聊天记录为空），等连上聊天 WebSocket
-async function openChat(chrome, app, openSockets) {
+// 打开 Bot 页的聊天助手（聊天记录为空），等连上聊天 WebSocket；saved 是打开前的个人播放状态（localStorage 里的 playerState）
+async function openChat(chrome, app, openSockets, { saved } = {}) {
+  const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
   const page = await chrome.newPage({
     blockedUrls,
     responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
-    initScript: loggedIn(),
+    initScript: loggedIn(seed),
   });
   await page.goto(`${app}${BASE}/bot`);
   const toggle = `document.querySelector('button[title="聊天助手"]')`;
@@ -2497,6 +2498,27 @@ const tests = [
     },
   },
   {
+    name: '聊天助手的歌曲卡片：是暂停中的当前歌时点播放继续，在放时按钮显示暂停、点它暂停',
+    async run({ chrome, app, wsSend, openSockets }) {
+      const current = { neteaseId: 2, title: 'room-netease', artist: 'e2e', position: 0 };
+      const saved = { currentTrack: current, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [current] };
+      const page = await openChat(chrome, app, openSockets, { saved });
+      const card = { id: '2', name: 'room-netease', artists: ['e2e'], album: 'e2e', duration: 30000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '就是这首-e2e' });
+      wsSend({ type: 'songs', songs: [card] });
+      wsSend({ type: 'end' });
+      const button = (title) => `document.querySelector('button[title="${title}"]')`;
+      await page.waitFor(`!!${button('播放')}`, '暂停中的当前歌，卡片按钮是播放');
+      await page.evaluate(`${button('播放')}.click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && !!${button('暂停')}`, '继续播放，卡片按钮变成暂停');
+      await page.evaluate(`${button('暂停')}.click()`);
+      await page.waitFor(`!${storedPlayer}.isPlaying && !!${button('播放')}`, '点暂停后停下，按钮变回播放');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '离开聊天助手后不再连回聊天 WebSocket',
     async run({ chrome, app, wsOpened, openSockets }) {
       const before = wsOpened.filter(isChat).length;
@@ -2895,7 +2917,7 @@ const tests = [
     },
   },
   {
-    name: 'Bot 页：加入播放列表经过服务端；已在列表里的歌按钮变为移除，点它从服务端移除；当前歌暂停时点播放继续播放',
+    name: 'Bot 页：加入播放列表经过服务端；已在列表里的歌按钮变为移除，点它从服务端移除；当前歌暂停时点播放继续播放，在放时按钮显示暂停、点它暂停',
     async run({ chrome, app }) {
       const search = { urlPattern: '*/api/netease/search*', body: { success: true, data: [{ id: 2, name: 'bot-song', artists: ['e2e'], album: 'e2e', duration: 30000 }] } };
       const openBotSearch = async (playlist, saved) => {
@@ -2941,6 +2963,10 @@ const tests = [
       const resuming = await openBotSearch([listed], saved);
       await resuming.evaluate(`document.querySelector('button[title="播放"]').click()`);
       await resuming.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === 'bot-song'`, '继续播放当前歌');
+      // 在放时点它会暂停：按钮如实显示成暂停（原来始终写着“播放”）
+      await resuming.waitFor(`!!document.querySelector('button[title="暂停"]')`, '在放时按钮显示暂停');
+      await resuming.evaluate(`document.querySelector('button[title="暂停"]').click()`);
+      await resuming.waitFor(`!${storedPlayer}.isPlaying && !!document.querySelector('button[title="播放"]')`, '点暂停后停下，按钮变回播放');
       assert(resuming.exceptions.length === 0, `页面异常：${resuming.exceptions.join('\n')}`);
       await resuming.close();
     },

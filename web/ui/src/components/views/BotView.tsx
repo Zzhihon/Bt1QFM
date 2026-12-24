@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { useToast } from '../../contexts/ToastContext';
 import type { Track } from '../../types';
-import { Music2, PlayCircle, Send, Bot, User, Hash, Plus, Check, Headphones, X, Type, MessageSquare } from 'lucide-react';
+import { Music2, PauseCircle, PlayCircle, Send, Bot, User, Hash, Plus, Check, Headphones, X, Type, MessageSquare } from 'lucide-react';
 import ChatChannel from '../chat/ChatChannel';
 import { getSongMeta } from '../../utils/songMeta';
 import { sameStream } from '../../utils/stream';
@@ -190,7 +190,7 @@ const BotView: React.FC = () => {
       currentTime: new Date().toISOString()
     });
 
-    // 已是播放器里的当前歌：与其他显示播放状态的地方一样（PlayerContext 的 playOrToggle），在放就暂停、暂停中就继续；
+    // 已是播放器里的当前歌：与曲库等处一样（PlayerContext 的 playOrToggle），在放就暂停、暂停中就继续，按钮也显示成对应的图标；
     // 不走下面的准备提示与聊天消息
     if (sameStream(playerState.currentTrack, songToTrack(song))) {
       togglePlayPause();
@@ -404,13 +404,20 @@ const BotView: React.FC = () => {
 
                                 {/* 操作按钮 - 手机端垂直布局 */}
                                 <div className="flex flex-col space-y-1">
-                                  <button
-                                    onClick={() => handlePlay(message.song!)}
-                                    className="p-1.5 md:p-2 rounded-full bg-cyber-primary hover:bg-cyber-hover-primary transition-all duration-200 hover:scale-105"
-                                    title="播放"
-                                  >
-                                    <PlayCircle className="h-3 w-3 md:h-4 md:w-4 text-cyber-bg" />
-                                  </button>
+                                  {(() => {
+                                    // 正在放的当前歌：点它会暂停，按钮显示成暂停
+                                    const playing = playerState.isPlaying && sameStream(playerState.currentTrack, songToTrack(message.song!));
+                                    const Icon = playing ? PauseCircle : PlayCircle;
+                                    return (
+                                      <button
+                                        onClick={() => handlePlay(message.song!)}
+                                        className="p-1.5 md:p-2 rounded-full bg-cyber-primary hover:bg-cyber-hover-primary transition-all duration-200 hover:scale-105"
+                                        title={playing ? '暂停' : '播放'}
+                                      >
+                                        <Icon className="h-3 w-3 md:h-4 md:w-4 text-cyber-bg" />
+                                      </button>
+                                    );
+                                  })()}
                                   {(() => {
                                     // 已在播放列表里时，这个按钮是"移除"
                                     const inPlaylist = playerState.playlist.some((item) => sameStream(item, songToTrack(message.song!)));

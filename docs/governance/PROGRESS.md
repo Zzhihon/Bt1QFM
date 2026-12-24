@@ -5204,3 +5204,16 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - T-WEB-85：房间聊天存不下时草稿丢失。
 
 另有一处注释错误（`core/room/manager.go` 说 ctx 随连接结束，实际传的是 `context.Background()`），下一批顺手改。
+
+## 批次 165：Bot 页与聊天助手的歌曲卡片，在放的当前歌显示暂停（T-WEB-84）（2026-12-25）
+
+**问题**（批次 151–162 的独立审查，已核对）：批次 159 让这两处点当前歌时在放与暂停之间切换（`playOrToggle`、`togglePlayPause`），但它们的按钮始终是播放图标、title“播放”。用户点“播放”，音乐停了。Bot 页原来在放时点它只提示“播放中...”，所以这里是回归。
+
+**改动**：`SongCard` 与 `BotView` 的歌曲按钮在“是当前歌且在放”时显示 `PauseCircle`，title“暂停”；其余情况仍是播放，与曲库卡片、`TrackListItem` 的写法一致。点击行为不变。
+
+**测试**：
+- e2e“Bot 页：……当前歌暂停时点播放继续播放”加了一段：继续播放后按钮是“暂停”，点它停下、按钮变回“播放”。
+- 新增 e2e“聊天助手的歌曲卡片：是暂停中的当前歌时点播放继续，在放时按钮显示暂停、点它暂停”。`openChat` 新增可选的 `saved`（打开前的个人播放状态）。
+- 换回旧的 `SongCard.tsx`、`BotView.tsx` 复跑，两条都失败：等待超时，看不到“暂停”按钮。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 105/105。这批只改前端，没有跑 go-check。
