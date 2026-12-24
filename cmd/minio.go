@@ -150,6 +150,9 @@ func writeTree(w io.Writer, objects []minio.ObjectInfo) {
 	for _, object := range sorted {
 		parts := strings.Split(object.Key, "/")
 		dirs, name := parts[:len(parts)-1], parts[len(parts)-1]
+		if name == "" {
+			continue // 目录占位对象（键以 / 结尾）：目录本身会随其中的对象打印，没有对象时不单独列出
+		}
 		same := 0
 		for same < len(dirs) && same < len(prev) && dirs[same] == prev[same] {
 			same++

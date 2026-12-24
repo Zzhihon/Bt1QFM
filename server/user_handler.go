@@ -127,7 +127,35 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	err := h.userRepo.UpdateUserProfile(caller.UserID, repository.ProfileUpdate{
+	// 只查改了的那一项：此前已经与别人撞上的老用户（见 identityTaken）只改手机号时不被挡住
+	current, err := h.userRepo.GetUserByID(caller.UserID)
+	if err != nil {
+		logger.Error("查询用户失败", logger.Int64("userID", caller.UserID), logger.ErrorField(err))
+		http.Error(w, "Failed to update user profile", http.StatusInternalServerError)
+		return
+	}
+	if current == nil {
+		http.Error(w, "User not found", http.StatusNotFound)
+		return
+	}
+	newUsername, newEmail := req.Username, req.Email
+	if newUsername == current.Username {
+		newUsername = ""
+	}
+	if newEmail == current.Email {
+		newEmail = ""
+	}
+	taken, err := identityTaken(h.userRepo, caller.UserID, newUsername, newEmail)
+	if err != nil {
+		logger.Error("查询用户失败", logger.Int64("userID", caller.UserID), logger.ErrorField(err))
+		http.Error(w, "Failed to update user profile", http.StatusInternalServerError)
+		return
+	}
+	if taken {
+		http.Error(w, "Username or email already exists", http.StatusConflict)
+		return
+	}
+	err = h.userRepo.UpdateUserProfile(caller.UserID, repository.ProfileUpdate{
 		Username:        req.Username,
 		Email:           req.Email,
 		Phone:           req.Phone,

@@ -710,25 +710,31 @@ func (c *Client) ReadPump(ctx context.Context, handler func(ctx context.Context,
 	}
 }
 
-// handle 把一条消息交给 handler。handler 里 panic 只让这一条失败：记日志、给发送者一条提示，连接照常。
-// ReadPump 跑在自己的协程里，没有 net/http 的 recover 兜底：原来一条消息的 panic 让整个进程退出，所有房间一起断开
+// handle 把一条消息交给 handler；handler 里 panic 只让这一条失败（见 recoverMessage），读循环照常继续
 func (c *Client) handle(ctx context.Context, handler func(ctx context.Context, client *Client, msg *WSMessage), msg *WSMessage) {
-	defer func() {
-		p := recover()
-		if p == nil {
-			return
+	defer recoverMessage(c.RoomID, c.UserID, string(msg.Type), func(notice NoticeData) {
+		if data, err := json.Marshal(noticeMessage(c.RoomID, c.UserID, notice)); err == nil {
+			c.trySend(data)
 		}
-		logger.Error("处理房间消息时 panic",
-			logger.String("room", c.RoomID),
-			logger.Int64("user", c.UserID),
-			logger.String("type", string(msg.Type)),
-			logger.Any("panic", p),
-			logger.String("stack", string(debug.Stack())))
-		if notice, err := json.Marshal(noticeMessage(c.RoomID, c.UserID, NoticeData{Content: "这条操作没有完成，请重试"})); err == nil {
-			c.trySend(notice)
-		}
-	}()
+	})
 	handler(ctx, c, msg)
+}
+
+// recoverMessage 由处理房间消息的协程 defer 调用（读循环里的每条消息、/netease 搜歌）：panic 时记日志，
+// 用 tell 告诉发起人这条操作没有完成，协程正常结束。这些协程没有 net/http 的 recover 兜底：
+// 原来一处 panic 让整个进程退出，所有房间一起断开
+func recoverMessage(roomID string, userID int64, what string, tell func(NoticeData)) {
+	p := recover()
+	if p == nil {
+		return
+	}
+	logger.Error("处理房间消息时 panic",
+		logger.String("room", roomID),
+		logger.Int64("user", userID),
+		logger.String("type", what),
+		logger.Any("panic", p),
+		logger.String("stack", string(debug.Stack())))
+	tell(NoticeData{Content: "这条操作没有完成，请重试"})
 }
 
 // replyPong 记录心跳并回复 pong（携带服务器时间，前端用于校准时钟）

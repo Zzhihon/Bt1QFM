@@ -10,12 +10,13 @@ import (
 	"Bt1QFM/core/auth"
 	"Bt1QFM/internal/testrepo"
 	"Bt1QFM/model"
+	"Bt1QFM/repository"
 )
 
-// 登录框里填的带 @ 时邮箱、用户名都试：注册不限制用户名里的字符，
+// 登录框里填的带 @ 时先按邮箱找，找不到再按用户名找：注册不限制用户名里的字符，
 // 原来带 @ 的一律只按邮箱查，用户名是 dj@night 的用户永远登录不了。
-// 有人的邮箱恰好等于别人的用户名时，谁的密码对上就是谁；两人密码相同时按邮箱（与原来一致）。
-// 原来按邮箱找到人就不再看用户名，用户名是 carol@example.com 的用户 3 用自己的密码也登录不了
+// 有人的邮箱恰好等于别人的用户名时（注册与改资料现在挡住这种情况，见 identityTaken）以邮箱为准：
+// 用另一位的密码也登不进另一位的账号。批次 178 曾改成谁的密码对上就是谁，攻击者能借此让受害人登进攻击者的账号
 func TestLoginAcceptsUsernameContainingAt(t *testing.T) {
 	hash, err := auth.HashPassword("pw")
 	if err != nil {
@@ -29,8 +30,6 @@ func TestLoginAcceptsUsernameContainingAt(t *testing.T) {
 	users.Put(model.User{ID: 1, Username: "dj@night", Email: "dj@example.com", PasswordHash: hash})
 	users.Put(model.User{ID: 2, Username: "carol", Email: "carol@example.com", PasswordHash: hash})
 	users.Put(model.User{ID: 3, Username: "carol@example.com", Email: "other@example.com", PasswordHash: hash3})
-	users.Put(model.User{ID: 4, Username: "dave@example.com", Email: "dave@elsewhere.com", PasswordHash: hash})
-	users.Put(model.User{ID: 5, Username: "eve", Email: "dave@example.com", PasswordHash: hash})
 	h := NewAuthHandler(users, auth.NewTokens("test-secret"))
 
 	login := func(name, password string) (int, int64) {
@@ -51,18 +50,67 @@ func TestLoginAcceptsUsernameContainingAt(t *testing.T) {
 		status   int
 		userID   int64
 	}{
-		{"dj@night", "pw", http.StatusOK, 1},           // 用户名带 @
-		{"dj@example.com", "pw", http.StatusOK, 1},     // 邮箱
-		{"carol", "pw", http.StatusOK, 2},              // 用户名
-		{"carol@example.com", "pw", http.StatusOK, 2},  // 既是 2 的邮箱又是 3 的用户名：2 的密码
-		{"carol@example.com", "pw3", http.StatusOK, 3}, // 3 的密码
-		{"carol@example.com", "nope", http.StatusUnauthorized, 0},
-		{"dave@example.com", "pw", http.StatusOK, 5}, // 既是 5 的邮箱又是 4 的用户名、密码相同：按邮箱
+		{"dj@night", "pw", http.StatusOK, 1},                     // 用户名带 @
+		{"dj@example.com", "pw", http.StatusOK, 1},               // 邮箱
+		{"carol", "pw", http.StatusOK, 2},                        // 用户名
+		{"carol@example.com", "pw", http.StatusOK, 2},            // 既是 2 的邮箱又是 3 的用户名：按邮箱
+		{"carol@example.com", "pw3", http.StatusUnauthorized, 0}, // 3 的密码也不行：不落到用户名
+		{"other@example.com", "pw3", http.StatusOK, 3},           // 3 用自己的邮箱登录
 		{"dj@night", "wrong", http.StatusUnauthorized, 0},
 		{"nobody@nowhere", "pw", http.StatusUnauthorized, 0},
 	} {
 		if status, id := login(c.name, c.password); status != c.status || id != c.userID {
 			t.Errorf("用 %s 登录：%d、用户 %d，want %d、用户 %d", c.name, status, id, c.status, c.userID)
 		}
+	}
+}
+
+// profileUpdates 记下改资料写进仓库的内容；读用户用 testrepo.Users
+type profileUpdates struct {
+	*testrepo.Users
+	updated []repository.ProfileUpdate
+}
+
+func (p *profileUpdates) UpdateUserProfile(_ int64, update repository.ProfileUpdate) error {
+	p.updated = append(p.updated, update)
+	return nil
+}
+
+// 注册与改资料挡住“同一个登录名对应两个账号”：用户名等于别人的邮箱、邮箱等于别人的用户名都回 409，不写库
+// （testrepo.Users 的 CreateUser 被调用即 panic）。改资料只查改了的那一项：此前已经撞上的老用户只改手机号照常保存。
+// 超过 72 字节的密码回 400：bcrypt 拒绝它，原来回 500
+func TestRegisterAndProfileRejectLoginNameOfAnotherUser(t *testing.T) {
+	users := &profileUpdates{Users: testrepo.NewUsers()}
+	users.Put(model.User{ID: 2, Username: "carol", Email: "carol@example.com"})
+	users.Put(model.User{ID: 3, Username: "carol@example.com", Email: "other@example.com"}) // 改动前留下的
+	authH := NewAuthHandler(users, auth.NewTokens("test-secret"))
+	userH := NewUserHandler(users)
+	call := func(handler http.HandlerFunc, userID int64, body string) int {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r = r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: userID}))
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w.Code
+	}
+
+	for _, c := range []struct {
+		name    string
+		handler http.HandlerFunc
+		userID  int64
+		body    string
+		status  int
+	}{
+		{"注册：用户名是别人的邮箱", authH.RegisterHandler, 0, `{"username":"carol@example.com","email":"x@example.com","password":"pw"}`, http.StatusConflict},
+		{"注册：邮箱是别人的用户名", authH.RegisterHandler, 0, `{"username":"x","email":"carol@example.com","password":"pw"}`, http.StatusConflict},
+		{"注册：密码超过 72 字节", authH.RegisterHandler, 0, `{"username":"x","email":"x@example.com","password":"` + strings.Repeat("p", 73) + `"}`, http.StatusBadRequest},
+		{"改资料：用户名改成别人的邮箱", userH.UpdateUserProfileHandler, 2, `{"username":"other@example.com","email":"carol@example.com"}`, http.StatusConflict},
+		{"改资料：老用户只改手机号", userH.UpdateUserProfileHandler, 3, `{"username":"carol@example.com","email":"other@example.com","phone":"123"}`, http.StatusOK},
+	} {
+		if status := call(c.handler, c.userID, c.body); status != c.status {
+			t.Errorf("%s：回 %d，want %d", c.name, status, c.status)
+		}
+	}
+	if len(users.updated) != 1 || users.updated[0].Phone != "123" {
+		t.Errorf("只有老用户改手机号那一次应写库，实际 %+v", users.updated)
 	}
 }

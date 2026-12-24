@@ -616,6 +616,8 @@ func (m *RoomManager) GetMessages(ctx context.Context, roomID string, limit, off
 
 // handleNeteaseSearch 处理 /netease 命令搜索歌曲
 func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, userID int64, username, keyword string) {
+	// 在 HandleMessage 另起的协程里跑，读循环的 recover 管不到这里
+	defer recoverMessage(roomID, userID, "netease_search", func(notice NoticeData) { m.notify(roomID, userID, notice) })
 	logger.Info("处理 /netease 搜索命令",
 		logger.String("roomId", roomID),
 		logger.Int64("userId", userID),

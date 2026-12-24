@@ -22,7 +22,10 @@ const tokenTTL = 7 * 24 * time.Hour
 // 只在未配置 JWT_SECRET 时为兼容已签发的 token 而保留，见 TASKS.md T-SEC-D1。
 const legacyInsecureSecret = "your-secret-key"
 
-// HashPassword generates a bcrypt hash of the password.
+// ErrPasswordTooLong 是 HashPassword 拒绝超过 72 字节的密码时返回的错误（bcrypt 只看前 72 字节）
+var ErrPasswordTooLong = bcrypt.ErrPasswordTooLong
+
+// HashPassword generates a bcrypt hash of the password. 超过 72 字节时返回包着 ErrPasswordTooLong 的错误
 func HashPassword(password string) (string, error) {
 	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {

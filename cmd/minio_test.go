@@ -19,7 +19,8 @@ func objectsWithKeys(keys ...string) []minio.ObjectInfo {
 // 直接放在 music/ 下的文件一个也不打印
 func TestWriteTreeShowsEveryObjectUnderItsDirectory(t *testing.T) {
 	var out strings.Builder
-	writeTree(&out, objectsWithKeys("music/b/2.mp3", "music/a.mp3", "music/b/1.mp3", "music/b.txt"))
+	// music/ 与 empty/ 是目录占位对象（键以 / 结尾）：不打印成没有名字的文件，空目录不单独列出
+	writeTree(&out, objectsWithKeys("music/b/2.mp3", "music/", "music/a.mp3", "music/b/1.mp3", "music/b.txt", "empty/"))
 
 	want := `
 目录结构:

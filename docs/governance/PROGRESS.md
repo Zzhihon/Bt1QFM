@@ -5611,3 +5611,40 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回上一版 `PlayerContext.tsx` 复跑：“有批量接口：……实际批量 []、逐首 [1,3]”，FAIL。后端的新测试用到新函数，旧代码上编译不过。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 111/111。
+
+## 批次 182：批次 174–180 独立审查的跟进（服务端）（2026-12-25）
+
+**审查结论**（后台子代理，在独立的临时 worktree 里跑）：
+- HEAD 上 `make go-check`、`make web-check web-e2e` 都退出 0，e2e 111/111。
+- 新增的测试换回改动前的代码全部失败。
+- 列出 2 个中等问题、3 个低等问题、2 个改动前就有的问题。这一批修服务端的，前端的见批次 183。
+
+**修了的**：
+- **登录的账号混淆**（中等，批次 178 引入）：
+  - 问题：“两个候选都试、谁的密码对上就是谁”让攻击者能把用户名注册成受害人的邮箱、配一个常见密码。受害人用自己的邮箱试错密码时，会登进攻击者的账号，页面上的用户名还正是自己的邮箱。
+  - 改为：`findLoginUser` 恢复以邮箱为准，从源头挡住这种情况。新增 `identityTaken`：注册与改资料时，用户名等于别人的邮箱、或邮箱等于别人的用户名，回 409“Username or email already exists”，与原有的重复提示一致。
+  - 改资料只查改了的那一项（先 `GetUserByID` 取当前值）：此前已经撞上的老用户只改手机号时不被挡住，他们可以用自己的邮箱登录。查不到当前用户回 404。
+- **`/netease` 搜歌的协程没有 recover**（中等，批次 180 只修了读循环）：`handleNeteaseSearch` 由 `go` 另起，读循环的 recover 管不到。把记日志加提示抽成 `recoverMessage(roomID, userID, what, tell)`，`Client.handle` 与 `handleNeteaseSearch` 都 `defer` 它。
+- **注册时密码超过 72 字节回 500**（改动前就有）：`auth.ErrPasswordTooLong`（即 `bcrypt.ErrPasswordTooLong`，x/crypto v0.38.0 里有）在注册时回 400。
+- **`minio -r` 把目录占位对象打印成没有名字的文件**（低）：键以 `/` 结尾的对象不单独打印，目录随其中的对象打印。
+
+**没改的，原因**：
+- **不带 `-p` 的 `minio` 递归列出整个桶、HLS 分片刷屏**：示例写的就是“列出所有文件”，原来只列顶层是 bug。要看一部分就加 `-p`。
+- **带 @ 的登录名 bcrypt 比较次数暴露同名用户名是否存在**：恢复以邮箱为准之后，邮箱命中时只比较一次，与原来一致。
+
+**测试**：
+- `TestLoginAcceptsUsernameContainingAt` 恢复以邮箱为准的期望：`carol@example.com` 配用户 3 的密码回 401，用户 3 用自己的邮箱登录成功。
+- 新增 `TestRegisterAndProfileRejectLoginNameOfAnotherUser`：
+  - 注册时用户名是别人的邮箱、邮箱是别人的用户名，回 409；
+  - 注册时密码 73 字节，回 400；
+  - 改资料把用户名改成别人的邮箱，回 409；
+  - 老用户只改手机号回 200，且只写了这一次库。
+- 新增 `TestRoomSearchPanicOnlyFailsThatSearch`：替身仓库存搜歌消息时 panic，发起人收到“这条操作没有完成”。
+- `TestWriteTreeShowsEveryObjectUnderItsDirectory` 加上两个目录占位对象。
+
+**复跑**：
+- 换回上一版 `manager.go`：测试进程以 `panic: 存消息时出了意外` 退出。
+- 换回上一版的两个 handler：登录失败在“用 carol@example.com 登录：200、用户 3，want 401”，注册冲突在仓库调用处 panic。
+- 换回上一版 `cmd/minio.go`：目录树测试 FAIL。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。

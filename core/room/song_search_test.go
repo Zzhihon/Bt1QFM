@@ -1,6 +1,7 @@
 package room
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"Bt1QFM/core/netease"
 	"Bt1QFM/model"
+	"Bt1QFM/repository"
 )
 
 // 聊天里的搜歌卡片：广播给房间的，与存进聊天记录、经历史消息接口返回的是同一形状（T-ROOM-10）。
@@ -111,5 +113,33 @@ func TestRoomSearchDoesNotBlockReadLoop(t *testing.T) {
 	release <- struct{}{} // 放行 /search
 	if msg := nextMessage(t, owner); msg.Type != MsgTypeSongSearch {
 		t.Fatalf("搜索结果仍应发到房间，实际 %+v", msg)
+	}
+}
+
+// panickyMessages 在存聊天消息时 panic，其余照常
+type panickyMessages struct{ repository.RoomRepository }
+
+func (panickyMessages) CreateMessage(context.Context, *model.RoomMessage) error {
+	panic("存消息时出了意外")
+}
+
+// /netease 搜歌在 HandleMessage 另起的协程里跑，读循环的 recover 管不到：这里 panic 也只让这次搜歌失败，
+// 发起人收到提示。原来 panic 一路向上，整个进程退出
+func TestRoomSearchPanicOnlyFailsThatSearch(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"code":200,"result":{"songs":[{"id":1,"name":"晴天","artists":[{"name":"周杰伦"}],"album":{"name":"叶惠美"}}]},"songs":[]}`))
+	}))
+	defer upstream.Close()
+
+	r := newPresenceRoom(t, 10)
+	r.m.neteaseClient = netease.NewClient(upstream.URL, "")
+	r.m.repo = panickyMessages{r.rooms}
+	owner := r.connect(1, "owner")
+	r.m.handleNeteaseSearch(r.ctx, r.roomID, 1, "owner", "晴天")
+
+	msg := nextMessage(t, owner)
+	var notice NoticeData
+	if msg.Type != MsgTypeNotice || json.Unmarshal(msg.Data, &notice) != nil || notice.Content != "这条操作没有完成，请重试" {
+		t.Fatalf("发起人应收到“这条操作没有完成”的提示，实际 %+v", msg)
 	}
 }
