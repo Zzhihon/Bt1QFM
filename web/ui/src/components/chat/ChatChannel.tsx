@@ -4,6 +4,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { Bot, User, Send, Trash2, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import SongCard, { SongCardData } from '../common/SongCard';
 import { getBackendUrl } from '../../utils/backend';
+import { closeQuietly } from '../../utils/socket';
 
 interface ChatMessage {
   id: number;
@@ -217,8 +218,9 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
+      // 先摘掉回调再关：close() 触发的 onclose 晚于这里执行，否则它会在卸载后按旧令牌重新连上
       if (wsRef.current) {
-        wsRef.current.close();
+        closeQuietly(wsRef.current);
         wsRef.current = null;
       }
       isConnectingRef.current = false;

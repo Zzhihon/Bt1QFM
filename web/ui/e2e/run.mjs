@@ -19,6 +19,7 @@
 // - 房间歌单以服务端发来的完整歌单为准，删歌带 songId；旧版后端的增量消息让前端重新取歌单（批次 48）
 // - 拖拽排序经过服务端，请求依次发出；下一首按来源与 ID 找当前歌；听歌模式下只有房主在歌结束时切歌（批次 49）
 // - 个人播放列表只有一份状态：听歌模式下面板不显示它，Bot 页照样按它判断歌在不在列表里，删歌不切房间的歌（批次 50）
+// - 房间连接意外断开后自动重连且只剩一条；被同一账号的新连接替换后不重连；离开聊天助手后不再连回（批次 53）
 // - HlsAttachment：从指定秒数起播；被取代的挂载作废（批次 21）
 //
 // 后端接口（/api/*）一律在浏览器里拦截：这里只验证前端自身的行为，不依赖后端是否在线。
@@ -817,6 +818,71 @@ const tests = [
     },
   },
   {
+    name: '房间连接意外断开：按退避自动重连，重连后只有一条连接',
+    async run({ chrome, app, wsMessages, wsOpened, closeSockets, openSockets }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const open = () => openSockets().filter(isRoom).length;
+      const opened = () => wsOpened.filter(isRoom).length;
+      await until(() => open() === 1, '进房后连着一条房间连接');
+      const before = opened();
+
+      closeSockets(isRoom, { abrupt: true });
+      // 首次重连在 1 秒（±10%）后
+      await until(() => opened() === before + 1 && open() === 1, '断开后自动重连', 5000);
+      await sleep(2500); // 重连上的连接不应再被断开重连
+      assert(opened() === before + 1 && open() === 1, `重连后应稳定在一条连接：新开 ${opened() - before} 条，现有 ${open()} 条`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '本页的房间连接被同一账号的新连接替换：不当作断线自动重连，提示在其他地方登录',
+    async run({ chrome, app, wsMessages, wsSend, wsOpened, closeSockets, openSockets }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const opened = () => wsOpened.filter(isRoom).length;
+      await until(() => openSockets().filter(isRoom).length === 1, '进房后连着一条房间连接');
+      const before = opened();
+
+      // 与后端 RoomHub.registerClient 相同：先通知被替换，再关闭连接
+      wsSend({ type: 'connection_state', data: { state: 'disconnected', reason: 'replaced_by_new_connection' } });
+      closeSockets(isRoom);
+      await page.waitFor(`document.body.innerText.includes('您在其他地方登录')`, '提示在其他地方登录');
+      await sleep(3000); // 首次重连在 1 秒后；两个标签页互相顶掉会在这里出现
+      assert(opened() === before, `被替换后又连回了房间：新开 ${opened() - before} 条`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '离开聊天助手后不再连回聊天 WebSocket',
+    async run({ chrome, app, fixtures, wsOpened, openSockets }) {
+      const isChat = (path) => path.startsWith('/ws/chat');
+      const before = wsOpened.filter(isChat).length;
+      const page = await chrome.newPage({
+        blockedUrls: [...blockedUrls, '*/config/env-config.js'], // 否则它会把 __ENV__ 覆盖回默认值
+        responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
+        initScript: `window.__ENV__ = { BACKEND_URL: '${fixtures}' };` + loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/bot`);
+      const toggle = `document.querySelector('button[title="聊天助手"]')`;
+      await page.waitFor(`!!${toggle}`, 'Bot 页渲染');
+      await page.evaluate(`${toggle}.click()`);
+      await until(() => openSockets().some(isChat), '连上聊天 WebSocket', 5000);
+
+      // 应用内切到曲库页，聊天助手随 Bot 页卸载
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Library').click()`);
+      await page.waitFor(`location.pathname === '${BASE}/music-library'`, '跳到曲库页');
+      await until(() => !openSockets().some(isChat), '断开聊天 WebSocket', 5000);
+      await sleep(4000); // 关闭触发的 onclose 曾在卸载之后执行，3 秒后按旧令牌重连
+      const opened = wsOpened.filter(isChat).length - before;
+      assert(opened === 1 && !openSockets().some(isChat), `离开后又连回了聊天：共连过 ${opened} 次，现有 ${openSockets().filter(isChat).length} 条`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '在房间里登出：断开房间连接，播放器恢复个人播放列表',
     async run({ chrome, app, wsMessages, openSockets }) {
       const personal = { ...LOCAL_LONG, position: 0 };
@@ -1448,7 +1514,17 @@ async function main() {
       const onwarn = (warning, warn) => warning.message.includes('empty chunk') || warn(warning);
       await build({ root: webDir, logLevel: 'error', build: { outDir, emptyOutDir: true, rollupOptions: { onwarn, ...(input && { input }) } } });
       const server = await preview({ root: webDir, logLevel: 'silent', build: { outDir }, preview: { host: '127.0.0.1', port: 0, proxy } });
-      cleanup.unshift(() => new Promise((r) => server.httpServer.close(r)));
+      // 代理的 WebSocket 由后端（夹具）先关闭时，代理不会结束浏览器一侧的连接（那一侧暂停读取，读不到 EOF），
+      // httpServer.close 会一直等它；关闭前先断开所有升级过的连接
+      const upgraded = new Set();
+      server.httpServer.on('upgrade', (req, socket) => {
+        upgraded.add(socket);
+        socket.on('close', () => upgraded.delete(socket));
+      });
+      cleanup.unshift(() => new Promise((r) => {
+        upgraded.forEach((socket) => socket.destroy());
+        server.httpServer.close(r);
+      }));
       return `http://127.0.0.1:${server.httpServer.address().port}`;
     };
     // 夹具服务器在两条路径上充当后端：/streams 的 HLS 文件与 /ws 的房间 WebSocket
@@ -1466,6 +1542,7 @@ async function main() {
       chrome, app, harness,
       fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays, fixtureStatuses: fixtureServer.statuses,
       wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send, openSockets: fixtureServer.openSockets,
+      wsOpened: fixtureServer.wsOpened, closeSockets: fixtureServer.closeSockets,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of selected) {

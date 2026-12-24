@@ -32,7 +32,10 @@ export function makeHlsFixtures(root, tracks) {
 // 要让它暂时打不开就在 statuses 里按路径登记状态码（都在用完后删除）。
 // requests 记录每个请求（含请求头），供测试断言。
 // 同时接受 WebSocket 升级（充当房间的 /ws/room/<id>），客户端发来的每条 JSON 消息记入 wsMessages；
-// send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）；openSockets() 列出仍连着的 WebSocket 的请求路径。
+// send(message) 向所有已连接的客户端推送一条 JSON 消息（充当后端广播）；openSockets() 列出仍连着的 WebSocket 的请求路径；
+// wsOpened 按顺序记录每次接受的 WebSocket 的请求路径；closeSockets(match, { abrupt }) 关闭路径匹配的连接：
+// abrupt 时直接断开 TCP（浏览器看到 1006，相当于网络中断、后端崩溃），否则先发不带状态码的关闭帧再断开
+// （浏览器看到 1005；与 gorilla 一样写完关闭帧就关闭连接，不等对方回关闭帧，只半关闭会让 preview 代理的连接一直挂着）。
 export function serveStatic(root) {
   const types = { '.m3u8': 'application/vnd.apple.mpegurl', '.ts': 'video/mp2t' };
   const requests = [];
@@ -68,8 +71,10 @@ export function serveStatic(root) {
   });
   const wsMessages = [];
   const sockets = new Set();
+  const wsOpened = [];
   server.on('upgrade', (req, socket) => {
     socket.wsPath = req.url;
+    wsOpened.push(req.url);
     acceptWebSocket(req, socket, sockets, (message) => wsMessages.push({ path: req.url, ...message }));
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({
@@ -80,6 +85,14 @@ export function serveStatic(root) {
     wsMessages,
     send: (message) => sockets.forEach((socket) => socket.write(textFrame(JSON.stringify(message)))),
     openSockets: () => [...sockets].map((socket) => socket.wsPath),
+    wsOpened,
+    closeSockets: (match, { abrupt = false } = {}) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => {
+      if (abrupt) {
+        socket.destroy();
+        return;
+      }
+      socket.write(Buffer.from([0x88, 0x00]), () => socket.destroy());
+    }),
     close: () => {
       sockets.forEach((s) => s.destroy());
       return new Promise((r) => server.close(r));

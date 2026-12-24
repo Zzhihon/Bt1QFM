@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
+import { closeQuietly } from '../utils/socket';
 import {
   Room,
   RoomMember,
@@ -112,6 +113,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const currentRoomIdRef = useRef<string | null>(null);
   const lastPongTimeRef = useRef<number>(Date.now());
   const isManualDisconnectRef = useRef(false); // 标记是否为手动断开（离开房间等）
+  // 当前连接断开的原因（服务端的 connection_state 通知或心跳超时），供 onclose 判断要不要重连。
+  // onclose 是建连时创建的闭包，读 disconnectReason 状态只能读到建连那一刻的值
+  const closeReasonRef = useRef<DisconnectReason | null>(null);
 
   // 清理函数
   const cleanup = useCallback(() => {
@@ -132,7 +136,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       countdownIntervalRef.current = null;
     }
     if (wsRef.current) {
-      wsRef.current.close();
+      closeQuietly(wsRef.current);
       wsRef.current = null;
     }
     setIsConnected(false);
@@ -342,6 +346,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             } else if (stateData.state === 'disconnected') {
               // 服务器主动断开连接
               const reason = stateData.reason as DisconnectReason || 'unknown';
+              closeReasonRef.current = reason;
               setDisconnectReason(reason);
 
               // 根据断线原因设置错误消息
@@ -412,10 +417,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const baseDelay = 1000;
     const maxDelay = 30000;
     const delay = Math.min(baseDelay * Math.pow(2, attempt), maxDelay);
-    // 添加随机抖动 (±20%)
+    // 添加随机抖动 (±10%)
     const jitter = delay * 0.2 * (Math.random() - 0.5);
     return Math.floor(delay + jitter);
   }, []);
+
+  // 重连定时器到点时调用最新的 connectWebSocket：attemptReconnect 只创建一次，直接引用会拿到首次渲染时的版本，
+  // 那时 AuthProvider 还没把登录态写进来（在 effect 里才写），一调用就返回，永远连不回去
+  const connectWebSocketRef = useRef<(roomId: string) => void>(() => {});
 
   // 尝试重连
   const attemptReconnect = useCallback((roomId: string, reason?: DisconnectReason) => {
@@ -429,7 +438,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (reason === 'replaced_by_new_connection') {
       console.log('被新连接替换，不进行重连');
       setConnectionStatus('disconnected');
-      setError('您在其他地方登录，当前连接已断开');
       return;
     }
 
@@ -482,7 +490,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     reconnectTimeoutRef.current = setTimeout(() => {
       if (currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
-        connectWebSocket(roomId);
+        connectWebSocketRef.current(roomId);
       }
     }, delay);
   }, [getReconnectDelay]);
@@ -509,11 +517,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       countdownIntervalRef.current = null;
     }
     if (wsRef.current) {
-      wsRef.current.close();
+      closeQuietly(wsRef.current);
       wsRef.current = null;
     }
 
     currentRoomIdRef.current = roomId;
+    closeReasonRef.current = null;
     isManualDisconnectRef.current = false;
     setConnectionStatus('connecting');
     setReconnectCountdown(null);
@@ -548,6 +557,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             const timeSinceLastPong = Date.now() - lastPongTimeRef.current;
             if (timeSinceLastPong > 30000) { // 30秒没收到 pong
               console.log('心跳超时，连接可能已断开，尝试重连...');
+              closeReasonRef.current = 'heartbeat_timeout';
               setDisconnectReason('heartbeat_timeout');
               if (wsRef.current) {
                 wsRef.current.close();
@@ -574,18 +584,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pongTimeoutRef.current = null;
       }
 
-      // 根据关闭码确定断线原因
-      let closeReason: DisconnectReason = disconnectReason || 'unknown';
-      if (event.code === 1000 || event.code === 1001) {
-        closeReason = 'manual_disconnect';
-      } else if (event.code === 1006) {
-        closeReason = closeReason || 'network_error';
-      }
-
-      // 非正常关闭且仍在当前房间时尝试重连
-      // 1000 = 正常关闭, 1001 = 页面离开
+      // 非正常关闭且仍在当前房间时尝试重连（1000 = 正常关闭, 1001 = 页面离开）；被替换等原因由 attemptReconnect 判断
       if (event.code !== 1000 && event.code !== 1001 && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
-        attemptReconnect(roomId, closeReason);
+        attemptReconnect(roomId, closeReasonRef.current ?? undefined);
       }
     };
 
@@ -594,6 +595,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // 错误后会触发 onclose，在 onclose 中处理重连
     };
   }, [currentUser, authToken, handleWSMessage, sendWSMessage, attemptReconnect]);
+  connectWebSocketRef.current = connectWebSocket;
 
   // 创建房间
   const createRoom = useCallback(async (name: string): Promise<Room | null> => {

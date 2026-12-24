@@ -1983,3 +1983,63 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 42/42 通过（与批次 51 在同一次运行里验证）。
 **未验证**：真实后端上房主转让、慢网络时的消息到达。
+
+## 批次 53：房间 WebSocket 断线后真正重连，被替换后不重连；聊天助手卸载后不再连回（2026-12-24）
+
+**问题**（T-WEB-30、T-WEB-31）：
+1. **房间断线后的自动重连从不生效**：`attemptReconnect` 的依赖只有 `getReconnectDelay`，整个生命周期只创建一次，定时器里调用的是首次渲染时的 `connectWebSocket`。那时 `AuthProvider` 还没把登录态写进来（在 effect 里才写），函数一进来就因为没有 `currentUser`、`authToken` 返回。界面停在"连接断开，1 秒后重连 (1/10)"，倒计时走完也连不回去。只有切回标签页、网络恢复这两个处理拿到的是最新的 `connectWebSocket`，才能连上。
+2. **修好第 1 条会暴露出另外两个问题**，原来被它掩盖：
+   - `onclose` 判断要不要重连时，读的是建连那一刻闭包里的 `disconnectReason` 状态（总是 null）。后端用同一账号的新连接替换旧连接时，先发 `connection_state`（`reason: replaced_by_new_connection`），再关闭旧连接。旧标签页把这次关闭当成意外断线去重连，又把新标签页顶掉，两个标签页会互相顶来顶去。
+   - 换新连接、离开房间时直接 `close()` 旧连接，旧连接的 `onclose` 要等关闭握手结束才异步触发。那时它会把连接标志改成未连接，清掉新连接的心跳定时器；如果房间号相同，还会发起重连，再把新连接换掉。
+3. **聊天助手卸载后会重新连上**：`ChatChannel` 卸载时 `close()`，`onclose` 在 cleanup 之后才执行，闭包里还拿着令牌，3 秒后重新连上。每进出一次 Bot 页的聊天助手就多一条连接；登出后也会按旧令牌一直重连。
+
+**改动**：
+- 新增 `web/ui/src/utils/socket.ts` 的 `closeQuietly(ws)`：主动关闭不再需要的连接时，先摘掉四个回调再关闭。需要 `onclose` 照常处理的关闭（心跳超时后主动断开以触发重连）仍然直接调用 `ws.close()`。
+- `RoomContext`：
+  - 重连定时器经 `connectWebSocketRef` 调用最新的 `connectWebSocket`；
+  - 断线原因记在 `closeReasonRef` 里。收到 `connection_state` 断开通知、心跳超时时写入，建新连接时清空，`onclose` 读它。`disconnectReason` 状态只用于显示。
+  - `cleanup`（离开、解散、登出、房间消失）与 `connectWebSocket` 换新连接时，都用 `closeQuietly` 关闭旧连接。
+- `ChatChannel`：卸载时用 `closeQuietly` 关闭。
+
+**e2e 夹具**（`web/ui/e2e/harness.mjs`、`run.mjs`）：
+- 夹具服务器新增 `wsOpened`，按顺序记录每次接受的 WebSocket 路径；
+- 新增 `closeSockets(match, { abrupt })`：`abrupt` 时直接断开 TCP，浏览器看到 1006；否则与 gorilla 一样先写不带状态码的关闭帧再关闭，浏览器看到 1005。
+- preview 服务器关闭前，先断开所有升级过的连接。代理的 WebSocket 由后端先关闭时，代理不会结束浏览器一侧的连接（那一侧暂停读取，读不到 EOF），`httpServer.close` 会一直等下去。第一版的"被替换"用例就卡在这里：用例本身通过了，整个进程却退不出。
+
+**测试**（e2e 新增 3 个）：
+- "房间连接意外断开：按退避自动重连，重连后只有一条连接"：直接断开房间连接，5 秒内要新开一条且只剩一条；再等 2.5 秒，仍然只新开过一条。HEAD 的前端失败：5 秒内没有重连。
+- "本页的房间连接被同一账号的新连接替换：不再重连，提示在其他地方登录"：与后端 `RoomHub.registerClient` 一样，先发被替换的通知再关闭连接。页面要提示"您在其他地方登录"，3 秒内不新开连接。HEAD 的前端能通过（它本来就连不回去）。这个用例防的是修好重连之后，两个标签页互相顶掉。
+- "离开聊天助手后不再连回聊天 WebSocket"：在 Bot 页打开聊天助手、连上 `/ws/chat` 后切到曲库页。连接要断开，4 秒内不再连回，前后只连过一次。HEAD 的前端失败：共连过 2 次。
+
+**变异**：
+- 被抓住：
+  - 重连定时器直接调用 `connectWebSocket`：5 秒内没有重连；
+  - `onclose` 读建连时的断线原因状态：被替换后又连回了房间；
+  - 收到被替换通知时不记下原因：同上；
+  - 聊天助手卸载时直接 `close()`：共连过 2 次。
+- 没被抓住：
+  - 换新连接时直接 `close()` 旧连接；
+  - 离开房间时直接 `close()`。
+  - 两者只在"旧连接的 `onclose` 晚于新连接建立"时出错，触发条件是：替换一条正在关闭的连接（心跳超时后标签页切回前台或网络恢复），或离开后在关闭握手完成前重新进房。e2e 里要延迟升级或等 30 秒心跳超时才能造出来，没有写稳定的用例。保留 `closeQuietly` 的理由是：所有主动关闭都走同一个函数。
+
+**独立审查**（general-purpose，只读）：没有发现会造成重复连接，或迟到的回调改写新连接状态的路径。逐条核对过的路径：
+- 登出时还有重连定时器没触发；
+- 倒计时的 interval；
+- `onerror`；
+- 已连接时再进房；
+- ChatChannel 在 `authToken` 变化时的 cleanup；
+- 渲染期间给 ref 赋值（与 `PlayerContext` 的写法一致）。
+
+提出的问题与处理：
+1. 中：被替换后，标签页切回前台、网络恢复这两个处理照样会重连，于是"切到哪个标签页，哪个就接管"。HEAD 的切回前台处理本来就这样做（它拿到的是最新的 `connectWebSocket`），要不要改是产品选择，本批次保留。用例名改成"不当作断线自动重连"，以免读成"再也不会重连"。
+2. 低，改动前就存在：心跳超时后用 `close()` 触发重连，链路真断时要等关闭握手超时。记为 T-WEB-40。
+3. 低，这次新出现：被替换时连弹两条提示（`connection_state` 一条，`attemptReconnect` 又一条）。已删掉后一条。
+4. 低：`onclose` 里按关闭码推算断线原因的几行是死代码。1000/1001 本来就不重连，`|| 'network_error'` 也取不到。已收成 `attemptReconnect(roomId, closeReasonRef.current ?? undefined)`。
+5. 低：退避注释写"±20%"，按公式实际是 ±10%。注释与用例里的说明都已改正。
+6. 改动前就存在，修好重连后才走得到：重连上之后不重新同步歌单与成员；断线期间房间被解散的话，前端会重试 10 次后停在"连接失败"。记为 T-WEB-39。
+
+**验证**（本机 macOS）：
+- 审查前的版本：`make check` 退出码 0，e2e 45/45。
+- 审查修复后：与批次 54 在同一次 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 里验证，退出码 0，e2e 45/45。
+
+**未验证**：真实后端上的断线重连与多标签页替换；移动端浏览器的后台与前台切换。
