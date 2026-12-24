@@ -2,7 +2,9 @@ package audio
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -242,13 +244,54 @@ func TestTempCleanupSkipsStreamBeingReprocessed(t *testing.T) {
 
 	sp.locks.release(key)
 	sp.scheduleTempCleanup(key) // 新一轮结束时重新安排
+	waitRemoved(t, dir, "空闲后保留期已过，目录应被清理")
+}
+
+// 重启丢了到期清理的定时器：启动时按目录最后写入的时刻重新安排。一小时前写完的立即清理，刚写完的到期再清；
+// 名字不是数字 ID 的目录不是流目录，不动。原来重启前留下的目录一直不清理
+func TestRearmTempCleanupAfterRestart(t *testing.T) {
+	sp := NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	sp.tempTTL = 300 * time.Millisecond
+	stale, fresh := sp.tempDir(model.LocalStream(5)), sp.tempDir(model.NeteaseStream(7))
+	other := filepath.Join(filepath.Dir(stale), "not-a-stream")
+	for _, dir := range []string{stale, fresh, other} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "playlist.m3u8"), []byte("#EXTM3U\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hourAgo := time.Now().Add(-time.Hour)
+	for _, path := range []string{filepath.Join(stale, "playlist.m3u8"), stale} {
+		if err := os.Chtimes(path, hourAgo, hourAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	start := time.Now()
+	sp.RearmTempCleanup()
+
+	waitRemoved(t, stale, "一小时前写完的目录应立即清理")
+	if _, err := os.Stat(fresh); err != nil && time.Since(start) < sp.tempTTL {
+		t.Fatalf("刚写完的目录不到保留期就被清理了: %v", err)
+	}
+	waitRemoved(t, fresh, "刚写完的目录到了保留期应清理")
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("不是流目录的不应动: %v", err)
+	}
+}
+
+// waitRemoved 等 path 被删掉，2 秒内没删掉就失败
+func waitRemoved(t *testing.T, path, what string) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("空闲后保留期已过，目录应被清理")
+			t.Fatal(what)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

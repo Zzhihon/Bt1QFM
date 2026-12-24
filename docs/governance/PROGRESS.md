@@ -5287,3 +5287,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 新增 e2e“房间聊天没发出去（notice 带着 draft）……”：发出一条后输入框清空，收到带原文的提示后放回输入框；改打下一条时再收到提示，不覆盖。换回旧的 `RoomContext.tsx`、`RoomChat.tsx` 复跑失败：等待超时，输入框没有放回原文。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 107/107。
+
+## 批次 169：启动时为已有的本地分片目录重新安排清理（T-REL-16）（2026-12-25）
+
+**问题**（批次 63 审查指出，已核对）：转码的本地分片目录靠 `time.AfterFunc` 在 15 分钟后清理，定时器只在进程里。重启后，重启前刚转完的歌的目录一直留在磁盘上，一直被 `StreamGet` 当作第一级缓存读到；内容是对的，只是不再过期，磁盘越积越多。
+
+**方案取舍**：任务里原来的建议是启动时清空 `<StaticDir>/transcode`，前提是先确认生产的 `static/` 是不是持久卷、有没有别的进程共用。改为按修改时间重新安排：
+- 只删超过保留期没有再写入的目录；
+- 正在写的目录修改时间是新的，不会被删；
+- 刚转完的照样保留 15 分钟，继续当第一级缓存。
+这样不依赖那个前提，用的也是原来那一套定时器加 `whenIdle`，没有第二种清理机制。
+
+**改动**：
+- `StreamProcessor.RearmTempCleanup`：列出磁盘上的流目录（`tempStreams`，父目录由 `tempDir(LocalStream(0))`、`tempDir(NeteaseStream(0))` 推出，不另写一份目录布局；名字不是数字 ID 的跳过，例如 `netease` 那一层）。按目录及其文件最新的修改时间（`lastWrite`）算剩余保留期，交给 `cleanTempAfter`；已过期的立即删。
+- `scheduleTempCleanup` 改为调用 `cleanTempAfter(key, tempTTL)`。
+- `server.go` 创建流处理器后调用一次。
+- 部署前的 `<StaticDir>/temp/streams/` 仍然不读、不删，可以手动删除。
+
+**测试**：
+- 新增 `TestRearmTempCleanupAfterRestart`：
+  - 一小时前写完的本地曲目 5 的目录立即删；
+  - 刚写完的网易云歌曲 7 的目录在保留期内还在，到期后删；
+  - 名字不是数字的目录不动。
+- `TestTempCleanupSkipsStreamBeingReprocessed` 里同样的“等目录被删”循环改用新的 `waitRemoved`。
+- 把 `RearmTempCleanup` 改成空函数复跑失败：一小时前写完的目录没有清理。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。这批只改后端，没有跑前端检查。

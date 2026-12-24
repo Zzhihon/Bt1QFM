@@ -100,6 +100,7 @@ func Start() {
 		}
 		return songURL, err
 	})
+	streamProcessor.RearmTempCleanup() // 重启丢了上次进程里到期清理的定时器
 	trackRepo := repository.NewMySQLTrackRepository()
 	userRepo := repository.NewMySQLUserRepository(db.DB)
 	albumRepo := repository.NewMySQLAlbumRepository(db.DB)

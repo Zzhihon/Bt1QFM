@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -206,10 +208,15 @@ func (sp *StreamProcessor) tempDir(key model.StreamKey) string {
 	return filepath.Join(sp.cfg.StaticDir, "transcode", filepath.FromSlash(key.Dir()))
 }
 
-// scheduleTempCleanup 在保留期后删除本地分片目录。
-// 到期时若同一首歌正在被新一轮处理，目录已属于那一轮，不能删；由那一轮结束时重新安排。
+// scheduleTempCleanup 在保留期后删除本地分片目录
 func (sp *StreamProcessor) scheduleTempCleanup(key model.StreamKey) {
-	time.AfterFunc(sp.tempTTL, func() {
+	sp.cleanTempAfter(key, sp.tempTTL)
+}
+
+// cleanTempAfter 在 d 之后删除本地分片目录（d 不为正时立即删）。
+// 到期时若同一首歌正在被新一轮处理，目录已属于那一轮，不能删；由那一轮结束时重新安排。
+func (sp *StreamProcessor) cleanTempAfter(key model.StreamKey, d time.Duration) {
+	time.AfterFunc(d, func() {
 		sp.locks.whenIdle(key, func() {
 			if err := os.RemoveAll(sp.tempDir(key)); err != nil {
 				logger.Warn("清理临时目录失败", logger.String("stream", key.Dir()), logger.ErrorField(err))
@@ -218,6 +225,63 @@ func (sp *StreamProcessor) scheduleTempCleanup(key model.StreamKey) {
 			logger.Info("临时目录已清理", logger.String("stream", key.Dir()))
 		})
 	})
+}
+
+// RearmTempCleanup 在启动时为磁盘上已有的本地分片目录重新安排清理。到期清理靠进程里的定时器，重启就丢了：
+// 重启前刚转完的歌的目录原来一直留在磁盘上，一直被 StreamGet 当作第一级缓存读到。
+// 按目录最后写入的时刻（这一轮转码写完的时候）算还剩多久，已过保留期的立即清理，没到期的到期再清。
+// 只看修改时间，不必先确认 static 是不是持久卷、有没有别的进程在用：正在写的目录修改时间是新的，
+// 同一首歌在本进程里重新处理时 whenIdle 照样不删
+func (sp *StreamProcessor) RearmTempCleanup() {
+	keys := sp.tempStreams()
+	for _, key := range keys {
+		finished, err := lastWrite(sp.tempDir(key))
+		if err != nil {
+			logger.Warn("读取本地分片目录失败，不安排清理", logger.String("stream", key.Dir()), logger.ErrorField(err))
+			continue
+		}
+		sp.cleanTempAfter(key, sp.tempTTL-time.Since(finished))
+	}
+	if len(keys) > 0 {
+		logger.Info("已为启动前留下的本地分片目录重新安排清理", logger.Int("count", len(keys)))
+	}
+}
+
+// tempStreams 列出磁盘上有本地分片目录的流。目录名不是数字 ID 的不算（例如网易云歌曲那一层 "netease"）
+func (sp *StreamProcessor) tempStreams() []model.StreamKey {
+	var keys []model.StreamKey
+	for _, stream := range []func(int64) model.StreamKey{model.LocalStream, model.NeteaseStream} {
+		parent := filepath.Dir(sp.tempDir(stream(0)))
+		entries, err := os.ReadDir(parent)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) { // 不存在：还没转过这一类的歌
+			logger.Warn("读取本地分片根目录失败", logger.String("dir", parent), logger.ErrorField(err))
+		}
+		for _, entry := range entries {
+			if id, err := strconv.ParseInt(entry.Name(), 10, 64); entry.IsDir() && err == nil {
+				keys = append(keys, stream(id))
+			}
+		}
+	}
+	return keys
+}
+
+// lastWrite 是目录及其中文件最新的修改时间
+func lastWrite(dir string) (time.Time, error) {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	latest := info.ModTime()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	for _, entry := range entries {
+		if file, err := entry.Info(); err == nil && file.ModTime().After(latest) {
+			latest = file.ModTime()
+		}
+	}
+	return latest, nil
 }
 
 // StreamGet 获取这路流的文件，依次查 temp -> Redis -> MinIO
