@@ -5,6 +5,7 @@ import { LogIn, LogOut, Music, UserCircle, ListMusic, Disc, Bot, Settings, Phone
 import AnnouncementBell from '../announcement/AnnouncementBell';
 import AnnouncementModal from '../announcement/AnnouncementModal';
 import type { Announcement } from '../../types/announcement';
+import { useAnnouncements } from '../../hooks/useAnnouncements';
 import { nullableText } from '../../utils/nullableText';
 import { formatDay } from '../../utils/date';
 
@@ -14,8 +15,8 @@ const Navbar: React.FC = () => {
   const location = useLocation();
   const [showProfile, setShowProfile] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const announcements = useAnnouncements(Boolean(currentUser));
   const [selectedAnnouncement, setSelectedAnnouncement] = useState<Announcement | null>(null);
-  const [showAnnouncementModal, setShowAnnouncementModal] = useState(false);
 
   const handleLogout = () => {
     logout();
@@ -28,14 +29,10 @@ const Navbar: React.FC = () => {
     setMobileMenuOpen(false);
   };
 
-  const handleShowAnnouncement = (announcement: Announcement) => {
-    setSelectedAnnouncement(announcement);
-    setShowAnnouncementModal(true);
-  };
-
-  const handleAnnouncementRead = (id: string) => {
-    // 可以在这里更新本地状态或重新加载数据
-    console.log('公告已读:', id);
+  // 关闭弹窗不等接口：标已读失败只记日志，未读标记留着
+  const acknowledgeAnnouncement = (announcement: Announcement) => {
+    setSelectedAnnouncement(null);
+    announcements.markRead([announcement.id]);
   };
 
   const menuItems = currentUser ? (
@@ -140,7 +137,7 @@ const Navbar: React.FC = () => {
         )}
       </div>
             {/* 公告通知铃铛 */}
-      <AnnouncementBell onShowAnnouncement={handleShowAnnouncement} />
+      <AnnouncementBell state={announcements} onShowAnnouncement={setSelectedAnnouncement} />
 
       <button
         onClick={handleLogout}
@@ -204,10 +201,9 @@ const Navbar: React.FC = () => {
       {/* 公告弹窗 */}
       {selectedAnnouncement && (
         <AnnouncementModal
-          visible={showAnnouncementModal}
           announcement={selectedAnnouncement}
-          onClose={() => setShowAnnouncementModal(false)}
-          onRead={handleAnnouncementRead}
+          onClose={() => setSelectedAnnouncement(null)}
+          onAcknowledge={() => acknowledgeAnnouncement(selectedAnnouncement)}
         />
       )}
     </>

@@ -366,7 +366,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
                   {message.songs && message.songs.length > 0 && (
                     <div className="mt-3 space-y-2">
                       {message.songs.map((song) => (
-                        <SongCard key={song.id} song={song} compact />
+                        <SongCard key={song.id} song={song} />
                       ))}
                     </div>
                   )}

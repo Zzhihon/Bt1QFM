@@ -543,6 +543,34 @@ const tests = [
     },
   },
   {
+    name: '公告弹窗里点“我知道了”后铃铛的未读数立即清零（原来要重新打开下拉才更新）',
+    async run({ chrome, app }) {
+      let read = false;
+      const announcement = () => ({ id: 'a1', title: '新版本上线', content: '内容', version: '2.0', type: 'info', isRead: read, createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' });
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/announcements/a1/read', body: (_url, method) => { if (method === 'PUT') read = true; return { success: true }; } },
+          { urlPattern: '*/api/announcements', body: () => ({ success: true, data: [announcement()] }) },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      const bell = `[...document.querySelectorAll('button')].find((b) => b.offsetWidth > 0 && b.querySelector('.lucide-bell'))`;
+      await page.waitFor(`${bell}?.querySelector('span')?.innerText === '1'`, '铃铛显示 1 条未读');
+      await page.evaluate(`${bell}.click()`);
+      await page.waitFor(`[...document.querySelectorAll('span')].some((s) => s.innerText === '新版本上线')`, '下拉列出公告');
+      await page.evaluate(`[...document.querySelectorAll('span')].find((s) => s.innerText === '新版本上线').click()`);
+      await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '我知道了')`, '公告弹窗打开');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '我知道了').click()`);
+      await page.waitFor(`![...document.querySelectorAll('button')].some((b) => b.innerText.trim() === '我知道了')`, '弹窗关闭');
+      await page.waitFor(`!${bell}.querySelector('span')`, '铃铛的未读数清零');
+      assert(read, '应向服务端标记已读');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '公告管理页：接口失败时显示服务端给的原因（如“需要管理员权限”），不是 HTTP 状态码',
     async run({ chrome, app }) {
       const denied = { success: false, message: '需要管理员权限' };

@@ -4511,3 +4511,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `TestRepositoryQueriesPrepareOnFreshSchema` 照常通过，新语句在新建的库上能 PREPARE。
 
 **验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 退出码 0；MySQL 测试见上（mac-air，测试后已删除容器并停止 colima）。本批不改前端。
+
+## 批次 131：公告状态只存一份，弹窗标已读后铃铛立即更新；删掉 SongCard 与 TrackListItem 的死代码（2026-12-25）
+
+**问题**（T-WEB-66，已复核）：
+- 公告列表与已读状态在每个 `AnnouncementBell` 里各存一份。桌面和手机菜单各渲染一个铃铛，手机菜单打开时会再请求一次。
+- `AnnouncementModal` 自己调接口标已读，再调 Navbar 的 `handleAnnouncementRead`，那个函数只打一行日志。在弹窗里点“我知道了”后，铃铛的未读数不变，要重新打开下拉才更新。
+- `SongCard` 的大卡片布局与 `onPlay`、`onAdd` 回调没人用，唯一的调用方 `ChatChannel` 传 `compact`。`TrackListItem` 的 `isActive` 从不传入。
+
+**改动**：
+- 新文件 `hooks/useAnnouncements.ts`，由 Navbar 持有，提供 `announcements`、`loading`、`unreadCount`、`reload`、`markRead(ids)`：
+  - `markRead` 在服务端确认后改本地，铃铛随即更新；
+  - 未登录时不请求。
+- `AnnouncementBell` 改为收 `state`，删掉自己的列表、加载与标已读。“全部已读”调 `markRead`。
+- `AnnouncementModal` 不再调接口，改为收 `onAcknowledge`。Navbar 关闭弹窗并调 `markRead`，删掉 `showAnnouncementModal` 与 `handleAnnouncementRead`，弹窗是否显示看 `selectedAnnouncement`。
+- `SongCard` 只留一行的布局，删掉 `compact`、`onPlay`、`onAdd`。`TrackListItem` 删掉 `isActive`。
+- 新登记 T-WEB-69：`RoomChat` 里另写了一份歌曲卡片，与 `SongCard` 结构相同、动作不同。合并前要先确认样式以哪份为准，这次没有动。
+
+**测试**：
+- 新 e2e “公告弹窗里点‘我知道了’后铃铛的未读数立即清零…”：铃铛显示 1，打开下拉，点开公告，点“我知道了”。检查弹窗关闭、未读数消失，以及服务端收到了标已读请求。
+- 换回旧的三个组件复跑失败：等待“铃铛的未读数清零”超时。
+- `SongCard` 与 `TrackListItem` 是纯删除，由类型检查与原有 e2e 覆盖。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 84/84。本批不改 Go。

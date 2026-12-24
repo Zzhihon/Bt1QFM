@@ -1,29 +1,15 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { Announcement } from '../../types/announcement';
-import { announcementApi } from '../../api/announcement';
 
 interface Props {
-  visible: boolean;
   announcement: Announcement;
   onClose: () => void;
-  onRead: (id: string) => void;
+  /** 点“我知道了”：标为已读并关闭（由持有公告状态的 Navbar 处理） */
+  onAcknowledge: () => void;
 }
 
-const AnnouncementModal: React.FC<Props> = ({ visible, announcement, onClose, onRead }) => {
-  if (!visible) return null;
-
-  const markAsReadAndClose = async () => {
-    try {
-      await announcementApi.markAsRead(announcement.id);
-      onRead(announcement.id);
-      onClose();
-    } catch (error) {
-      console.error('标记已读失败:', error);
-      onClose();
-    }
-  };
-
+const AnnouncementModal: React.FC<Props> = ({ announcement, onClose, onAcknowledge }) => {
   const formatTime = (time: string) => {
     return new Date(time).toLocaleString('zh-CN');
   };
@@ -67,7 +53,7 @@ const AnnouncementModal: React.FC<Props> = ({ visible, announcement, onClose, on
         
         <div className="p-6 border-t border-cyber-primary/30 text-right">
           <button 
-            onClick={markAsReadAndClose}
+            onClick={onAcknowledge}
             className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-6 py-2 rounded-lg font-semibold transition-colors"
           >
             我知道了

@@ -6,18 +6,17 @@ import { sameStream } from '../../utils/stream';
 
 interface TrackListItemProps {
   track: Track;
-  isActive?: boolean;
   onDelete?: () => void;
 }
 
-const TrackListItem: React.FC<TrackListItemProps> = ({ track, isActive, onDelete }) => {
+const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
   const { playerState, playTrack, addToPlaylist } = usePlayer();
   const [showConfirm, setShowConfirm] = useState(false);
 
   // 判断是否在播放列表中
   const inPlaylist = playerState.playlist.some((item) => sameStream(item, track));
   // 判断是否当前选中（不管是否正在播放）
-  const isSelected = isActive || sameStream(playerState.currentTrack, track);
+  const isSelected = sameStream(playerState.currentTrack, track);
   // 判断是否当前播放
   const isPlaying = isSelected && playerState.isPlaying;
 

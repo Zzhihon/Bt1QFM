@@ -1,19 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Bell } from 'lucide-react';
 import type { Announcement } from '../../types/announcement';
-import { announcementApi } from '../../api/announcement';
+import type { AnnouncementsState } from '../../hooks/useAnnouncements';
 
 interface Props {
+  /** 公告列表与已读状态（Navbar 的 useAnnouncements），桌面与手机菜单的铃铛共用 */
+  state: AnnouncementsState;
   onShowAnnouncement: (announcement: Announcement) => void;
 }
 
-const AnnouncementBell: React.FC<Props> = ({ onShowAnnouncement }) => {
+const AnnouncementBell: React.FC<Props> = ({ state, onShowAnnouncement }) => {
+  const { announcements, loading, unreadCount, reload, markRead } = state;
   const [showDropdown, setShowDropdown] = useState(false);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [loading, setLoading] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  const unreadCount = announcements?.filter(a => !a.isRead).length || 0;
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -26,43 +25,14 @@ const AnnouncementBell: React.FC<Props> = ({ onShowAnnouncement }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  useEffect(() => {
-    // 初始加载数据
-    loadAnnouncements();
-  }, []);
-
   const toggleDropdown = () => {
     setShowDropdown(!showDropdown);
     if (!showDropdown) {
-      loadAnnouncements();
+      reload();
     }
   };
 
-  const loadAnnouncements = async () => {
-    try {
-      setLoading(true);
-      const response = await announcementApi.getAnnouncements();
-      if (response.success) {
-        setAnnouncements(response.data);
-      }
-    } catch (error) {
-      console.error('加载公告失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const markAllAsRead = async () => {
-    try {
-      const unreadAnnouncements = announcements?.filter(a => !a.isRead) || [];
-      await Promise.all(unreadAnnouncements.map(a => announcementApi.markAsRead(a.id)));
-      
-      // 更新本地状态
-      setAnnouncements(prev => prev?.map(a => ({ ...a, isRead: true })) || []);
-    } catch (error) {
-      console.error('标记全部已读失败:', error);
-    }
-  };
+  const markAllAsRead = () => markRead(announcements.filter(a => !a.isRead).map(a => a.id));
 
   const showAnnouncement = (announcement: Announcement) => {
     setShowDropdown(false);
@@ -118,12 +88,12 @@ const AnnouncementBell: React.FC<Props> = ({ onShowAnnouncement }) => {
               <div className="p-8 text-center text-cyber-secondary">
                 正在加载...
               </div>
-            ) : announcements?.length === 0 ? (
+            ) : announcements.length === 0 ? (
               <div className="p-8 text-center text-cyber-secondary">
                 暂无公告
               </div>
             ) : (
-              (announcements || []).map(announcement => (
+              announcements.map(announcement => (
                 <div
                   key={announcement.id}
                   className={`p-4 border-b border-cyber-primary/20 cursor-pointer transition-colors relative ${
