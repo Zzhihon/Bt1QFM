@@ -68,3 +68,4 @@ web/ui/dist
 web/ui/dist.tar.gz
 *.bat
 static/temp
+static/transcode

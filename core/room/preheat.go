@@ -26,7 +26,7 @@ type StreamPreparer interface {
 	// StartNetease 歌曲没有在处理时开始处理并返回 true；流已存在时后台任务直接结束
 	StartNetease(songID string) bool
 	// IsProcessing 报告该流是否正在下载或转码
-	IsProcessing(streamID string) bool
+	IsProcessing(key model.StreamKey) bool
 }
 
 // preheater 记录最近预热过的歌曲，避免同一首歌在每次上报时都去查一遍存储
@@ -48,7 +48,7 @@ func (m *RoomManager) preheatNext(ctx context.Context, roomID string, report *Ma
 	if err != nil {
 		return // 上报里没有流地址，不知道在放哪首
 	}
-	if !m.preheater.shouldPreheat(report) {
+	if !m.preheater.shouldPreheat(report, current) {
 		return
 	}
 	playlist, err := m.GetPlaylist(ctx, roomID)
@@ -61,12 +61,12 @@ func (m *RoomManager) preheatNext(ctx context.Context, roomID string, report *Ma
 	}
 }
 
-// shouldPreheat 判断房主这次上报时是否该预热下一首。
+// shouldPreheat 判断房主这次上报时是否该预热下一首；current 是上报里正在放的那首。
 // 当前歌还在转码时，播放列表只列出已完成的分片，浏览器报的时长偏短，看起来"快放完了"；
 // 等它转完再判断，也免得两首歌同时转码。
-func (p *preheater) shouldPreheat(report *MasterSyncData) bool {
+func (p *preheater) shouldPreheat(report *MasterSyncData, current model.StreamKey) bool {
 	return report.IsPlaying &&
-		!p.streams.IsProcessing(report.SongID) &&
+		!p.streams.IsProcessing(current) &&
 		nearEnd(report.Position, float64(report.Duration)/1000)
 }
 

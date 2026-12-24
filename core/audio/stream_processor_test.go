@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,12 +43,12 @@ func newTestStreamProcessor(t *testing.T, songURL SongURLProvider) *StreamProces
 	return NewStreamProcessor(cfg, songURL)
 }
 
-func waitUntilIdle(t *testing.T, sp *StreamProcessor, streamID string) {
+func waitUntilIdle(t *testing.T, sp *StreamProcessor, key model.StreamKey) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
-	for sp.IsProcessing(streamID) {
+	for sp.IsProcessing(key) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s 两分钟内没有处理完：处理锁未释放", streamID)
+			t.Fatalf("%s 两分钟内没有处理完：处理锁未释放", key.Dir())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -68,10 +69,11 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 
 	// 每次运行用新 ID：TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
 	songID := fmt.Sprintf("start-netease-%d", time.Now().UnixNano())
-	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(songID) })
+	key := model.StreamKey{ID: songID, Netease: true}
+	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(key) })
 
 	// 上一轮失败留下的残片：新一轮独占目录，开始前应清掉
-	stale := filepath.Join(sp.tempDir(songID), "segment_099.ts")
+	stale := filepath.Join(sp.tempDir(key), "segment_099.ts")
 	if err := os.MkdirAll(filepath.Dir(stale), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	if !sp.StartNetease(songID) {
 		t.Fatal("首次 StartNetease 应启动处理")
 	}
-	if !sp.IsProcessing(songID) {
+	if !sp.IsProcessing(key) {
 		t.Fatal("StartNetease 返回后应立即处于处理中：等待方据此走渐进式播放")
 	}
 	if sp.StartNetease(songID) {
@@ -90,12 +92,12 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	}
 
 	close(cdn.gate)
-	waitUntilIdle(t, sp, songID)
+	waitUntilIdle(t, sp, key)
 
 	if _, ok := readObject(t, "streams/netease/"+songID+"/"+model.StreamPlaylistName); !ok {
 		t.Fatal("处理结束后播放列表应已持久化到 MinIO")
 	}
-	if GetProgressiveHLSManager().GetState(songID) != nil {
+	if GetProgressiveHLSManager().GetState(key) != nil {
 		t.Fatal("处理结束后渐进式状态应被移除，否则每首歌都常驻内存")
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -107,13 +109,13 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 
 	// 流已存在：再次启动（例如预热）应直接结束，不再解析地址或下载。
 	// 先删掉本地 temp 目录，模拟重启后只剩 MinIO 里的持久化副本。
-	if err := os.RemoveAll(sp.tempDir(songID)); err != nil {
+	if err := os.RemoveAll(sp.tempDir(key)); err != nil {
 		t.Fatal(err)
 	}
 	if !sp.StartNetease(songID) {
 		t.Fatal("处理结束后锁应已释放")
 	}
-	waitUntilIdle(t, sp, songID)
+	waitUntilIdle(t, sp, key)
 	if got := urlCalls.Load(); got != 1 {
 		t.Fatalf("解析了 %d 次下载地址：已存在的流被重新处理", got)
 	}
@@ -134,25 +136,26 @@ func TestStartNeteaseReleasesLockAndCleansUpWhenDownloadFails(t *testing.T) {
 
 	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.mp3", nil })
 	songID := fmt.Sprintf("start-netease-fail-%d", time.Now().UnixNano())
+	key := model.StreamKey{ID: songID, Netease: true}
 
 	if !sp.StartNetease(songID) {
 		t.Fatal("首次 StartNetease 应启动处理")
 	}
-	waitUntilIdle(t, sp, songID)
+	waitUntilIdle(t, sp, key)
 
 	if leftovers, _ := filepath.Glob(filepath.Join(tmp, "netease_*")); len(leftovers) != 0 {
 		t.Fatalf("下载失败后留下了临时文件: %v", leftovers)
 	}
-	if _, err := os.Stat(sp.tempDir(songID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(sp.tempDir(key)); !os.IsNotExist(err) {
 		t.Fatalf("下载失败不应进入转码阶段（不应创建分片目录），stat err = %v", err)
 	}
 	if !sp.StartNetease(songID) {
 		t.Fatal("失败后锁应已释放，允许重试")
 	}
-	waitUntilIdle(t, sp, songID)
+	waitUntilIdle(t, sp, key)
 }
 
-// 上传转码与网易云共用同一张处理中表：同一 streamID 正在处理时 StartLocal 返回错误，且不影响正在进行的那一轮；
+// 上传转码与网易云共用同一张处理中表：同一首曲目正在处理时 StartLocal 返回错误，且不影响正在进行的那一轮；
 // 被拒绝时输入文件仍归调用方，不能删。
 func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
 	sp := NewStreamProcessor(&config.Config{}, nil)
@@ -160,13 +163,13 @@ func TestStartLocalRejectsStreamAlreadyProcessing(t *testing.T) {
 	if err := os.WriteFile(input, []byte("audio"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !sp.locks.tryLock("42", false) {
+	if !sp.locks.tryLock(model.LocalStream(42)) {
 		t.Fatal("空表应能占用")
 	}
-	if err := sp.StartLocal("42", input); err == nil {
-		t.Fatal("同一 streamID 正在处理时 StartLocal 应返回错误")
+	if err := sp.StartLocal(42, input); err == nil {
+		t.Fatal("同一曲目正在处理时 StartLocal 应返回错误")
 	}
-	if !sp.IsProcessing("42") {
+	if !sp.IsProcessing(model.LocalStream(42)) {
 		t.Fatal("被拒绝的 StartLocal 不应释放别人持有的锁")
 	}
 	if _, err := os.Stat(input); err != nil {
@@ -181,10 +184,10 @@ func TestStartLocalRemovesInputWhenDone(t *testing.T) {
 	if err := os.WriteFile(input, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.StartLocal("start-local-cleanup", input); err != nil {
+	if err := sp.StartLocal(1, input); err != nil {
 		t.Fatal(err)
 	}
-	waitUntilIdle(t, sp, "start-local-cleanup")
+	waitUntilIdle(t, sp, model.LocalStream(1))
 	if _, err := os.Stat(input); !os.IsNotExist(err) {
 		t.Fatalf("处理结束后输入文件应已删除，stat err = %v", err)
 	}
@@ -194,20 +197,21 @@ func TestStartLocalRemovesInputWhenDone(t *testing.T) {
 func TestTempCleanupSkipsStreamBeingReprocessed(t *testing.T) {
 	sp := NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
 	sp.tempTTL = 20 * time.Millisecond
-	dir := sp.tempDir("7")
+	key := model.LocalStream(7)
+	dir := sp.tempDir(key)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	sp.locks.tryLock("7", false) // 新一轮处理正在进行
-	sp.scheduleTempCleanup("7")  // 上一轮安排的清理
+	sp.locks.tryLock(key)       // 新一轮处理正在进行
+	sp.scheduleTempCleanup(key) // 上一轮安排的清理
 	time.Sleep(200 * time.Millisecond)
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("处理中的目录被旧一轮的清理删掉了: %v", err)
 	}
 
-	sp.locks.release("7")
-	sp.scheduleTempCleanup("7") // 新一轮结束时重新安排
+	sp.locks.release(key)
+	sp.scheduleTempCleanup(key) // 新一轮结束时重新安排
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
@@ -217,5 +221,52 @@ func TestTempCleanupSkipsStreamBeingReprocessed(t *testing.T) {
 			t.Fatal("空闲后保留期已过，目录应被清理")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 本地曲目 N 与网易云歌曲 N 是两路流（T-REL-14）：处理锁、渐进式状态、临时目录、Redis 键都按来源与 ID 区分。
+// 旧实现只用裸 ID：本地曲目 N 转码期间网易云歌曲 N 也算"正在处理"；
+// 本地曲目转完后，网易云歌曲 N 的播放列表从共用的临时目录读到本地曲目的。
+func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
+	cdn := &gatedAudioServer{gate: make(chan struct{})}
+	close(cdn.gate)
+	srv := httptest.NewServer(cdn)
+	defer srv.Close()
+	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.wav", nil })
+	cdn.audio = sineWave(t, sp.cfg.FFmpegPath, 6)
+
+	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
+	local, netease := model.LocalStream(trackID), model.NeteaseStream(trackID)
+	upload := sineWave(t, sp.cfg.FFmpegPath, 6) // StartLocal 处理完会删掉输入文件
+	if err := sp.StartLocal(trackID, upload); err != nil {
+		t.Fatal(err)
+	}
+	if sp.IsProcessing(netease) {
+		t.Fatal("本地曲目转码期间，同号的网易云歌曲不应算正在处理")
+	}
+	waitUntilIdle(t, sp, local)
+
+	if data, _, err := sp.StreamGet(netease, model.StreamPlaylistName); err == nil {
+		t.Fatalf("网易云歌曲还没处理过，不应读到播放列表：\n%s", data)
+	}
+	if !sp.StartNetease(netease.ID) {
+		t.Fatal("同号的本地曲目已转完，网易云歌曲应能开始处理")
+	}
+	waitUntilIdle(t, sp, netease)
+
+	// 删掉本地分片目录，从 Redis（CI 设置了 TEST_REDIS_ADDR）或 MinIO 读：这两级同样要按来源区分
+	for _, key := range []model.StreamKey{local, netease} {
+		if err := os.RemoveAll(sp.tempDir(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []model.StreamKey{local, netease} {
+		data, _, err := sp.StreamGet(key, model.StreamPlaylistName)
+		if err != nil {
+			t.Fatalf("%s 的播放列表: %v", key.PlaylistURL(), err)
+		}
+		if !strings.Contains(string(data), key.BaseURL()+"segment_") {
+			t.Fatalf("%s 的播放列表应引用它自己的分片：\n%s", key.PlaylistURL(), data)
+		}
 	}
 }

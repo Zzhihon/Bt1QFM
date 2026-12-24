@@ -2497,3 +2497,81 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **核实**：T-REL-14 从“待核实”改为已核实。流处理层的处理锁、渐进式状态、临时目录、Redis 分片键都只用裸 ID；`StreamGet` 只有 MinIO 一级按来源区分。仍记在 T-REL-14，没有并进本批：要改的是转码核心，而网易云歌曲 ID 多为 6 位以上，实际撞号的概率低。
 
 **验证**（本机 macOS，负载约 3.8）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 57/57。审查前也跑过一次，退出码 0，e2e 56/56。
+
+## 批次 63：流处理按来源与 ID 区分每一路流，本地曲目 N 与网易云歌曲 N 不再串流（2026-12-24）
+
+**问题**（T-REL-14，P2，批次 62 核实）：
+- 流的 URL、对象存储路径早就由 `model.StreamKey`（来源 + ID）派生。
+- 流处理层内部却只用裸 ID，下面这些都按 ID 记：
+  - 处理锁；
+  - 渐进式 HLS 状态；
+  - 本地临时目录 `temp/streams/<id>`；
+  - Redis 分片键 `segment:<id>:<file>`。
+- 结果：
+  - 本地曲目 N 转码期间，`/streams/netease/N/playlist.m3u8` 被当成"正在处理"，拿到的是本地曲目的渐进式播放列表；
+  - 本地曲目 N 转完后的 15 分钟内，网易云歌曲 N 从共用的临时目录、Redis 键读到本地曲目的文件；
+  - 预热判断"当前歌在不在转码"时，也会被同号的另一路流挡住（批次 62 审查指出）。
+- `StreamGet` 的三级里只有 MinIO 一级按来源区分。
+
+**改动**（`core/audio` 不再出现"裸 ID + `isNetease`"这对参数）：
+- `model.StreamKey.dir()` 导出为 `Dir()`。
+- 由 `StreamKey` 派生：
+  - 处理锁与渐进式状态的表以 `model.StreamKey` 为键；
+  - 渐进式播放列表里的分片地址由 `key.BaseURL()` 派生，不再另存 `baseURL`；
+  - 临时目录是 `<StaticDir>/transcode/` 加 `key.Dir()`，根目录从 `temp` 换成 `transcode`（见下面的独立审查）；
+  - Redis 键由 `segmentCacheKey(key, file)` 统一生成，即 `"segment:" + key.ObjectKey(file)`，原来在流水线和 `StreamGet` 里各拼一份。
+- 接口签名：
+  - `IsProcessing(key)`、`StreamGet(key, file)`、`ProcessWithPipeline(ctx, key, input, tempDir)`、`CreateState(key, segDur)`、`GetState(key)`、`RemoveState(key)` 都改为接收 `StreamKey`；
+  - `StartLocal(trackID int64, input)` 接收曲目 ID，自己构造本地流，传不进网易云的流；
+  - `StartNetease(songID)` 不变。
+  - `SegmentTask.StreamID` 只用于日志，删除。
+- 调用方：
+  - `server/stream_handler.go` 直接传请求解析出的 `req.key`；
+  - 上传处理按曲目 ID 调 `StartLocal`。
+- 预热：`StreamPreparer.IsProcessing` 接收 `StreamKey`，`shouldPreheat(report, current)` 判断的是上报里正在放的那一路流。
+- 约束：
+  - archtest `TestStreamPathsBuiltOnlyByStreamKey` 原来只拦字面量 `"streams/"`，现在也拦单独的 `"streams"` 路径段；
+  - 原来的 `filepath.Join(…, "temp", "streams", id)` 就是这样绕过检查的。
+- 删除：`server.go` 启动时创建的 `<StaticDir>/streams` 目录从来没有读写方（`/static/` 由 MinIO 提供），不再创建；已有的目录不动。`config.StaticDir` 的注释按实际用途改写。
+
+**兼容**：
+- 对外的 URL、MinIO 对象键、数据库里的 hls 路径都不变。
+- Redis 分片缓存换了键：部署后旧键不再命中，30 分钟后过期；这期间回落到 MinIO 读取，并按新键回填。
+- 临时目录换到 `<StaticDir>/transcode/`。部署前 `<StaticDir>/temp/streams/` 下的目录不再被读取，可以手动删除；刚转完、还没进 MinIO 的歌会在下次请求时重新处理。`.gitignore` 加上 `static/transcode`。
+
+**测试**：
+- 新增 `TestLocalAndNeteaseStreamsWithSameIDStaySeparate`（真实 ffmpeg + MinIO），流程如下：
+  - 本地曲目 N 转码期间，网易云歌曲 N 不算正在处理；
+  - 转完后网易云歌曲 N 读不到播放列表；
+  - 网易云歌曲 N 能开始自己的处理；
+  - 两边转完后，各自的播放列表只引用自己的分片。
+- 在改动前的代码上：第一条断言就失败；去掉第一条后，网易云歌曲 N 读到了本地曲目的播放列表。
+- `TestShouldPreheatWaitsForCurrentSongTranscode` 加一条：在放本地歌 186016 时，同号的网易云歌曲在转码不挡预热。
+- 其余测试按新签名改写调用。
+
+**变异**（5 个全部抓住）：
+- 网易云歌曲的流当成本地；
+- 临时目录只按 ID：新测试与 archtest 都抓住；
+- Redis 键只按 ID：本机默认的 Redis 是不可达地址，所以起了一个真实 redis-server 并设置 `TEST_REDIS_ADDR` 后才抓住；CI 有真实 Redis；
+- 预热按网易云的流判断转码。
+
+另外，在真实 Redis 下跑 `core/audio`、`server` 两个包：`TEST_REDIS_ADDR=127.0.0.1:6391 GOTOOLCHAIN=local go test -race -count=1 ./core/audio ./server` 通过。
+
+**独立审查**：没有正确性 bug。审查指出的 4 条都已处理：
+- 部署前留在 `temp/streams/<id>` 的网易云目录，部署后会被当成本地曲目 N 读到。
+  - 原因：重启会丢掉到期清理的定时器，启动时也不清理，这些目录一直留着，正是本批要修的串流，而且不会自愈。
+  - 处理：把本地分片的根目录换成 `<StaticDir>/transcode`，旧目录从此不再被读取。没有在启动时删文件。
+  - "重启后目录不再过期"是原有问题，记为 T-REL-16。
+- 新测试最后的循环读的是临时目录，碰不到 Redis。
+  - 处理：循环前删掉两边的临时目录，改为从 Redis（CI）或 MinIO 读。
+- archtest 能被 `"/streams"`、反引号的 `` `streams` `` 绕过。
+  - 处理：先 `strconv.Unquote` 再判断，去掉首尾 `/` 后等于 `streams` 的也拦；两种写法的变异都被抓住。
+- 日志字段：`processNetease` 里剩下的 `songId` 也改为 `stream`。
+  - 仓库里没有读取日志字段 `streamId` 的配置；仓库外的仪表盘无法核对。
+- 改根目录后跑测试时发现：`server/stream_handler_test.go` 有两个测试手工拼了旧的 `temp/streams` 路径，已改为新布局。
+
+**验证**（本机 macOS）：
+- `TEST_REDIS_ADDR=127.0.0.1:6391 GOTOOLCHAIN=local go test -race -count=1 ./core/audio ./server ./core/room ./internal/archtest`：全部 ok。
+- 不设 `TEST_REDIS_ADDR` 跑 `./server`：ok。
+- `make check`：见下一行。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 57/57。审查前也跑过一次，退出码 0。

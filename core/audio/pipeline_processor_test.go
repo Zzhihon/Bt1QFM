@@ -158,12 +158,12 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 	useRedis(t)
 	cfg := useMinIO(t)
 
-	const streamID = "pipeline-test"
-	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(streamID) })
+	key := model.StreamKey{ID: "pipeline-test", Netease: true}
+	t.Cleanup(func() { GetProgressiveHLSManager().RemoveState(key) })
 
 	p := NewPipelineProcessor(NewFFmpegProcessor(ffmpegPath), cfg, 8)
 	tempDir := filepath.Join(t.TempDir(), "out")
-	result, err := p.ProcessWithPipeline(context.Background(), streamID, sineWave(t, ffmpegPath, 30), tempDir, true)
+	result, err := p.ProcessWithPipeline(context.Background(), key, sineWave(t, ffmpegPath, 30), tempDir)
 	if err != nil {
 		t.Fatalf("ProcessWithPipeline: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		t.Fatalf("投递分片数 %d != 磁盘分片数 %d：有分片被丢弃", result.SegmentCount, len(files))
 	}
 
-	state := GetProgressiveHLSManager().GetState(streamID)
+	state := GetProgressiveHLSManager().GetState(key)
 	if state == nil || state.IsProcessing() {
 		t.Fatal("流水线结束后状态应为已完成")
 	}
@@ -184,7 +184,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		t.Fatalf("连续可播放分片 %d != 磁盘分片数 %d", got, len(files))
 	}
 
-	playlist, ok := readObject(t, "streams/netease/"+streamID+"/"+model.StreamPlaylistName)
+	playlist, ok := readObject(t, "streams/netease/pipeline-test/"+model.StreamPlaylistName)
 	if !ok {
 		t.Fatal("最终播放列表未持久化到 MinIO")
 	}
@@ -195,7 +195,7 @@ func TestPipelinePersistsCompleteStream(t *testing.T) {
 		}
 		listed++
 		name := filepath.Base(line)
-		stored, ok := readObject(t, "streams/netease/"+streamID+"/"+name)
+		stored, ok := readObject(t, "streams/netease/pipeline-test/"+name)
 		if !ok {
 			t.Fatalf("播放列表引用的 %s 不在 MinIO 中", name)
 		}
@@ -222,9 +222,10 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	newRun := func(streamID string) *pipelineRun {
-		hls := NewProgressiveHLSManager().CreateState(streamID, false, hlsSegmentSeconds)
+		key := model.StreamKey{ID: streamID}
+		hls := NewProgressiveHLSManager().CreateState(key, hlsSegmentSeconds)
 		hls.AddSegment(0, hlsSegmentSeconds)
-		return &pipelineRun{p: &PipelineProcessor{cfg: cfg}, streamID: streamID, tempDir: tempDir, hls: hls, enqueued: 1}
+		return &pipelineRun{p: &PipelineProcessor{cfg: cfg}, key: key, tempDir: tempDir, hls: hls, enqueued: 1}
 	}
 
 	failedRun := newRun("incomplete")
@@ -242,7 +243,7 @@ func TestPersistPlaylistRefusesIncompleteStream(t *testing.T) {
 
 // 回归：通道满时曾"跳过稍后重试"，但分片已被标记为已投递，于是永久丢失，播放列表断在那里。
 func TestEnqueueBlocksInsteadOfDroppingWhenWorkersAreBusy(t *testing.T) {
-	run := &pipelineRun{streamID: "s", tasks: make(chan *SegmentTask)} // 无缓冲：模拟 worker 全忙
+	run := &pipelineRun{key: model.StreamKey{ID: "s"}, tasks: make(chan *SegmentTask)} // 无缓冲：模拟 worker 全忙
 
 	received := make(chan string, 1)
 	go func() {
@@ -282,7 +283,7 @@ func TestWatcherEnqueuesSegmentOnlyAfterNextOneAppears(t *testing.T) {
 	if err := watcher.Add(dir); err != nil {
 		t.Fatal(err)
 	}
-	run := &pipelineRun{streamID: "s", tempDir: dir, tasks: make(chan *SegmentTask, 10)}
+	run := &pipelineRun{key: model.StreamKey{ID: "s"}, tempDir: dir, tasks: make(chan *SegmentTask, 10)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

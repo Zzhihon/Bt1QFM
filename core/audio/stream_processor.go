@@ -28,6 +28,14 @@ const processTimeout = 10 * time.Minute
 // 过期后回落到 Redis / MinIO。
 const tempRetention = 15 * time.Minute
 
+// segmentCacheTTL 是流文件在 Redis 里的缓存时间
+const segmentCacheTTL = 30 * time.Minute
+
+// segmentCacheKey 是流文件在 Redis 里的键，与对象存储路径一样按来源与 ID 区分
+func segmentCacheKey(key model.StreamKey, fileName string) string {
+	return "segment:" + key.ObjectKey(fileName)
+}
+
 // SongURLProvider 返回网易云歌曲的音频下载地址
 type SongURLProvider func(songID string) (string, error)
 
@@ -56,21 +64,22 @@ func NewStreamProcessor(cfg *config.Config, songURL SongURLProvider) *StreamProc
 	}
 }
 
-// IsProcessing 报告 streamID 是否正在下载或转码
-func (sp *StreamProcessor) IsProcessing(streamID string) bool {
-	return sp.locks.isProcessing(streamID)
+// IsProcessing 报告这路流是否正在下载或转码
+func (sp *StreamProcessor) IsProcessing(key model.StreamKey) bool {
+	return sp.locks.isProcessing(key)
 }
 
 // StartLocal 在后台把已落盘的本地上传文件转码为 HLS，结束后（无论成败）删除 inputPath：
 // 返回 nil 即表示接管了这个文件，与网易云歌曲的下载文件一样由处理任务清理。
-// 同一 streamID 正在处理时返回错误，inputPath 仍归调用方。
-func (sp *StreamProcessor) StartLocal(streamID, inputPath string) error {
-	if !sp.locks.tryLock(streamID, false) {
-		return fmt.Errorf("stream %s is already being processed", streamID)
+// 这首曲目正在处理时返回错误，inputPath 仍归调用方。
+func (sp *StreamProcessor) StartLocal(trackID int64, inputPath string) error {
+	key := model.LocalStream(trackID)
+	if !sp.locks.tryLock(key) {
+		return fmt.Errorf("stream %s is already being processed", key.Dir())
 	}
-	go sp.run(streamID, func(ctx context.Context) error {
+	go sp.run(key, func(ctx context.Context) error {
 		defer os.Remove(inputPath)
-		return sp.transcode(ctx, streamID, inputPath, false)
+		return sp.transcode(ctx, key, inputPath)
 	})
 	return nil
 }
@@ -78,31 +87,33 @@ func (sp *StreamProcessor) StartLocal(streamID, inputPath string) error {
 // StartNetease 若该网易云歌曲没有在处理，则在后台下载并转码，返回 true；已在处理中返回 false。
 // 流已经存在时后台任务直接结束，所以点播与预热重复调用都是安全的。
 func (sp *StreamProcessor) StartNetease(songID string) bool {
-	if !sp.locks.tryLock(songID, true) {
+	key := model.StreamKey{ID: songID, Netease: true}
+	if !sp.locks.tryLock(key) {
 		return false
 	}
-	go sp.run(songID, func(ctx context.Context) error {
-		return sp.processNetease(ctx, songID)
+	go sp.run(key, func(ctx context.Context) error {
+		return sp.processNetease(ctx, key)
 	})
 	return true
 }
 
 // run 在 processTimeout 内执行 job，结束后释放处理锁
-func (sp *StreamProcessor) run(streamID string, job func(ctx context.Context) error) {
-	defer sp.locks.release(streamID)
+func (sp *StreamProcessor) run(key model.StreamKey, job func(ctx context.Context) error) {
+	defer sp.locks.release(key)
 
 	ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
 	defer cancel()
 
 	if err := job(ctx); err != nil {
-		logger.Error("流处理失败", logger.String("streamId", streamID), logger.ErrorField(err))
+		logger.Error("流处理失败", logger.String("stream", key.Dir()), logger.ErrorField(err))
 	}
 }
 
 // processNetease 下载网易云歌曲到临时文件并转码；流已存在时什么也不做
-func (sp *StreamProcessor) processNetease(ctx context.Context, songID string) error {
-	if _, _, err := sp.StreamGet(songID, model.StreamPlaylistName, true); err == nil {
-		logger.Info("网易云歌曲的流已存在，跳过处理", logger.String("songId", songID))
+func (sp *StreamProcessor) processNetease(ctx context.Context, key model.StreamKey) error {
+	songID := key.ID
+	if _, _, err := sp.StreamGet(key, model.StreamPlaylistName); err == nil {
+		logger.Info("网易云歌曲的流已存在，跳过处理", logger.String("stream", key.Dir()))
 		return nil
 	}
 
@@ -120,7 +131,7 @@ func (sp *StreamProcessor) processNetease(ctx context.Context, songID string) er
 	}
 	defer os.Remove(inputPath)
 
-	return sp.transcode(ctx, songID, inputPath, true)
+	return sp.transcode(ctx, key, inputPath)
 }
 
 // downloadToTemp 把 url 下载到新建的临时文件并返回路径；失败时不留下文件
@@ -151,7 +162,7 @@ func (sp *StreamProcessor) downloadToTemp(ctx context.Context, url, pattern stri
 }
 
 // transcode 把输入文件经流水线转码为 HLS（边转码边上传）
-func (sp *StreamProcessor) transcode(ctx context.Context, streamID, inputPath string, isNetease bool) error {
+func (sp *StreamProcessor) transcode(ctx context.Context, key model.StreamKey, inputPath string) error {
 	fileInfo, err := os.Stat(inputPath)
 	if err != nil {
 		return fmt.Errorf("无法访问输入文件 %s: %w", inputPath, err)
@@ -161,73 +172,73 @@ func (sp *StreamProcessor) transcode(ctx context.Context, streamID, inputPath st
 	}
 
 	// 本轮独占该目录（持有处理锁）：先清掉上一轮可能残留的分片，结束后按保留期清理
-	tempDir := sp.tempDir(streamID)
+	tempDir := sp.tempDir(key)
 	if err := os.RemoveAll(tempDir); err != nil {
 		return fmt.Errorf("清理临时目录失败: %w", err)
 	}
-	defer sp.scheduleTempCleanup(streamID)
+	defer sp.scheduleTempCleanup(key)
 
-	result, err := sp.pipeline.ProcessWithPipeline(ctx, streamID, inputPath, tempDir, isNetease)
+	result, err := sp.pipeline.ProcessWithPipeline(ctx, key, inputPath, tempDir)
 	if err != nil {
 		return fmt.Errorf("流水线处理失败: %w", err)
 	}
 	// 处理已结束：此后的请求都直接读存储，渐进式状态没有读者了，不能让每首歌都常驻内存
-	GetProgressiveHLSManager().RemoveState(streamID)
+	GetProgressiveHLSManager().RemoveState(key)
 
 	logger.Info("流水线处理完成",
-		logger.String("streamId", streamID),
-		logger.Bool("isNetease", isNetease),
+		logger.String("stream", key.Dir()),
 		logger.Int("segmentCount", result.SegmentCount),
 		logger.Float64("duration", float64(result.Duration)),
 		logger.Duration("totalTime", result.TotalTime))
 	return nil
 }
 
-// tempDir 是 streamID 的本地分片目录；StreamGet 的第一级缓存按同一路径读取
-func (sp *StreamProcessor) tempDir(streamID string) string {
-	return filepath.Join(sp.cfg.StaticDir, "temp", "streams", streamID)
+// tempDir 是这路流的本地分片目录 "<StaticDir>/transcode/streams/[netease/]<id>"；StreamGet 的第一级缓存按同一路径读取。
+// 旧版按裸 ID 放在 "<StaticDir>/temp/streams/<id>"，本地曲目与网易云歌曲混在一起；换了根目录，
+// 部署前留下的那些目录（重启会丢掉到期清理的定时器，它们可能一直留着）就不会被当成同号的另一路流读到
+func (sp *StreamProcessor) tempDir(key model.StreamKey) string {
+	return filepath.Join(sp.cfg.StaticDir, "transcode", filepath.FromSlash(key.Dir()))
 }
 
 // scheduleTempCleanup 在保留期后删除本地分片目录。
 // 到期时若同一首歌正在被新一轮处理，目录已属于那一轮，不能删；由那一轮结束时重新安排。
-func (sp *StreamProcessor) scheduleTempCleanup(streamID string) {
+func (sp *StreamProcessor) scheduleTempCleanup(key model.StreamKey) {
 	time.AfterFunc(sp.tempTTL, func() {
-		sp.locks.whenIdle(streamID, func() {
-			if err := os.RemoveAll(sp.tempDir(streamID)); err != nil {
-				logger.Warn("清理临时目录失败", logger.String("streamId", streamID), logger.ErrorField(err))
+		sp.locks.whenIdle(key, func() {
+			if err := os.RemoveAll(sp.tempDir(key)); err != nil {
+				logger.Warn("清理临时目录失败", logger.String("stream", key.Dir()), logger.ErrorField(err))
 				return
 			}
-			logger.Info("临时目录已清理", logger.String("streamId", streamID))
+			logger.Info("临时目录已清理", logger.String("stream", key.Dir()))
 		})
 	})
 }
 
-// StreamGet 获取音频分片，优化缓存策略：temp -> Redis -> MinIO
-func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) ([]byte, string, error) {
+// StreamGet 获取这路流的文件，依次查 temp -> Redis -> MinIO
+func (sp *StreamProcessor) StreamGet(key model.StreamKey, fileName string) ([]byte, string, error) {
 	logger.Debug("获取流分片",
-		logger.String("streamId", streamID),
-		logger.String("fileName", fileName),
-		logger.Bool("isNetease", isNetease))
+		logger.String("stream", key.Dir()),
+		logger.String("fileName", fileName))
 
 	// 第一级：从temp目录获取（最快，优先级最高）
-	tempPath := filepath.Join(sp.tempDir(streamID), fileName)
+	tempPath := filepath.Join(sp.tempDir(key), fileName)
 	if data, contentType, err := sp.getFromTemp(tempPath, fileName); err == nil {
 		logger.Debug("从temp获取成功，立即返回",
-			logger.String("streamId", streamID),
+			logger.String("stream", key.Dir()),
 			logger.String("fileName", fileName))
 		return data, contentType, nil
 	}
 
 	logger.Debug("temp目录未找到文件，尝试从缓存获取",
-		logger.String("streamId", streamID),
+		logger.String("stream", key.Dir()),
 		logger.String("fileName", fileName),
 		logger.String("tempPath", tempPath))
 
 	// 第二级：从Redis缓存获取
-	cacheKey := fmt.Sprintf("segment:%s:%s", streamID, fileName)
+	cacheKey := segmentCacheKey(key, fileName)
 	if data, err := cache.GetSegmentCache(cacheKey); err == nil && len(data) > 0 {
 		logger.Debug("从Redis缓存获取成功",
-			logger.String("streamId", streamID),
+			logger.String("stream", key.Dir()),
 			logger.String("fileName", fileName))
 		contentType := streamContentType(fileName)
 		return data, contentType, nil
@@ -235,27 +246,27 @@ func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) 
 
 	// Redis未命中或获取失败，继续尝试从MinIO获取
 	logger.Debug("Redis缓存未命中，尝试从MinIO获取",
-		logger.String("streamId", streamID),
+		logger.String("stream", key.Dir()),
 		logger.String("fileName", fileName))
 
 	// 第三级：从MinIO获取
-	minioPath := model.StreamKey{ID: streamID, Netease: isNetease}.ObjectKey(fileName)
+	minioPath := key.ObjectKey(fileName)
 
 	if data, contentType, err := sp.getFromMinIO(minioPath, fileName); err == nil {
 		logger.Debug("从MinIO获取成功",
-			logger.String("streamId", streamID),
+			logger.String("stream", key.Dir()),
 			logger.String("fileName", fileName))
 
 		// 异步回填到Redis缓存（仅在Redis可用时）
 		go func() {
-			if setErr := cache.SetSegmentCache(cacheKey, data, 1800*time.Second); setErr != nil {
+			if setErr := cache.SetSegmentCache(cacheKey, data, segmentCacheTTL); setErr != nil {
 				logger.Warn("异步回填Redis缓存失败",
-					logger.String("streamId", streamID),
+					logger.String("stream", key.Dir()),
 					logger.String("fileName", fileName),
 					logger.ErrorField(setErr))
 			} else {
 				logger.Debug("异步回填Redis缓存成功",
-					logger.String("streamId", streamID),
+					logger.String("stream", key.Dir()),
 					logger.String("fileName", fileName))
 			}
 		}()
@@ -264,9 +275,8 @@ func (sp *StreamProcessor) StreamGet(streamID, fileName string, isNetease bool) 
 	}
 
 	logger.Warn("所有存储层都未找到分片文件",
-		logger.String("streamId", streamID),
-		logger.String("fileName", fileName),
-		logger.Bool("isNetease", isNetease))
+		logger.String("stream", key.Dir()),
+		logger.String("fileName", fileName))
 
 	return nil, "", fmt.Errorf("未找到分片文件: %s", fileName)
 }

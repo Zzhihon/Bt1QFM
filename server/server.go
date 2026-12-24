@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -85,10 +84,9 @@ func Start() {
 
 	// Create necessary directories if they don't exist
 	ensureDirExists(cfg.StaticDir)
-	ensureDirExists(cfg.UploadDir)                           // Base upload directory
-	ensureDirExists(cfg.AudioUploadDir)                      // For audio files
-	ensureDirExists(cfg.CoverUploadDir)                      // For cover art
-	ensureDirExists(filepath.Join(cfg.StaticDir, "streams")) // For HLS streams
+	ensureDirExists(cfg.UploadDir)      // Base upload directory
+	ensureDirExists(cfg.AudioUploadDir) // For audio files
+	ensureDirExists(cfg.CoverUploadDir) // For cover art
 
 	// 进程里唯一的网易云客户端，注入给流处理器、接口、AI 助手与房间。
 	// 流处理器用它解析歌曲下载地址；解析成功的歌曲在后台记录元数据（加入歌单时读取），不拖慢首个分片

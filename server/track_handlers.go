@@ -452,15 +452,15 @@ func (h *APIHandler) startTrackStream(trackID int64, audio io.Reader) error {
 		return fmt.Errorf("写入临时文件失败: %w", err)
 	}
 
-	stream := model.LocalStream(trackID)
-	if err := h.streamProcessor.StartLocal(stream.ID, tempFile.Name()); err != nil {
+	if err := h.streamProcessor.StartLocal(trackID, tempFile.Name()); err != nil {
 		os.Remove(tempFile.Name())
 		return fmt.Errorf("流处理失败: %w", err)
 	}
-	if err := h.trackRepo.UpdateTrackHLSPath(trackID, stream.PlaylistURL(), 0); err != nil {
+	hlsPath := model.LocalStream(trackID).PlaylistURL()
+	if err := h.trackRepo.UpdateTrackHLSPath(trackID, hlsPath, 0); err != nil {
 		return fmt.Errorf("更新HLS路径失败: %w", err)
 	}
-	logger.Info("曲目流处理已开始", logger.Int64("trackId", trackID), logger.String("hlsPath", stream.PlaylistURL()))
+	logger.Info("曲目流处理已开始", logger.Int64("trackId", trackID), logger.String("hlsPath", hlsPath))
 	return nil
 }
 

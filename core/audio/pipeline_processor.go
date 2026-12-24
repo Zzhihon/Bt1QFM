@@ -44,7 +44,6 @@ func segmentFileName(index int) string {
 
 // SegmentTask 分片处理任务
 type SegmentTask struct {
-	StreamID    string
 	SegmentPath string
 	SegmentName string
 }
@@ -74,11 +73,10 @@ func NewPipelineProcessor(ffmpeg *FFmpegProcessor, cfg *config.Config, workers i
 
 // pipelineRun 是一次流水线处理的全部运行时状态。
 type pipelineRun struct {
-	p         *PipelineProcessor
-	streamID  string
-	tempDir   string
-	isNetease bool
-	hls       *ProgressiveHLSState
+	p       *PipelineProcessor
+	key     model.StreamKey
+	tempDir string
+	hls     *ProgressiveHLSState
 
 	tasks     chan *SegmentTask
 	processed sync.Map // 已投递的分片文件名
@@ -93,11 +91,11 @@ type pipelineRun struct {
 // ProcessWithPipeline 流水线处理：边转码边上传
 // 相比传统方式，首个分片可用时间从 ~30s 降低到 ~2-4s
 // 支持渐进式播放：边转码边播放
-func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, inputPath, tempDir string, isNetease bool) (*PipelineResult, error) {
+func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, key model.StreamKey, inputPath, tempDir string) (*PipelineResult, error) {
 	startTime := time.Now()
 
 	logger.Info("开始流水线处理（渐进式HLS模式）",
-		logger.String("streamId", streamID),
+		logger.String("stream", key.Dir()),
 		logger.String("inputPath", inputPath),
 		logger.Int("workerCount", p.workerCount))
 
@@ -118,12 +116,11 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 	}
 
 	run := &pipelineRun{
-		p:         p,
-		streamID:  streamID,
-		tempDir:   tempDir,
-		isNetease: isNetease,
-		hls:       GetProgressiveHLSManager().CreateState(streamID, isNetease, hlsSegmentSeconds),
-		tasks:     make(chan *SegmentTask, 100),
+		p:       p,
+		key:     key,
+		tempDir: tempDir,
+		hls:     GetProgressiveHLSManager().CreateState(key, hlsSegmentSeconds),
+		tasks:   make(chan *SegmentTask, 100),
 	}
 
 	var workers sync.WaitGroup
@@ -143,8 +140,7 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 
 	outputM3U8 := filepath.Join(tempDir, model.StreamPlaylistName)
 	segmentPattern := filepath.Join(tempDir, hlsSegmentPattern)
-	duration, ffmpegErr := p.ffmpeg.ProcessToHLS(ctx, inputPath, outputM3U8, segmentPattern,
-		model.StreamKey{ID: streamID, Netease: isNetease}.BaseURL(), hlsSegmentSeconds)
+	duration, ffmpegErr := p.ffmpeg.ProcessToHLS(ctx, inputPath, outputM3U8, segmentPattern, key.BaseURL(), hlsSegmentSeconds)
 
 	// ffmpeg 已退出：所有分片都已关闭。停止监听，再用一次目录扫描投递其余分片（含最后一个）
 	watcher.Close()
@@ -155,12 +151,12 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 	workers.Wait()
 
 	if ffmpegErr != nil {
-		GetProgressiveHLSManager().RemoveState(streamID)
+		GetProgressiveHLSManager().RemoveState(key)
 		return nil, fmt.Errorf("FFmpeg 处理失败: %w", ffmpegErr)
 	}
 	if err := ctx.Err(); err != nil {
 		// worker 提前退出，分片不完整
-		GetProgressiveHLSManager().RemoveState(streamID)
+		GetProgressiveHLSManager().RemoveState(key)
 		return nil, fmt.Errorf("流水线被取消: %w", err)
 	}
 
@@ -175,7 +171,7 @@ func (p *PipelineProcessor) ProcessWithPipeline(ctx context.Context, streamID, i
 	}
 
 	logger.Info("流水线处理完成（渐进式HLS）",
-		logger.String("streamId", streamID),
+		logger.String("stream", key.Dir()),
 		logger.Int("segmentCount", result.SegmentCount),
 		logger.Float64("duration", float64(result.Duration)),
 		logger.Duration("totalTime", result.TotalTime))
@@ -239,7 +235,7 @@ func (r *pipelineRun) enqueue(ctx context.Context, filePath string) bool {
 		return true
 	}
 
-	task := &SegmentTask{StreamID: r.streamID, SegmentPath: filePath, SegmentName: segmentName}
+	task := &SegmentTask{SegmentPath: filePath, SegmentName: segmentName}
 	select {
 	case r.tasks <- task:
 		atomic.AddInt32(&r.enqueued, 1)
@@ -259,7 +255,7 @@ func (r *pipelineRun) worker(ctx context.Context, workerID int) {
 		r.firstOnce.Do(func() {
 			r.firstSegmentAt = time.Now()
 			logger.Info("首个分片已可用（渐进式播放可开始）",
-				logger.String("streamId", task.StreamID),
+				logger.String("stream", r.key.Dir()),
 				logger.String("segment", task.SegmentName))
 		})
 
@@ -279,7 +275,7 @@ func (r *pipelineRun) worker(ctx context.Context, workerID int) {
 			r.hls.AddSegment(segmentIndex, hlsSegmentSeconds)
 		}
 
-		if !r.p.storeStreamFile(ctx, task.StreamID, task.SegmentName, data, r.isNetease) {
+		if !r.p.storeStreamFile(ctx, r.key, task.SegmentName, data) {
 			atomic.AddInt32(&r.failed, 1)
 		}
 
@@ -300,7 +296,7 @@ func (r *pipelineRun) persistPlaylist(ctx context.Context) {
 	enqueued := int(atomic.LoadInt32(&r.enqueued))
 	if contiguous := r.hls.GetCompletedSegmentCount(); failed > 0 || contiguous != enqueued || enqueued == 0 {
 		logger.Warn("分片不完整，不保存最终播放列表（temp 清理后将重新处理）",
-			logger.String("streamId", r.streamID),
+			logger.String("stream", r.key.Dir()),
 			logger.Int("enqueued", enqueued),
 			logger.Int("contiguous", contiguous),
 			logger.Int("failed", int(failed)))
@@ -309,10 +305,10 @@ func (r *pipelineRun) persistPlaylist(ctx context.Context) {
 
 	data, err := os.ReadFile(filepath.Join(r.tempDir, model.StreamPlaylistName))
 	if err != nil {
-		logger.Warn("读取最终播放列表失败", logger.String("streamId", r.streamID), logger.ErrorField(err))
+		logger.Warn("读取最终播放列表失败", logger.String("stream", r.key.Dir()), logger.ErrorField(err))
 		return
 	}
-	r.p.storeStreamFile(ctx, r.streamID, model.StreamPlaylistName, data, r.isNetease)
+	r.p.storeStreamFile(ctx, r.key, model.StreamPlaylistName, data)
 }
 
 // parseSegmentIndex 从分片文件名解析索引
@@ -330,32 +326,29 @@ func parseSegmentIndex(segmentName string) int {
 
 // storeStreamFile 并行写入 Redis 缓存与 MinIO；返回 MinIO（持久存储）是否写入成功。
 // Redis 只是缓存，失败只记日志。
-func (p *PipelineProcessor) storeStreamFile(ctx context.Context, streamID, fileName string, data []byte, isNetease bool) bool {
+func (p *PipelineProcessor) storeStreamFile(ctx context.Context, key model.StreamKey, fileName string, data []byte) bool {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		cacheKey := fmt.Sprintf("segment:%s:%s", streamID, fileName)
-		if err := cache.SetSegmentCache(cacheKey, data, 1800*time.Second); err != nil {
+		if err := cache.SetSegmentCache(segmentCacheKey(key, fileName), data, segmentCacheTTL); err != nil {
 			logger.Warn("分片写入Redis失败",
 				logger.String("segment", fileName),
 				logger.ErrorField(err))
 		}
 	}()
 
-	stored := p.uploadToMinIO(ctx, streamID, fileName, data, isNetease)
+	stored := p.uploadToMinIO(ctx, key.ObjectKey(fileName), fileName, data)
 	wg.Wait()
 	return stored
 }
 
-// uploadToMinIO 上传单个流文件到 MinIO；受处理 ctx 约束，处理超时后不再上传
-func (p *PipelineProcessor) uploadToMinIO(ctx context.Context, streamID, fileName string, data []byte, isNetease bool) bool {
+// uploadToMinIO 把流文件 fileName 上传到对象存储的 objectKey；受处理 ctx 约束，处理超时后不再上传
+func (p *PipelineProcessor) uploadToMinIO(ctx context.Context, objectKey, fileName string, data []byte) bool {
 	client := storage.GetMinioClient()
 	if client == nil {
 		return false
 	}
-
-	minioPath := model.StreamKey{ID: streamID, Netease: isNetease}.ObjectKey(fileName)
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -364,7 +357,7 @@ func (p *PipelineProcessor) uploadToMinIO(ctx context.Context, streamID, fileNam
 		ContentType:      streamContentType(fileName),
 		DisableMultipart: true,
 	}
-	if _, err := client.PutObject(ctx, p.cfg.MinioBucket, minioPath, bytes.NewReader(data), int64(len(data)), opts); err != nil {
+	if _, err := client.PutObject(ctx, p.cfg.MinioBucket, objectKey, bytes.NewReader(data), int64(len(data)), opts); err != nil {
 		logger.Warn("分片上传MinIO失败",
 			logger.String("segment", fileName),
 			logger.ErrorField(err))

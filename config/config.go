@@ -19,7 +19,7 @@ type Config struct {
 	AudioBitrate   string // e.g., "192k"
 	HLSSegmentTime string
 	SourceAudioDir string // Base directory for storing original uploaded audio files
-	StaticDir      string // Root directory for serving static files (HLS streams, covers)
+	StaticDir      string // 本地临时文件的根目录：转码中与刚转完的 HLS 流在 <StaticDir>/transcode 下；/static/ 由 MinIO 提供，不读这里
 	WebAppDir      string // Path to the web application's UI files
 	DBHost         string
 	DBPort         string

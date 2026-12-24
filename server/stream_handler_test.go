@@ -18,6 +18,7 @@ import (
 	"Bt1QFM/cache"
 	"Bt1QFM/config"
 	"Bt1QFM/core/audio"
+	"Bt1QFM/model"
 
 	"github.com/go-redis/redis/v8"
 )
@@ -99,7 +100,7 @@ func uniqueID(prefix string) string {
 // 流 ID 与文件名会被拼进本地路径：试图跳出流目录的请求被拒绝，不依赖路由层的路径清理。
 func TestStreamPathTraversalIsRejected(t *testing.T) {
 	env := newStreamTestEnv(t, nil)
-	secret := filepath.Join(env.staticDir, "temp", "secret.txt")
+	secret := filepath.Join(env.staticDir, "transcode", "secret.txt") // 紧挨着本地分片目录
 	if err := os.MkdirAll(filepath.Dir(secret), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestStreamPathTraversalIsRejected(t *testing.T) {
 func TestStoredStreamFilesAreServedImmutable(t *testing.T) {
 	env := newStreamTestEnv(t, nil)
 	id := uniqueID("7")
-	dir := filepath.Join(env.staticDir, "temp", "streams", id)
+	dir := filepath.Join(env.staticDir, "transcode", filepath.FromSlash(model.StreamKey{ID: id}.Dir())) // 本地分片目录，StreamGet 先读这里
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 	env := newStreamTestEnv(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil })
 	audioFile = sineWave(t, env.ffmpeg, 12)
 	id := uniqueID("9")
-	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(id) })
+	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
 
 	const concurrent = 3
 	var wg sync.WaitGroup
@@ -213,7 +214,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 func TestNeteaseStreamFailsFastWhenUpstreamUnavailable(t *testing.T) {
 	env := newStreamTestEnv(t, func(string) (string, error) { return "", errors.New("版权限制") })
 	id := uniqueID("10")
-	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(id) })
+	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
 
 	start := time.Now()
 	resp, _ := env.get(t, "/streams/netease/"+id+"/playlist.m3u8")

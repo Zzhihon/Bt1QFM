@@ -3,6 +3,8 @@ package audio
 import (
 	"strings"
 	"testing"
+
+	"Bt1QFM/model"
 )
 
 func playlistSegments(m3u8 string) []string {
@@ -17,7 +19,7 @@ func playlistSegments(m3u8 string) []string {
 
 // 回归：worker 并行登记分片，曾把 0、2、3 这样带空洞的集合直接写进 EVENT 播放列表。
 func TestProgressivePlaylistOnlyListsContiguousPrefix(t *testing.T) {
-	s := NewProgressiveHLSManager().CreateState("42", true, 4)
+	s := NewProgressiveHLSManager().CreateState(model.StreamKey{ID: "42", Netease: true}, 4)
 	for _, idx := range []int{0, 2, 3} {
 		s.AddSegment(idx, 4)
 	}
@@ -40,7 +42,7 @@ func TestProgressivePlaylistOnlyListsContiguousPrefix(t *testing.T) {
 }
 
 func TestProgressivePlaylistTypeAndEndList(t *testing.T) {
-	s := NewProgressiveHLSManager().CreateState("7", false, 4)
+	s := NewProgressiveHLSManager().CreateState(model.StreamKey{ID: "7"}, 4)
 	s.AddSegment(0, 4)
 	s.AddSegment(1, 4)
 
@@ -68,7 +70,7 @@ func TestProgressivePlaylistTypeAndEndList(t *testing.T) {
 
 // 转码中至少要 2 个连续分片才开始播放；转码完成后哪怕只有 1 个分片（短音频）也可以播放。
 func TestCompletedShortStreamIsPlayable(t *testing.T) {
-	s := NewProgressiveHLSManager().CreateState("short", true, 4)
+	s := NewProgressiveHLSManager().CreateState(model.StreamKey{ID: "short", Netease: true}, 4)
 	s.AddSegment(0, 3)
 	if s.HasEnoughSegmentsToPlay() {
 		t.Fatal("转码中只有 1 个分片时不应开始播放")

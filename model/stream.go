@@ -33,7 +33,8 @@ func NeteaseStream(songID int64) StreamKey {
 	return StreamKey{ID: strconv.FormatInt(songID, 10), Netease: true}
 }
 
-func (k StreamKey) dir() string {
+// Dir 是流的目录 "streams/[netease/]<id>"（不以 "/" 开头）：URL、对象存储路径与本地临时目录都在它下面
+func (k StreamKey) Dir() string {
 	if k.Netease {
 		return "streams/netease/" + k.ID
 	}
@@ -42,7 +43,7 @@ func (k StreamKey) dir() string {
 
 // BaseURL 是流内文件的 URL 前缀（以 "/" 结尾），即 ffmpeg 的 -hls_base_url
 func (k StreamKey) BaseURL() string {
-	return "/" + k.dir() + "/"
+	return "/" + k.Dir() + "/"
 }
 
 // PlaylistURL 是流的播放列表 URL
@@ -52,7 +53,7 @@ func (k StreamKey) PlaylistURL() string {
 
 // ObjectKey 是流内文件在对象存储中的路径
 func (k StreamKey) ObjectKey(fileName string) string {
-	return k.dir() + "/" + fileName
+	return k.Dir() + "/" + fileName
 }
 
 // streamName 是流 ID 与文件名允许的形式：不含路径分隔符，不以 "." 开头（排除 "."、".." 与隐藏文件）。

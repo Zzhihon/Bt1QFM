@@ -154,23 +154,27 @@ func TestShouldPreheatWaitsForCurrentSongTranscode(t *testing.T) {
 	})
 	p := newPreheater(sp)
 	nearEndReport := &MasterSyncData{SongID: "186016", Position: 7, Duration: 8000, IsPlaying: true}
+	current := model.NeteaseStream(186016)
 
 	if !sp.StartNetease("186016") {
 		t.Fatal("应能开始处理当前歌")
 	}
-	if p.shouldPreheat(nearEndReport) {
+	if p.shouldPreheat(nearEndReport, current) {
 		t.Fatal("当前歌转码中不应预热")
+	}
+	if !p.shouldPreheat(nearEndReport, model.LocalStream(186016)) {
+		t.Fatal("在放的是本地歌 186016：同号的网易云歌曲在转码，不是当前歌在转码，应预热")
 	}
 	close(release)
 	waitIdle(t, sp, "186016")
 
-	if !p.shouldPreheat(nearEndReport) {
+	if !p.shouldPreheat(nearEndReport, current) {
 		t.Fatal("当前歌已转码且快放完时应预热")
 	}
-	if p.shouldPreheat(&MasterSyncData{SongID: "186016", Position: 7, Duration: 8000}) {
+	if p.shouldPreheat(&MasterSyncData{SongID: "186016", Position: 7, Duration: 8000}, current) {
 		t.Fatal("暂停时不应预热")
 	}
-	if p.shouldPreheat(&MasterSyncData{SongID: "186016", Position: 60, Duration: 240000, IsPlaying: true}) {
+	if p.shouldPreheat(&MasterSyncData{SongID: "186016", Position: 60, Duration: 240000, IsPlaying: true}, current) {
 		t.Fatal("离结束还远时不应预热")
 	}
 }
@@ -187,10 +191,11 @@ func expectRequest(t *testing.T, requested <-chan string, want string) {
 	}
 }
 
+// waitIdle 等网易云歌曲 songID 的处理结束
 func waitIdle(t *testing.T, sp *audio.StreamProcessor, songID string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for sp.IsProcessing(songID) {
+	for sp.IsProcessing(model.StreamKey{ID: songID, Netease: true}) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s 的处理没有结束", songID)
 		}

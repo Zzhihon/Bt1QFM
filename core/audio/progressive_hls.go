@@ -20,8 +20,7 @@ const (
 // 分片由多个 worker 并行登记，完成顺序不确定；而 EVENT 播放列表只允许在末尾追加。
 // 因此播放列表与"可播放分片数"都只认从 0 开始的连续前缀——中间的空洞会让播放器跳段或错位。
 type ProgressiveHLSState struct {
-	streamID        string
-	baseURL         string
+	key             model.StreamKey
 	segmentDuration float64
 
 	mu            sync.RWMutex
@@ -32,46 +31,43 @@ type ProgressiveHLSState struct {
 
 // ProgressiveHLSManager 管理所有渐进式 HLS 会话
 type ProgressiveHLSManager struct {
-	states map[string]*ProgressiveHLSState
+	states map[model.StreamKey]*ProgressiveHLSState // 按来源与 ID 区分：本地曲目 N 与网易云歌曲 N 是两路流
 	mu     sync.RWMutex
 }
 
 // NewProgressiveHLSManager 创建管理器
 func NewProgressiveHLSManager() *ProgressiveHLSManager {
-	return &ProgressiveHLSManager{states: make(map[string]*ProgressiveHLSState)}
+	return &ProgressiveHLSManager{states: make(map[model.StreamKey]*ProgressiveHLSState)}
 }
 
-// CreateState 创建新的渐进式 HLS 状态（覆盖同一 streamID 的旧状态）
-func (m *ProgressiveHLSManager) CreateState(streamID string, isNetease bool, segmentDuration float64) *ProgressiveHLSState {
+// CreateState 创建新的渐进式 HLS 状态（覆盖这路流的旧状态）
+func (m *ProgressiveHLSManager) CreateState(key model.StreamKey, segmentDuration float64) *ProgressiveHLSState {
 	state := &ProgressiveHLSState{
-		streamID:        streamID,
-		baseURL:         model.StreamKey{ID: streamID, Netease: isNetease}.BaseURL(),
+		key:             key,
 		segmentDuration: segmentDuration,
 		durations:       make(map[int]float64),
 	}
 
 	m.mu.Lock()
-	m.states[streamID] = state
+	m.states[key] = state
 	m.mu.Unlock()
 
-	logger.Info("创建渐进式HLS状态",
-		logger.String("streamId", streamID),
-		logger.Bool("isNetease", isNetease))
+	logger.Info("创建渐进式HLS状态", logger.String("stream", key.Dir()))
 	return state
 }
 
 // GetState 获取状态
-func (m *ProgressiveHLSManager) GetState(streamID string) *ProgressiveHLSState {
+func (m *ProgressiveHLSManager) GetState(key model.StreamKey) *ProgressiveHLSState {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.states[streamID]
+	return m.states[key]
 }
 
 // RemoveState 移除状态
-func (m *ProgressiveHLSManager) RemoveState(streamID string) {
+func (m *ProgressiveHLSManager) RemoveState(key model.StreamKey) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.states, streamID)
+	delete(m.states, key)
 }
 
 // AddSegment 登记一个已可读取的分片
@@ -90,7 +86,7 @@ func (s *ProgressiveHLSState) MarkComplete(totalDuration float64) {
 	s.totalDuration = totalDuration
 
 	logger.Info("渐进式HLS转码完成",
-		logger.String("streamId", s.streamID),
+		logger.String("stream", s.key.Dir()),
 		logger.Int("totalSegments", len(s.durations)),
 		logger.Int("contiguousSegments", s.contiguousLocked()),
 		logger.Float64("totalDuration", totalDuration))
@@ -149,7 +145,7 @@ func (s *ProgressiveHLSState) GenerateM3U8() string {
 	count := s.contiguousLocked()
 	for idx := 0; idx < count; idx++ {
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n", s.segmentDurationLocked(idx, count))
-		fmt.Fprintf(&b, "%s%s\n", s.baseURL, segmentFileName(idx))
+		fmt.Fprintf(&b, "%s%s\n", s.key.BaseURL(), segmentFileName(idx))
 	}
 
 	if s.complete {

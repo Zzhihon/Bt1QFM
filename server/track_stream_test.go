@@ -9,6 +9,7 @@ import (
 
 	"Bt1QFM/config"
 	"Bt1QFM/core/audio"
+	"Bt1QFM/model"
 	"Bt1QFM/repository"
 )
 
@@ -47,7 +48,7 @@ func TestUploadedTrackStreamIsAddressedByTrackID(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(30 * time.Second)
-	for sp.IsProcessing("42") {
+	for sp.IsProcessing(model.LocalStream(42)) {
 		if time.Now().After(deadline) {
 			t.Fatal("30 秒内没有处理完")
 		}

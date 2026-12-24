@@ -413,6 +413,8 @@ func TestExportedMethodsAndTypesAreReferenced(t *testing.T) {
 
 // TestStreamPathsBuiltOnlyByStreamKey：流的 URL 与对象存储路径 "/streams/[netease/]<id>/<file>" 是对外约定
 // （前端、数据库里的 hls 路径、MinIO 对象键都依赖它），只能由 model.StreamKey 构造与解析。
+// 本地临时目录、Redis 键也由它派生（T-REL-14）：单独的 "streams" 路径段同样不许出现，
+// 否则 filepath.Join(…, "streams", id) 这类只用裸 ID 的拼法就绕过了检查，本地曲目 N 与网易云歌曲 N 又会混在一起。
 func TestStreamPathsBuiltOnlyByStreamKey(t *testing.T) {
 	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
 		if rel == "model/stream.go" || isTestCode(rel) {
@@ -420,7 +422,11 @@ func TestStreamPathsBuiltOnlyByStreamKey(t *testing.T) {
 		}
 		ast.Inspect(file, func(n ast.Node) bool {
 			lit, ok := n.(*ast.BasicLit)
-			if ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "streams/") {
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value) // 反引号与双引号写法一视同仁
+			if err == nil && (strings.Contains(value, "streams/") || strings.Trim(value, "/") == "streams") {
 				t.Errorf("%s: stream path literal %s; build it with model.StreamKey", fset.Position(lit.Pos()), lit.Value)
 			}
 			return true
