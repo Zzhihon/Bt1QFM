@@ -133,12 +133,13 @@ func (r *mysqlChatRepository) CreateMessage(message *model.ChatMessage) (int64, 
 
 // GetMessagesBySessionID retrieves messages for a session with a limit.
 func (r *mysqlChatRepository) GetMessagesBySessionID(sessionID int64, limit int) ([]*model.ChatMessage, error) {
-	// Get the most recent messages, ordered by created_at ASC for conversation flow
+	// 取最近 limit 条，再倒回时间顺序。同一时刻写入的几条（created_at 相同）按 id 排，
+	// 否则一问一答落在同一秒时谁先谁后不确定
 	query := `
 		SELECT id, session_id, role, content, songs, created_at
 		FROM chat_messages
 		WHERE session_id = ?
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`
 

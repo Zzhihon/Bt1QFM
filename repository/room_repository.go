@@ -178,7 +178,8 @@ func (r *gormRoomRepository) CreateMessage(ctx context.Context, msg *model.RoomM
 	return r.db.WithContext(ctx).Create(msg).Error
 }
 
-// GetMessagesWithUser 获取带用户名的消息列表
+// GetMessagesWithUser 获取带用户名的消息列表，新的在前。created_at 相同的按 id 排，
+// 翻页（OFFSET）时同一时刻的几条才不会重复出现或被跳过
 func (r *gormRoomRepository) GetMessagesWithUser(ctx context.Context, roomID string, limit, offset int) ([]*model.RoomMessageWithUser, error) {
 	// 使用原生 SQL 查询，手动处理 songs JSON 字段
 	// GORM 的 .Table().Select().Scan() 不会自动调用自定义类型的 Scan 方法
@@ -195,7 +196,7 @@ func (r *gormRoomRepository) GetMessagesWithUser(ctx context.Context, roomID str
 		FROM room_messages
 		LEFT JOIN users ON room_messages.user_id = users.id
 		WHERE room_messages.room_id = ?
-		ORDER BY room_messages.created_at DESC
+		ORDER BY room_messages.created_at DESC, room_messages.id DESC
 		LIMIT ? OFFSET ?
 	`
 

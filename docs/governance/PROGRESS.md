@@ -4945,3 +4945,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **另记**：核对时确认两条 MySQL 连接解读时间的方式不同（`db.DB` 按 UTC，GORM 按进程时区），影响取决于生产的时区设置，记为 T-DB-06 待确认。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 97/97。本批不改后端。
+
+## 批次 151：同一时刻写入的聊天记录按 id 定先后（T-REL-37）（2026-12-25）
+
+**问题**（批次 136 之后后端扫描的未复核项，本批在真实 MySQL 上复现）：房间聊天记录（`GetMessagesWithUser`）与 AI 聊天记录（`GetMessagesBySessionID`）只按 `created_at DESC` 排序，并列时顺序不确定。
+- 房间消息按 `LIMIT ? OFFSET ?` 翻页，同一时刻的几条会在相邻两页重复出现、另一条被跳过。
+- AI 聊天取最近 50 条再倒回时间顺序；一问一答落在同一秒时可能倒过来，下一轮作为上下文发给模型。
+
+**改动**：两条查询都加 `id DESC` 作第二排序键。`id` 自增，与写入顺序一致。
+
+**测试**：新增 `repository/room_messages_test.go` 的 `TestRoomMessagesWithSameTimeKeepInsertionOrder`：同一时刻写入 first、second、third，每页 1 条读三页，应为 third、second、first。
+- 换回旧的 `room_repository.go` 在真实 MySQL 上复跑失败：读到 `[third second third]`。
+- AI 聊天表在仓库里没有建表语句（T-DB-04），测试建不出这张表，只改查询。
+
+**验证**：
+- mac-air（MySQL 8.0.46 容器 `docker.m.daocloud.io/library/mysql:8.0`，colima）：`TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:13306)/' GOTOOLCHAIN=local go test -race -count=1 ./...` 退出码 0。mac-air 没有 `redis-server`，Redis 测试在那里跳过。
+- 本机：`GOTOOLCHAIN=local make go-check` 退出码 0（Redis 测试在本机运行，MySQL 测试跳过）。
+
+**另记**：T-WEB-76（hls.js 致命网络错误无限重试）记为待确认：放弃之后停下并提示还是自动切歌，需要产品选定。
+
