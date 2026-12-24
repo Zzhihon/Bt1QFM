@@ -4793,3 +4793,17 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `MusicLibraryView.tsx`、`PlayerContext.tsx` 复跑失败：等待超时（10000ms）：重取后播放列表只剩 lib-2。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 92/92。本批不改后端。
+
+## 批次 141：听众切到听歌模式后不再另发 master_request（T-ROOM-13）（2026-12-25）
+
+**问题**（批次 136 之后的前端扫描，已复核）：听众点“切换到一起听模式”，`POST /api/rooms/mode` 成功后 `RoomView` 再等 500 ms 经 WebSocket 发一次 `master_request`。服务端 `RoomManager.SwitchMode` 已经在房主正在听歌模式时请他上报一次，于是房主上报两次，每次都转发给所有听歌模式的成员。这是 T-ROOM-07 去掉 `mode_sync` 时留下的：那时模式经 WebSocket 切换，延迟是为了等模式生效。
+
+**改动**：
+- `RoomView.handleSwitchMode` 删掉这次延迟请求；`RoomContext` 删掉 `requestMasterPlayback`（唯一调用方）。
+- 本页的模式在发 POST 之前就已是听歌模式（`useListenSync.switchMode` 先设 `pendingMode`），服务端更新连接的模式之后才请房主上报，所以房主回的 `master_sync` 不会被本页丢掉。
+- 服务端的 `MsgTypeMasterRequest` 客户端入口留给还没刷新的旧页面，记入 T-ROOM-12。
+
+**测试**：新增 e2e“房间听众切到听歌模式：只经 HTTP 切换，不再经 WebSocket 另发 master_request”，切换后等 1 秒，断言本页没有发 `master_request`。服务端切换时请房主上报由 `core/room/listen_sync_test.go` 覆盖。
+- 换回旧的 `RoomView.tsx`、`RoomContext.tsx`、`types/index.ts` 复跑失败：不应再发 master_request，实际 1 条。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 93/93。本批不改后端。

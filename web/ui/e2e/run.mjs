@@ -1658,6 +1658,19 @@ const tests = [
     },
   },
   {
+    name: '房间听众切到听歌模式：只经 HTTP 切换，不再经 WebSocket 另发 master_request（服务端切换时已请房主上报）',
+    async run({ chrome, app, wsMessages }) {
+      const since = wsMessages.length;
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      // 旧代码在切换成功 500 ms 后才发，等过这段时间再看
+      await sleep(1000);
+      const requests = sentOfType(wsMessages.slice(since), 'master_request');
+      assert(requests.length === 0, `不应再发 master_request，实际 ${requests.length} 条`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间听众：房主同步与切歌消息里的歌按来源与 ID 判断，本地歌 1 与网易云歌曲 1 之间照样切换',
     async run({ chrome, app, wsMessages, wsSend, backendLog }) {
       const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });

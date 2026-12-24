@@ -62,9 +62,6 @@ interface RoomContextType {
 
   // 权限管理
   grantControl: (targetUserId: number, canControl: boolean) => void;
-
-  // 请求房主播放状态
-  requestMasterPlayback: () => void;
 }
 
 const RoomContext = createContext<RoomContextType | undefined>(undefined);
@@ -831,11 +828,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     sendWSMessage('grant_control', { targetUserId, canControl });
   }, [sendWSMessage]);
 
-  // 请求房主播放状态
-  const requestMasterPlayback = useCallback(() => {
-    sendWSMessage('master_request');
-  }, [sendWSMessage]);
-
   // 切歌同步（有权限用户切歌后发送）
   const sendSongChange = useCallback((data: Omit<SongChangeData, 'changedBy' | 'changedByName' | 'timestamp'>) => {
     sendWSMessage('song_change', data);
@@ -965,7 +957,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     reorderPlaylist,
     sendMessage,
     grantControl,
-    requestMasterPlayback,
   };
 
   return (

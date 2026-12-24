@@ -85,7 +85,6 @@ const RoomView: React.FC = () => {
     switchMode,
     isOwner,
     isSyncing,
-    requestMasterPlayback,
   } = useRoom();
 
   const isDesktop = useMediaQuery('(min-width: 768px)'); // Tailwind 的 md 断点
@@ -143,14 +142,8 @@ const RoomView: React.FC = () => {
   // 切换模式
   const handleSwitchMode = async () => {
     const newMode = listening ? 'chat' : 'listen';
+    // 听众切到听歌模式时，服务端在房主正在听歌模式时请他上报一次进度（RoomManager.SwitchMode），这里不用再请求
     if (!(await switchMode(newMode))) return;
-
-    // 如果切换到听歌模式且不是房主，请求房主当前播放状态
-    if (newMode === 'listen' && !isOwner) {
-      setTimeout(() => {
-        requestMasterPlayback();
-      }, 500); // 延迟 500ms 确保模式切换完成
-    }
 
     addToast({
       type: 'success',
