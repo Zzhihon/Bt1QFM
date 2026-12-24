@@ -5458,3 +5458,35 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - `netease` 用本地替身服务记录请求：`-l 7 -o 14` 发出 `limit=7&offset=14`，不给时是 `limit=10&offset=0`。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+## 批次 176：上传表单的“取消”真的中止上传；专辑上传在客户端断开后照样把建好的曲目加进专辑（T-WEB-88，2026-12-25）
+
+**问题**（扫描子代理的发现 #8）：两个上传表单的“取消”都只调用 `onCancel`，父组件把表单关掉，`fetch` 照样传完。过一会儿弹出“歌曲上传成功”，`onUploadSuccess` 又重取一次列表。曲库页顶栏的“取消上传”同样只是关掉表单。
+
+**改动**：
+- 新增 `web/ui/src/hooks/useAbortableUpload.ts`，曲库上传与专辑上传共用：
+  - `begin()` 返回交给 `fetch` 的 `signal`；`abort()` 中止；
+  - 表单卸载时也中止，覆盖“取消”按钮、顶栏的“取消上传”、离开页面三条路径。
+- 两个表单的“取消”先中止再关掉表单。`fetch` 带上 `signal`，被中止时只提示“已取消上传”，不提示失败，也不调用 `onUploadSuccess`。
+- **服务端**（`server/album_handler.go`）：
+  - 前端真的中止之后，专辑上传会出现新的半途状态：文件已经传完、曲目已建好，客户端这时断开，`AddTracksToAlbum(r.Context(), …)` 因 ctx 已取消而失败，这几首只留在曲库里、不在专辑里；
+  - 改为 `context.WithoutCancel(r.Context())`；
+  - 曲库上传在表单读完之后不用请求的 ctx，本来就会处理完。
+
+**中止的边界**：
+- 文件传完之前中止，服务端收不到完整的表单，什么也不建。
+- 已经传完、服务端正在处理（转存封面、建记录，通常不到一秒）时中止，服务端照样处理完，这首歌会出现在曲库或专辑里，前端提示的仍是“已取消上传”。
+- `fetch` 拿不到上传进度，前端分不清这两种情况，这里记下这个窗口。
+
+**测试**：
+- 新增 e2e“上传进行中点‘取消’中止请求……（曲库上传与专辑上传）”：
+  - 替身上传接口晚 1.5 秒应答。点上传，等请求发出，再点取消；
+  - 断言出现“已取消上传”；2 秒后没有“歌曲上传成功”，也没有重取列表；
+  - 替身到点应答时 CDP 报 `Invalid InterceptionId`，每个表单恰好一次，证明请求真的被中止了，不只是界面关掉。
+- 新增 `TestAlbumUploadFinishesAfterClientLeaves`：替身专辑仓库在查过专辑后取消请求的 ctx，`AddTracksToAlbum` 与 MySQL 仓库一样在 ctx 取消时失败。为此新增 `postAlbumTracksWithContext`。
+
+**复跑**：
+- 换回上一版的两个表单：等不到“已取消上传”，超时失败。
+- 换回上一版 `album_handler.go`：500 “Failed to add tracks to album”，曲目没加进专辑。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 109/109。

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
+import { useAbortableUpload } from '../../hooks/useAbortableUpload';
 import { AUDIO_ACCEPT, COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isAudioFile, isCoverImage } from '../../utils/upload';
 
 interface UploadFormProps {
@@ -21,6 +22,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
   
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const upload = useAbortableUpload();
   const [trackMetadata, setTrackMetadata] = useState<TrackMetadata>({
     title: '',
     artist: '',
@@ -68,6 +70,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
     if (selectedFiles.length === 0) return;
     
     setIsUploading(true);
+    const signal = upload.begin();
     const formData = new FormData();
     
     // 添加音频文件
@@ -88,7 +91,8 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
     try {
       const response = await fetch('/api/upload', {
         method: 'POST',
-        body: formData
+        body: formData,
+        signal
       });
 
       if (!response.ok) {
@@ -106,6 +110,10 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
       });
       onUploadSuccess?.();
     } catch (error) {
+      if (signal.aborted) {
+        addToast({ type: 'info', message: '已取消上传', duration: 3000 });
+        return;
+      }
       console.error('Error uploading tracks:', error);
       addToast({ type: 'error', message: '上传失败', duration: 3000 });
     } finally {
@@ -210,7 +218,10 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
         {/* 操作按钮 */}
         <div className="flex justify-end space-x-4">
           <button
-            onClick={onCancel}
+            onClick={() => {
+              upload.abort();
+              onCancel?.();
+            }}
             className="px-4 py-2 bg-cyber-bg text-cyber-secondary rounded hover:bg-cyber-hover-secondary transition-colors"
           >
             取消

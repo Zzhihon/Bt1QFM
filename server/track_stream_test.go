@@ -280,6 +280,12 @@ func audioFile(name string) uploadFile { return uploadFile{name, silentWAV()} }
 // postAlbumTracks 以前端 AlbumTrackUploadForm 的表单形状调用 POST /api/albums/upload-tracks
 func postAlbumTracks(t *testing.T, h *APIHandler, files ...uploadFile) *httptest.ResponseRecorder {
 	t.Helper()
+	return postAlbumTracksWithContext(t, context.Background(), h, files...)
+}
+
+// postAlbumTracksWithContext 同 postAlbumTracks，请求带着 ctx（用来模拟客户端断开）
+func postAlbumTracksWithContext(t *testing.T, ctx context.Context, h *APIHandler, files ...uploadFile) *httptest.ResponseRecorder {
+	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	form.WriteField("albumId", "7")
@@ -293,7 +299,7 @@ func postAlbumTracks(t *testing.T, h *APIHandler, files ...uploadFile) *httptest
 	form.Close()
 	req := httptest.NewRequest(http.MethodPost, "/api/albums/upload-tracks", &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	req = req.WithContext(auth.WithIdentity(req.Context(), auth.Identity{UserID: 9}))
+	req = req.WithContext(auth.WithIdentity(ctx, auth.Identity{UserID: 9}))
 	rec := httptest.NewRecorder()
 	h.UploadTracksToAlbumHandler(rec, req)
 	return rec
@@ -333,5 +339,39 @@ func TestAlbumUploadSkipsFileWhoseTrackCannotBeSaved(t *testing.T) {
 	}
 	if len(albums.added) != 1 || albums.added[0] != 42 {
 		t.Fatalf("建成的曲目 42 应加进专辑，实际 %v", albums.added)
+	}
+}
+
+// clientLeavesAfterUpload 在查过专辑之后取消请求的 ctx：模拟文件已经传完、服务端还在处理时客户端断开（前端点了“取消”）。
+// AddTracksToAlbum 与 MySQL 仓库一样，ctx 已取消时失败
+type clientLeavesAfterUpload struct {
+	albumTracks
+	leave context.CancelFunc
+}
+
+func (r *clientLeavesAfterUpload) GetAlbumByID(ctx context.Context, id int64) (*model.Album, error) {
+	defer r.leave()
+	return r.albumTracks.GetAlbumByID(ctx, id)
+}
+
+func (r *clientLeavesAfterUpload) AddTracksToAlbum(ctx context.Context, albumID int64, trackIDs []int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.albumTracks.AddTracksToAlbum(ctx, albumID, trackIDs)
+}
+
+// 文件传完后客户端断开，已经建好的曲目照样加进专辑：原来用请求的 ctx 加，断开后失败，曲目只留在曲库里、不在专辑里
+func TestAlbumUploadFinishesAfterClientLeaves(t *testing.T) {
+	ctx, leave := context.WithCancel(context.Background())
+	defer leave()
+	tracks, albums := newRecordingTrackRepo(), &clientLeavesAfterUpload{leave: leave}
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, nil)
+	h := NewAPIHandler(tracks, nil, albums, sp, &config.Config{})
+
+	rec := postAlbumTracksWithContext(t, ctx, h, audioFile("a.wav"))
+	waitStreamDone(t, sp, 42)
+	if rec.Code != http.StatusOK || len(albums.added) != 1 || albums.added[0] != 42 {
+		t.Fatalf("客户端断开后曲目 42 仍应加进专辑：状态 %d，加进专辑 %v，响应 %s", rec.Code, albums.added, rec.Body)
 	}
 }

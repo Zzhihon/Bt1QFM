@@ -908,6 +908,58 @@ const tests = [
     },
   },
   {
+    name: '上传进行中点“取消”中止请求：提示“已取消上传”，之后不再弹出“歌曲上传成功”、不重取列表（曲库上传与专辑上传）',
+    async run({ chrome, app }) {
+      const album = { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks*', body: [] },
+          { urlPattern: '*/api/upload', delay: 1500, status: 201, body: { message: 'Track upload started', trackId: 5 } },
+          { urlPattern: '*/api/albums/7', body: album },
+          { urlPattern: '*/api/albums/7/tracks', body: [] },
+          { urlPattern: '*/api/albums/upload-tracks', delay: 1500, body: { message: 'Tracks uploaded successfully', count: 1, failed: 0 } },
+        ],
+        initScript: loggedIn(''),
+      });
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)})`;
+      const requestsTo = (path) => page.requests.filter((r) => r.method !== 'OPTIONS' && new URL(r.url).pathname === path).length;
+      // 请求真的被中止了：替身到点应答时，CDP 因为请求已不存在报 Invalid InterceptionId
+      const abortedRequests = () => page.exceptions.filter((e) => e.includes('Invalid InterceptionId')).length;
+
+      for (const [index, { path, open, endpoint, list }] of [
+        { path: '/music-library', open: '上传音乐', endpoint: '/api/upload', list: '/api/tracks' },
+        { path: '/album/7', open: '添加单曲', endpoint: '/api/albums/upload-tracks', list: '/api/albums/7/tracks' },
+      ].entries()) {
+        await page.goto(`${app}${BASE}${path}`);
+        await page.waitFor(`!!${button(open)}`, `${path} 渲染`);
+        await page.evaluate(`${button(open)}.click()`);
+        await page.waitFor(`!!document.querySelector('#track-upload')`, `${path} 上传表单展开`);
+        await page.evaluate(`(() => {
+          const input = document.querySelector('#track-upload');
+          const files = new DataTransfer();
+          files.items.add(new File(['x'], 'song.mp3', { type: 'audio/mpeg' }));
+          input.files = files.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await page.waitFor(`${button('上传')} && !${button('上传')}.disabled`, `${path} 选好文件后可以上传`);
+        await page.evaluate(`${button('上传')}.click()`);
+        await until(() => requestsTo(endpoint) === 1, `${path} 发出 POST ${endpoint}`);
+        const listLoads = requestsTo(list);
+
+        await page.evaluate(`${button('取消')}.click()`);
+        await page.waitFor(`document.body.innerText.includes('已取消上传')`, `${path} 提示已取消上传`);
+        await sleep(2000);
+        assert(!(await page.evaluate(`document.body.innerText.includes('歌曲上传成功')`)), `${path} 取消后替身应答到了也不应提示“歌曲上传成功”`);
+        assert(requestsTo(list) === listLoads, `${path} 取消后不应重取 ${list}（按上传成功处理）`);
+        assert(abortedRequests() === index + 1, `${path} 点取消应中止 POST ${endpoint}，替身照常应答了它`);
+      }
+      const exceptions = page.exceptions.filter((e) => !e.includes('Invalid InterceptionId'));
+      assert(exceptions.length === 0, `页面异常：${exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP；选 SVG 当场提示，不等上传后被拒',
     async run({ chrome, app }) {
       const page = await chrome.newPage({ blockedUrls, responses: [{ urlPattern: '*/api/tracks*', body: [] }], initScript: loggedIn('') });

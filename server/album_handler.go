@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,8 +123,9 @@ func (h *APIHandler) UploadTracksToAlbumHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// 将tracks添加到专辑
-	err = h.albumRepo.AddTracksToAlbum(r.Context(), albumID, trackIDs)
+	// 曲目已经建好、开始转码：客户端这时断开（前端点了“取消”）也要加进专辑。
+	// 用请求的 ctx 会在断开后失败，这几首歌只留在曲库里、不在专辑里
+	err = h.albumRepo.AddTracksToAlbum(context.WithoutCancel(r.Context()), albumID, trackIDs)
 	if err != nil {
 		logger.Error("把上传的曲目加进专辑失败", logger.Int64("albumId", albumID), logger.ErrorField(err))
 		http.Error(w, "Failed to add tracks to album", http.StatusInternalServerError)
