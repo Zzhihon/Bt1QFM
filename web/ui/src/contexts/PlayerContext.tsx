@@ -3,7 +3,7 @@ import { Track, PlayMode, PlayerState, RoomPlaylistItem, RoomPlaylistPermissions
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { authInterceptor } from '../utils/authInterceptor';
-import { fromSavedTrack, parseRoomSongId, playlistStreamQuery, roomItemToTrack, roomSongIdOf, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
+import { fromSavedTrack, parseRoomSongId, playlistStreamQuery, roomItemToTrack, sameStream, streamPlaylistUrl, trackStream, trackStreamUrl } from '../utils/stream';
 import { getBackendUrl } from '../utils/backend';
 import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
@@ -370,11 +370,9 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }));
   };
 
-  // 获取当前歌曲在房间歌单中的索引
-  const getCurrentRoomIndex = (roomPlaylist: RoomPlaylistItem[]): number => {
-    const currentTrackId = roomSongIdOf(playerState.currentTrack);
-    return roomPlaylist.findIndex(item => parseRoomSongId(item.songId).id === currentTrackId || item.songId === currentTrackId);
-  };
+  // 当前歌曲在房间歌单中的索引：按来源与 ID 认歌，本地歌 N 与网易云歌曲 N 不是同一首
+  const getCurrentRoomIndex = (roomPlaylist: RoomPlaylistItem[]): number =>
+    roomPlaylist.findIndex(item => sameStream(playerState.currentTrack, roomItemToTrack(item)));
 
   // 房间歌单里的上一首/下一首（首尾循环），并派发切歌事件让 RoomContext 同步给房间；没有切歌权限或歌单为空时不动
   const handleRoomStep = (step: 1 | -1) => {

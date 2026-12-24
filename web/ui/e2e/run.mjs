@@ -396,6 +396,31 @@ const tests = [
     },
   },
   {
+    name: '房间模式：上一首、下一首按来源与 ID 找当前歌，本地歌 3 不当作排在前面的同号网易云歌曲 3',
+    async run({ chrome, app }) {
+      // 歌单：网易云歌曲 3、本地歌 3、网易云歌曲 2；正在放本地歌 3（第 2 首）。都是 20 秒以上的歌，点按钮期间不会放完自动切歌
+      const roomPlaylist = [
+        { songId: 'netease_3', name: 'netease-three', artist: 'e2e', cover: '', duration: 20, position: 0 },
+        { songId: 'local_3', name: LOCAL_LONG.title, artist: 'e2e', cover: '', duration: 20, position: 1 },
+        { ...ROOM_PLAYLIST[1], position: 2 },
+      ];
+      const page = await openPlayingLocalTrack(chrome, app, [LOCAL_LONG]);
+      await dispatchRoomUpdate(page, { playlist: roomPlaylist, isOwner: true, isListenMode: true, canControl: true });
+      const step = async (label, title) => {
+        await page.waitFor(`!document.querySelector('button[aria-label="${label}"]').disabled`, `${label}可用`);
+        await page.evaluate(`document.querySelector('button[aria-label="${label}"]').click()`);
+        await page.waitFor(`${storedPlayer}.currentTrack?.title === '${title}'`, `点${label}后放 ${title}`).catch(async (error) => {
+          throw new Error(`${error.message}\n实际：${(await page.evaluate(storedPlayer)).currentTrack?.title}`);
+        });
+      };
+      await step('上一首', 'netease-three');
+      await step('下一首', LOCAL_LONG.title);
+      await step('下一首', 'room-netease');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间模式：有切歌权限的成员的歌结束后不自己切歌，等房主的切歌消息',
     async run({ chrome, app }) {
       // 个人列表里本地歌 1 后面还有一首：按个人列表的规则会去"切下一首"，而听歌模式下切的是房间的歌
@@ -773,6 +798,27 @@ const tests = [
     },
   },
   {
+    name: '房间歌单补查的封面只给网易云歌曲：没有封面的本地歌 1 不显示同号网易云歌曲 1 的封面',
+    async run({ chrome, app, wsMessages }) {
+      const roomPlaylist = [
+        { songId: 'netease_1', name: 'netease-one', artist: 'e2e', cover: '', duration: 5, position: 0 },
+        { songId: 'local_1', name: 'room-local', artist: 'e2e', cover: '', duration: 3, position: 1 },
+      ];
+      const detail = { id: 1, name: 'netease-one', ar: [{ name: 'e2e' }], al: { name: '', picUrl: 'http://cover.invalid/netease-1.jpg' } };
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        roomPlaylist,
+        responses: [{ urlPattern: '*/api/netease/song/details?ids=*', body: { success: true, data: [detail] } }],
+      });
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
+      const covers = `JSON.stringify([...document.querySelectorAll('img[src="http://cover.invalid/netease-1.jpg"]')].map((img) => img.alt))`;
+      await page.waitFor(`${covers} !== '[]'`, '网易云歌曲 1 补上封面');
+      await sleep(300);
+      const shown = JSON.parse(await page.evaluate(covers));
+      assert(shown.every((name) => name === 'netease-one'), `补查的封面只应显示在网易云歌曲 1 上，实际显示在：${shown.join(', ')}`);
+      await page.close();
+    },
+  },
+  {
     name: '本地歌没有歌词：点播放器封面不打开歌词页；歌词页上同号的网易云歌曲不当作正在播放的这首',
     async run({ chrome, app }) {
       const saved = { currentTrack: { ...LOCAL_LONG, position: 0 }, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [{ ...LOCAL_LONG, position: 0 }] };
@@ -803,6 +849,7 @@ const tests = [
       const since = backendLog.length;
       const wsSince = wsMessages.length;
       // 有切歌权限的成员切到房间歌单里的本地歌 3：songId 不带来源，来源只在 hlsUrl 里
+      const sentAt = Date.now();
       wsSend({
         type: 'song_change',
         data: { songId: '3', songName: 'personal-long', artist: 'e2e', cover: '', duration: 20000, hlsUrl: '/streams/3/playlist.m3u8', position: 0, isPlaying: true, changedBy: 2, changedByName: 'member', timestamp: Date.now() },
@@ -816,8 +863,38 @@ const tests = [
       // 收到切歌后房主暂停上报 3 秒，恢复时立即上报一次新歌
       const reports = () => sentOfType(wsMessages.slice(wsSince), 'master_report');
       await until(() => reports().some((r) => r.data.songId === '3'), '房主上报本地歌 3', 6000);
+      const pausedFor = Date.now() - sentAt;
+      assert(pausedFor >= 2500, `收到切歌后的 3 秒内不应上报，实际 ${pausedFor}ms 后就上报了`);
       const report = reports().find((r) => r.data.songId === '3').data;
       assert(report.hlsUrl === '/streams/3/playlist.m3u8', `上报的 hlsUrl：${report.hlsUrl}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '房间听众：房主同步与切歌消息里的歌按来源与 ID 判断，本地歌 1 与网易云歌曲 1 之间照样切换',
+    async run({ chrome, app, wsMessages, wsSend, backendLog }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, { asOwner: false });
+      const song = (source) => source === 'local'
+        ? { songId: '1', songName: 'room-local', artist: 'e2e', cover: '', duration: 3000, hlsUrl: '/streams/1/playlist.m3u8' }
+        : { songId: '1', songName: 'netease-one', artist: 'e2e', cover: '', duration: 5000, hlsUrl: '/streams/netease/1/playlist.m3u8' };
+      const sync = (source) => wsSend({
+        type: 'master_sync',
+        data: { ...song(source), position: 0, isPlaying: false, serverTime: Date.now(), masterId: 2, masterName: 'owner' },
+      });
+      const playing = (title) => page.waitFor(`${storedPlayer}?.currentTrack?.title === '${title}'`, `听众放 ${title}`).catch(async (error) => {
+        throw new Error(`${error.message}\n实际：${(await page.evaluate(storedPlayer))?.currentTrack?.title}`);
+      });
+
+      sync('local');
+      await playing('room-local');
+      const since = backendLog.length;
+      sync('netease');
+      await playing('netease-one');
+      assert(backendLog.slice(since).some((r) => r.method === 'HEAD' && r.path === '/streams/netease/1/playlist.m3u8'), '应加载网易云歌曲 1 的流');
+
+      wsSend({ type: 'song_change', data: { ...song('local'), position: 0, isPlaying: false, changedBy: 2, changedByName: 'owner', timestamp: Date.now() } });
+      await playing('room-local');
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -1760,6 +1837,8 @@ async function main() {
       // 与后端 model.StreamKey 相同的路径：应用里的相对流地址经 preview 代理到这里（生产环境是 nginx → 后端）
       { name: 'streams/1', seconds: 3, frequency: 660 },
       { name: 'streams/3', seconds: 20, frequency: 550 },
+      { name: 'streams/netease/1', seconds: 5, frequency: 880 }, // 与本地歌 1 同号
+      { name: 'streams/netease/3', seconds: 20, frequency: 330 }, // 与本地歌 3 同号
       { name: 'streams/netease/2', seconds: 30, frequency: 990 },
       { name: 'streams/netease/4', seconds: 5, frequency: 770 },
     ]);

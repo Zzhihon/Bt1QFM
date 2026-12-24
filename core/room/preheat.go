@@ -9,6 +9,7 @@ import (
 
 	"Bt1QFM/cache"
 	"Bt1QFM/logger"
+	"Bt1QFM/model"
 )
 
 // 预热：房主每次上报进度（master_report，播放中约 5 秒一次）时检查，当前歌快放完就提前下载并转码房间歌单里的下一首，
@@ -40,8 +41,13 @@ func newPreheater(streams StreamPreparer) *preheater {
 	return &preheater{streams: streams, started: make(map[string]time.Time)}
 }
 
-// preheatNext 当前歌快放完时预热房间歌单里的下一首
+// preheatNext 当前歌快放完时预热房间歌单里的下一首。
+// 上报的 songId 不带来源，当前歌按同一条上报的 hlsUrl 认：本地歌 N 与网易云歌曲 N 不是同一首
 func (m *RoomManager) preheatNext(ctx context.Context, roomID string, report *MasterSyncData) {
+	current, _, err := model.ParseStreamPath(report.HlsURL)
+	if err != nil {
+		return // 上报里没有流地址，不知道在放哪首
+	}
 	if !m.preheater.shouldPreheat(report) {
 		return
 	}
@@ -50,7 +56,7 @@ func (m *RoomManager) preheatNext(ctx context.Context, roomID string, report *Ma
 		logger.Warn("预热：读取房间歌单失败", logger.String("roomId", roomID), logger.ErrorField(err))
 		return
 	}
-	if next := nextRoomSong(playlist, report.SongID); next != nil {
+	if next := nextRoomSong(playlist, current); next != nil {
 		m.preheater.preheat(next)
 	}
 }
@@ -72,26 +78,25 @@ func nearEnd(position, duration float64) bool {
 	return duration-position <= preheatRemainingSeconds || position/duration >= preheatProgress
 }
 
-// nextRoomSong 返回房间歌单里 songID 之后的一首，规则与前端 PlayerContext.handleRoomStep 相同：
-// 首尾循环，当前歌曲不在歌单里时为第一首。songID 是房主上报的不带前缀的 ID。
-func nextRoomSong(playlist []cache.PlaylistItem, songID string) *cache.PlaylistItem {
+// nextRoomSong 返回房间歌单里 current 之后的一首，规则与前端 PlayerContext.handleRoomStep 相同：
+// 按来源与 ID 认歌，首尾循环，当前歌曲不在歌单里时为第一首。
+func nextRoomSong(playlist []cache.PlaylistItem, current model.StreamKey) *cache.PlaylistItem {
 	if len(playlist) == 0 {
 		return nil
 	}
-	current := slices.IndexFunc(playlist, func(item cache.PlaylistItem) bool {
-		_, id := parseRoomSongID(item.SongID)
-		return id == songID || item.SongID == songID
+	index := slices.IndexFunc(playlist, func(item cache.PlaylistItem) bool {
+		return roomSongStream(item.SongID) == current
 	})
-	return &playlist[(current+1)%len(playlist)]
+	return &playlist[(index+1)%len(playlist)]
 }
 
-// parseRoomSongID 拆分房间歌单的 SongID："local_<id>" 为本地上传，"netease_<id>" 与不带前缀的为网易云。
+// roomSongStream 是房间歌单的 SongID 对应的流："local_<id>" 为本地上传，"netease_<id>" 与不带前缀的为网易云。
 // 与前端 utils/stream.ts 的 parseRoomSongId 相同。
-func parseRoomSongID(songID string) (netease bool, id string) {
+func roomSongStream(songID string) model.StreamKey {
 	if id, ok := strings.CutPrefix(songID, "local_"); ok {
-		return false, id
+		return model.StreamKey{ID: id}
 	}
-	return true, strings.TrimPrefix(songID, "netease_")
+	return model.StreamKey{ID: strings.TrimPrefix(songID, "netease_"), Netease: true}
 }
 
 // isDigits 判断 s 是否为非空的十进制数字串
@@ -102,10 +107,11 @@ func isDigits(s string) bool {
 // preheat 开始准备 song；本地歌曲与近期预热过的歌曲直接跳过。
 // SongID 由客户端提交且会被拼进存储路径，网易云歌曲 ID 只能是数字。
 func (p *preheater) preheat(song *cache.PlaylistItem) {
-	netease, id := parseRoomSongID(song.SongID)
-	if !netease || !isDigits(id) {
+	stream := roomSongStream(song.SongID)
+	if !stream.Netease || !isDigits(stream.ID) {
 		return
 	}
+	id := stream.ID
 
 	now := time.Now()
 	p.mu.Lock()

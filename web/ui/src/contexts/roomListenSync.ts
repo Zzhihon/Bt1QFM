@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlayer } from './PlayerContext';
 import { useToast } from './ToastContext';
 import type { MasterModeData, MasterSyncData, RoomInfo, RoomMember, SongChangeData } from '../types';
-import { roomSongIdOf, roomSongToTrack, trackStreamUrl } from '../utils/stream';
+import { roomSongIdOf, roomSongToTrack, sameStream, trackStreamUrl } from '../utils/stream';
 
 type RoomMode = 'chat' | 'listen';
 type MasterReport = Omit<MasterSyncData, 'serverTime' | 'masterId' | 'masterName'>;
@@ -24,7 +24,7 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
   const { enterRoomMode, exitRoomMode, playerState, playTrack, seekTo, pauseTrack, resumeTrack, audioRef } = usePlayer();
 
   const [isSyncing, setIsSyncing] = useState(false); // 是否正在同步中
-  const lastReportedTrackIdRef = useRef<string | null>(null); // 上次上报的歌曲ID
+  const lastReportedStreamRef = useRef<string | null>(null); // 上次上报的歌曲的流地址（来源与 ID 一起才认得出是哪首）
   const songChangeSilenceRef = useRef(false); // 切歌静默期标记，避免 song_change 后被 master_sync 覆盖
   const songChangeSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); // 静默期定时器
   const masterReportPausedRef = useRef(false); // 房主上报暂停标记，避免切歌期间上报旧状态
@@ -143,19 +143,19 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
   }, [isOwner, isConnected, currentRoom, myMode, audioRef, buildSyncData, reportMasterPlayback]);
 
   // 监听歌曲变化，房主立即上报
-  const playingSongId = roomSongIdOf(playerState.currentTrack);
+  const playingStream = playerState.currentTrack && trackStreamUrl(playerState.currentTrack);
   useEffect(() => {
-    if (!isOwner || !isConnected || myMode !== 'listen' || !playingSongId) return;
-    if (lastReportedTrackIdRef.current === playingSongId) return;
-    console.log('[房主上报] 切换歌曲:', playingSongId);
-    lastReportedTrackIdRef.current = playingSongId;
+    if (!isOwner || !isConnected || myMode !== 'listen' || !playingStream) return;
+    if (lastReportedStreamRef.current === playingStream) return;
+    console.log('[房主上报] 切换歌曲:', playingStream);
+    lastReportedStreamRef.current = playingStream;
 
     const syncData = buildSyncData();
     if (syncData) {
       syncData.position = 0; // 新歌从头开始
       reportMasterPlayback(syncData);
     }
-  }, [isOwner, isConnected, myMode, playingSongId, buildSyncData, reportMasterPlayback]);
+  }, [isOwner, isConnected, myMode, playingStream, buildSyncData, reportMasterPlayback]);
 
   // 监听房主模式变更事件
   useEffect(() => {
@@ -232,8 +232,7 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
 
       // 检查是否需要切换歌曲：按房主那首歌的来源与 ID 比较（本地歌的来源只在 hlsUrl 里）
       const masterTrack = roomSongToTrack(syncData);
-      const masterSongId = roomSongIdOf(masterTrack);
-      if (masterSongId && masterSongId !== roomSongIdOf(playerState.currentTrack)) {
+      if (trackStreamUrl(masterTrack) && !sameStream(masterTrack, playerState.currentTrack)) {
         // 需要切换歌曲 - 这是重要的同步操作
         setIsSyncing(true);
         console.log('[听歌模式] 切换歌曲:', syncData.songName);
@@ -270,10 +269,10 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
     const handleSongChange = (event: CustomEvent<SongChangeData>) => {
       const songData = event.detail;
       const nextTrack = roomSongToTrack(songData);
-      const nextSongId = roomSongIdOf(nextTrack);
+      const nextStream = trackStreamUrl(nextTrack);
 
       // 切歌者的本地已经开始播放了，不需要再同步
-      if (nextSongId === roomSongIdOf(playerState.currentTrack)) {
+      if (sameStream(nextTrack, playerState.currentTrack)) {
         console.log('[切歌同步] 同一首歌，跳过');
         return;
       }
@@ -293,7 +292,7 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
       // 如果是房主，立即暂停上报，避免在切歌过程中上报旧状态
       // 这必须在 playTrack 之前设置，因为 playTrack 可能会触发上报事件
       if (isOwner) {
-        lastReportedTrackIdRef.current = nextSongId;
+        lastReportedStreamRef.current = nextStream;
         masterReportPausedRef.current = true;
         console.log('[房主] 收到切歌，暂停上报');
 
@@ -305,7 +304,7 @@ export function useListenSync({ currentRoom, myMember, isConnected, isOwner, pos
           masterReportPausedRef.current = false;
           console.log('[房主] 切歌完成，恢复上报');
           const newSyncData = buildSyncData();
-          if (newSyncData && newSyncData.songId === nextSongId) {
+          if (newSyncData && newSyncData.hlsUrl === nextStream) {
             reportMasterPlayback(newSyncData);
           }
         }, 3000);

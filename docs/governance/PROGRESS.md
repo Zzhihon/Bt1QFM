@@ -2427,3 +2427,73 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **变异**，3 个都被抓住：歌词页按 `neteaseId || id` 判断；房间歌单只按 ID 判断；点播不通知房间切歌。
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 54/54。
+
+## 批次 62：房间里“当前是哪首”全部按来源与 ID 判断，前端切歌与后端预热一致（2026-12-24）
+
+**问题**（T-WEB-43，P3）：房间歌单的高亮从批次 61 起按来源与 ID 判断，其余几处仍只比 ID。本地歌 N 与网易云歌曲 N 同时出现时会认错：
+- PlayerContext 的 `getCurrentRoomIndex`（上一首、下一首从哪里算起）找到排在前面的同号歌。
+  - 歌单是“网易云 1、本地 1、网易云 2”，正在放本地 1 时，下一首又是本地 1，上一首是网易云 2。
+- 听众收到 `master_sync` 时，代码注释写着“按来源与 ID 比较”，代码实际只比 ID。
+  - 房主从本地歌 1 换到网易云歌曲 1，听众不跟着换，只同步进度。
+  - `song_change` 的“同一首歌，跳过”也一样。
+- 房主换歌后立即上报一次，收到切歌后恢复上报时也要认新歌，这两处都按 ID 认歌。
+- 后端预热的 `nextRoomSong` 规则与前端相同，也只比 ID：正在放本地歌 N 时，按网易云歌曲 N 的位置找下一首。
+
+**改动**：
+- 前端：
+  - `getCurrentRoomIndex` 改用 `sameStream(currentTrack, roomItemToTrack(item))`。
+  - `roomListenSync` 有 4 处改为按流地址（`trackStreamUrl`，即来源加 ID）判断：
+    - 听众的 `master_sync`、`song_change` 两处判断改用 `sameStream`。
+    - 记录上次上报哪首歌的 ref 改存流地址（`lastReportedStreamRef`），立即上报与恢复上报都按流地址认新歌。
+  - `roomSongIdOf` 只剩一个用途：拼上报消息里不带来源的 `songId`。
+- 后端：
+  - `parseRoomSongID` 换成返回 `model.StreamKey` 的 `roomSongStream`。
+  - `nextRoomSong(playlist, current model.StreamKey)` 按流比较。
+  - `preheatNext` 用 `model.ParseStreamPath` 解析上报的 `hlsUrl`，作为当前歌；解析不了就不知道在放哪首，不预热。
+
+**测试**：
+- Go：
+  - `TestNextRoomSongMatchesFrontendRule` 改为按流的用例，歌单里有同号的本地歌与网易云歌曲。
+  - 新增 `TestPreheatNextFindsCurrentSongByStream`（真实 Redis）：
+    - 上报没有流地址时不预热；
+    - 上报本地歌 186016 时，预热排在它后面的网易云歌曲 186017。
+  - 在改动前的 `preheat.go` 上，后一条失败（没有为 186017 请求上游地址）。
+- e2e：
+  - 新增 5 秒的夹具 `streams/netease/1`，与本地歌 1 同号。
+  - 新用例“上一首、下一首按来源与 ID 找当前歌……”：在上述歌单里依次点上一首、下一首、下一首，应依次放网易云 1、本地 1、网易云 2。
+  - 新用例“房主同步与切歌消息里的歌按来源与 ID 判断……”：听众依次收到本地 1 的 `master_sync`、网易云 1 的 `master_sync`、本地 1 的 `song_change`，每次都切歌。
+  - 已有用例“切歌消息里的本地歌按 hlsUrl 播放……”补了一条断言：房主收到切歌后至少 2500ms 才上报（暂停定时器是 3000ms，审查实测 3425ms）。
+  - 在改动前的两个前端文件上，两条新用例都失败，实际分别放了 `room-netease` 和停在 `room-local`。
+
+**变异**：
+- 前端 6 个，抓住 4 个：
+  - `master_sync` 只按 ID 判断；
+  - `song_change` 只按 ID 判断；
+  - 歌单当前歌只按 ID 找；
+  - 换歌立即上报只按 ID 认新歌。这一个最初没被抓住，补了上面那条“3 秒内不上报”的断言后才抓住。
+- 前端存活 2 个，都判为不改变可观察结果：
+  - 恢复上报时按 `songId` 认新歌：切歌成功后，两种比较的结果相同。
+  - 去掉“房主同步没有流地址时不切歌”的守卫：这是改动前就有的判断，本批没有改它的语义。
+- 后端 4 个全部抓住：
+  - 只按 ID 认当前歌；
+  - 没有流地址也预热；
+  - `local_` 当成网易云；
+  - 预热不跳过本地歌。
+
+**独立审查**：没有引入正确性 bug。审查指出的问题按下面处理：
+- 房间歌单补查的封面缓存按裸 ID 取：没有封面的本地歌 N 会显示网易云歌曲 N 的封面。
+  - 本批修复：`getCover` 只对网易云歌曲取缓存。
+  - 新 e2e“房间歌单补查的封面只给网易云歌曲……”在改动前的文件上失败，本地歌 1 也显示了那张封面。
+- 新用例“上一首、下一首……”原用 3 秒的本地歌 1，机器慢时歌会先放完、自动切到下一首。
+  - 改用本地歌 3 与新增的 20 秒夹具 `streams/netease/3`。
+- `handleMasterReport` 丢弃过时上报时只比 `songId`。
+  - 根子是 `CurrentSong` 为 `interface{}`，有两种形状；写它的 `next`、`prev`、`song_play` 等六种消息前端都不发。
+  - 记为 T-ROOM-09，单独做一批。
+- `shouldPreheat` 的 `IsProcessing` 受只按 ID 的处理锁影响：并入 T-REL-14。
+- 旧版前端（部署前打开、没刷新的标签页）上报的 `hlsUrl`：
+  - 曲库来的歌是 `/static/streams/...`，Bot 页来的歌是绝对地址；
+  - `ParseStreamPath` 解析不了，于是不预热，刷新页面后恢复。预热只是优化，不影响播放。
+
+**核实**：T-REL-14 从“待核实”改为已核实。流处理层的处理锁、渐进式状态、临时目录、Redis 分片键都只用裸 ID；`StreamGet` 只有 MinIO 一级按来源区分。仍记在 T-REL-14，没有并进本批：要改的是转码核心，而网易云歌曲 ID 多为 6 位以上，实际撞号的概率低。
+
+**验证**（本机 macOS，负载约 3.8）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 57/57。审查前也跑过一次，退出码 0，e2e 56/56。

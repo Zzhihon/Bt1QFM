@@ -52,9 +52,10 @@ const RoomPlaylist: React.FC = () => {
     };
   }, [playlist, coverCache]);
 
-  // 获取歌曲封面（优先使用 item.cover，其次使用缓存）
+  // 歌曲封面：优先用 item.cover，其次是补查到的网易云封面。缓存按网易云 ID 存，本地歌 N 不能取同号网易云歌曲的
   const getCover = (item: RoomPlaylistItem): string => {
-    return item.cover || coverCache[parseRoomSongId(item.songId).id] || '';
+    const { source, id } = parseRoomSongId(item.songId);
+    return item.cover || (source === 'netease' && coverCache[id]) || '';
   };
 
   // 检查是否可以控制
