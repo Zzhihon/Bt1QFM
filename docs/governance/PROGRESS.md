@@ -3176,3 +3176,33 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 变异：不删快照键，新用例失败。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 64/64。
+
+## 批次 78：心跳超时后不等关闭握手，立即按断开处理并重连（2026-12-24）
+
+**问题**（T-WEB-40，P3，批次 53 审查指出，改动前就存在）：
+- 心跳超时后，前端调用 `close()`，等 `onclose` 去重连。
+- 链路真的断了时关闭握手完成不了，`onclose` 要等浏览器的关闭握手超时（真实时间，不在页面里计时）才来。
+- 这段时间里 `isConnected` 仍为真，网络恢复的处理也不重连，房间连接处于"看起来连着、实际收不到消息"的状态。
+
+**改动**（`web/ui/src/contexts/RoomContext.tsx` 的 `connectWebSocket`）：
+- 把 `onclose` 里的处理抽成同一连接内的 `handleClosed(code)`：
+  - 置 `isConnected` 为假，清心跳计时器；
+  - 4404 时退出已解散的房间；
+  - 其他非正常关闭且仍在本房间时重连。
+- `onclose` 只记日志并调用 `handleClosed(event.code)`。
+- 心跳超时分支改为 `closeQuietly(ws)`（这条连接的回调不再触发，避免之后迟到的 `onclose` 再处理一次），然后 `handleClosed(1006)`。
+- 两条路径用同一段处理，不复制。
+
+**测试**：
+- 夹具服务端新增 `stallSockets(match)`：这些连接之后收到的一切（含客户端的关闭帧）都不处理、不回应，TCP 连接留着，模拟链路已断。
+- e2e"房间连接心跳超时而链路已断（关闭握手完成不了）：不等关闭握手，立即按断开处理并重连"：
+  1. 进房后停住这条房间连接；
+  2. 用 `Emulation.setVirtualTimePolicy`（`advance`，`budget: 60000`）让页面计时器快进 60 秒虚拟时间后停住：够心跳超时（约 50 秒）加一次重连退避（1 秒），不够新连接再超时一次（约 101 秒），所以断言恰好多一条连接；
+  3. 5 秒真实时间内看到新的房间连接；
+  4. 用例结束时断开停住的连接：夹具服务端各用例共用，留着会被后面的用例当成本页的房间连接（第一次 make check 因此连带 3 个用例失败）。
+- 不加 `budget` 时虚拟时间 2 秒真实时间里跑了约 80 小时、重连 126 次，断言没法精确。
+
+**验证**（本机 macOS）：
+- 旧代码回放：新用例与新夹具放到旧的 `RoomContext.tsx`（HEAD `cee84ae`）上失败（等待超时（5000ms）：心跳超时后立即重连）。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 65/65。

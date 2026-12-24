@@ -1302,6 +1302,28 @@ const tests = [
     },
   },
   {
+    name: '房间连接心跳超时而链路已断（关闭握手完成不了）：不等关闭握手，立即按断开处理并重连',
+    async run({ chrome, app, wsMessages, wsOpened, openSockets, stallSockets, closeSockets }) {
+      const page = await openListeningRoom(chrome, app, wsMessages);
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const opened = () => wsOpened.filter(isRoom).length;
+      await until(() => openSockets().filter(isRoom).length === 1, '进房后连着一条房间连接');
+      const before = opened();
+
+      // 服务端不再应答心跳，也不回关闭帧：前端的 close() 等不到关闭握手完成
+      stallSockets(isRoom);
+      // 心跳每 20 秒一次，要 50 秒才判定超时：让页面的计时器快进 60 秒虚拟时间后停住，
+      // 够超时（约 50 秒）加一次重连退避（1 秒），不够新连接再超时一次（约 101 秒）。
+      // 浏览器的关闭握手超时不在页面里计时，仍按真实时间：旧实现要等它到点才触发 onclose 去重连
+      await page.send('Emulation.setVirtualTimePolicy', { policy: 'advance', budget: 60000 });
+      await until(() => opened() === before + 1, '心跳超时后立即重连', 5000);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+      // 夹具服务端各用例共用：停住的连接不会自己断，留着会被后面的用例当成本页的房间连接
+      closeSockets(isRoom, { abrupt: true });
+    },
+  },
+  {
     name: '断线期间房间被解散：重连时服务端以 4404 关闭，退出房间并提示，不再重连',
     async run({ chrome, app, wsMessages, wsOpened, closeSockets, openSockets, holdRegistration }) {
       const personal = { ...LOCAL_LONG, position: 0 };
@@ -2058,6 +2080,7 @@ async function main() {
       fixtures: fixtureServer.origin, backendLog: fixtureServer.requests, fixtureDelays: fixtureServer.delays, fixtureStatuses: fixtureServer.statuses,
       wsMessages: fixtureServer.wsMessages, wsSend: fixtureServer.send, openSockets: fixtureServer.openSockets,
       wsOpened: fixtureServer.wsOpened, closeSockets: fixtureServer.closeSockets, holdRegistration: fixtureServer.holdRegistration,
+      stallSockets: fixtureServer.stallSockets,
       thirdParty: thirdPartyServer.origin, thirdPartyLog: thirdPartyServer.requests,
     };
     for (const test of selected) {

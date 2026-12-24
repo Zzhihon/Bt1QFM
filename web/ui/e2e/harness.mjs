@@ -95,6 +95,8 @@ export function serveStatic(root) {
     openSockets: () => [...sockets].map((socket) => socket.wsPath),
     wsOpened,
     holdRegistration: () => { held++; },
+    // 模拟链路已断：这些连接之后收到的一切（含客户端的关闭帧）都不处理、不回应，TCP 连接留着
+    stallSockets: (match) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => { socket.stalled = true; }),
     // abrupt：不发关闭帧直接断开（浏览器得到 1006）；code：关闭帧里带上关闭码（如后端拒绝接入已解散房间的 4404）
     closeSockets: (match, { abrupt = false, code } = {}) => [...sockets].filter((socket) => match(socket.wsPath)).forEach((socket) => {
       if (abrupt) {
@@ -135,6 +137,7 @@ function acceptWebSocket(req, socket, sockets, onMessage) {
   socket.on('error', () => socket.destroy());
   let buffer = Buffer.alloc(0);
   socket.on('data', (chunk) => {
+    if (socket.stalled) return;
     buffer = Buffer.concat([buffer, chunk]);
     for (;;) {
       if (buffer.length < 2) return;

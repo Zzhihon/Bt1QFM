@@ -539,6 +539,30 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
+    // 这条连接断开后的处理：onclose 与心跳超时共用
+    const handleClosed = (code: number) => {
+      setIsConnected(false);
+
+      // 清理心跳
+      if (pingIntervalRef.current) {
+        clearInterval(pingIntervalRef.current);
+        pingIntervalRef.current = null;
+      }
+      if (pongTimeoutRef.current) {
+        clearTimeout(pongTimeoutRef.current);
+        pongTimeoutRef.current = null;
+      }
+
+      if (code === ROOM_CLOSED_CLOSE_CODE && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
+        leaveDisbandedRoom();
+        return;
+      }
+      // 非正常关闭且仍在当前房间时尝试重连（1000 = 正常关闭, 1001 = 页面离开）；被替换等原因由 attemptReconnect 判断
+      if (code !== 1000 && code !== 1001 && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
+        attemptReconnect(roomId, closeReasonRef.current ?? undefined);
+      }
+    };
+
     // 握手完成不等于连上：服务端随后查成员记录、注册进房间，发来 connection_state: connected 时才算连上
     ws.onopen = () => {
       console.log('WebSocket 握手完成，等待服务端注册');
@@ -562,9 +586,10 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               console.log('心跳超时，连接可能已断开，尝试重连...');
               closeReasonRef.current = 'heartbeat_timeout';
               setDisconnectReason('heartbeat_timeout');
-              if (wsRef.current) {
-                wsRef.current.close();
-              }
+              // 链路真断了时关闭握手完成不了，onclose 要等浏览器的关闭握手超时才来：这期间 isConnected 仍为真，
+              // 网络恢复的处理也不重连。静默关闭这条连接（它的回调不再触发），直接按异常断开处理
+              closeQuietly(ws);
+              handleClosed(1006);
             }
           }, 10000);
         }
@@ -575,26 +600,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     ws.onclose = (event) => {
       console.log('WebSocket 连接关闭:', event.code, event.reason);
-      setIsConnected(false);
-
-      // 清理心跳
-      if (pingIntervalRef.current) {
-        clearInterval(pingIntervalRef.current);
-        pingIntervalRef.current = null;
-      }
-      if (pongTimeoutRef.current) {
-        clearTimeout(pongTimeoutRef.current);
-        pongTimeoutRef.current = null;
-      }
-
-      if (event.code === ROOM_CLOSED_CLOSE_CODE && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
-        leaveDisbandedRoom();
-        return;
-      }
-      // 非正常关闭且仍在当前房间时尝试重连（1000 = 正常关闭, 1001 = 页面离开）；被替换等原因由 attemptReconnect 判断
-      if (event.code !== 1000 && event.code !== 1001 && currentRoomIdRef.current === roomId && !isManualDisconnectRef.current) {
-        attemptReconnect(roomId, closeReasonRef.current ?? undefined);
-      }
+      handleClosed(event.code);
     };
 
     ws.onerror = (err) => {
