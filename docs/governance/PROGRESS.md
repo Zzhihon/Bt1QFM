@@ -4090,3 +4090,26 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 批次 112：注册、登录、用户资料返回同一个用户形状；新库的 users 表补上网易云两列（2026-12-24）
+
+**问题**：
+- 三个接口各拼一份用户（T-API-03）。注册只回 `id`、`username`、`email`（有手机号时再加 `phone`），没有 `createdAt`，注册后顶栏的注册时间显示 N/A；登录把网易云信息写成 null；`/api/user/profile` 省略为 NULL 的列。
+- 写真实 MySQL 测试时发现：`users` 的建表语句没有 `netease_username`、`netease_uid`，而用户仓库的插入与每条查询都用到它们。按仓库新建的库上注册回 500（Error 1054）。`db/migrations` 里也没有加这两列的语句，生产库应是手工加的。
+
+**改动**：
+- 登录与注册共用 `authResponse{Token, User model.User}`；注册在建好用户后用 `GetUserByID` 读回，再签发 token；资料接口的 `data` 直接是 `model.User`。删掉两份手拼的 map 与三行空注释。
+- `model.User` 去掉四个 `NullString` 字段上不起作用的 `omitempty`（结构体类型不会被省略），注释写明 NULL 是 null。
+- `createUsersTable` 补上两列，只影响新建的库；生产库的列类型记进 T-DB-04 待核对。
+
+**兼容性**：
+- 只增加字段，或把资料接口里“省略”的字段改成 `null`。前端读这些字段都用 `|| ''`、真假判断或 `nullableText`，两者等价。
+
+**测试**：
+- `TestRegisterLoginAndProfileReturnTheSameUser`（真实 MySQL）：注册、绑定网易云、登录、读资料。登录与资料的用户完全相同，注册的用户除网易云与 `updatedAt` 外相同。
+- 保留新建表语句、换回旧的三个文件复跑，失败：注册只回 `map[email id username]`。
+- 不补两列时，新代码在新库上注册回 500（Error 1054）。
+
+**验证**：
+- mac-air 的 MySQL 8.0 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0。之后删掉测试容器、停掉 colima，docker context 恢复为 default。
+- 本机第一次 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 2：3/76 个 e2e 用例超时，都与本批改动无关（记为 T-WEB-59）。三条单独重跑都通过，第二次完整运行退出码 0，e2e 76/76。

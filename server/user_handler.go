@@ -42,38 +42,10 @@ func (h *UserHandler) GetUserProfileHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 构建响应数据
-	profile := map[string]interface{}{
-		"id":       user.ID,
-		"username": user.Username,
-		"email":    user.Email,
-	}
-
-	// 添加网易云信息
-	if user.NeteaseUsername.Valid {
-		profile["neteaseUsername"] = user.NeteaseUsername.String
-	}
-	if user.NeteaseUID.Valid {
-		profile["neteaseUID"] = user.NeteaseUID.String
-	}
-
-	// 添加其他字段
-	if user.Phone.Valid {
-		profile["phone"] = user.Phone.String
-	}
-	if user.Preferences.Valid {
-		profile["preferences"] = user.Preferences.String
-	}
-
-	profile["createdAt"] = user.CreatedAt
-	profile["updatedAt"] = user.UpdatedAt
-
-	// 设置响应头
-
-	// 返回用户资料
+	// 与登录、注册返回的 user 同一个形状（见 authResponse）
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
-		"data":    profile,
+		"data":    user,
 	})
 }
 
@@ -103,8 +75,6 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Failed to update netease info", http.StatusInternalServerError)
 		return
 	}
-
-	// 设置响应头
 
 	// 返回成功响应
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -149,8 +119,6 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 		http.Error(w, "Failed to update netease info", http.StatusInternalServerError)
 		return
 	}
-
-	// 设置响应头
 
 	// 返回成功响应
 	writeJSON(w, http.StatusOK, map[string]interface{}{

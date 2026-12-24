@@ -65,6 +65,10 @@ func createUsersTable() error {
 		password_hash VARCHAR(255) NOT NULL,
 		phone VARCHAR(20),
 		preferences TEXT,
+		-- 用户仓库从 2025 年 6 月起读写这两列，但没有任何建表语句或迁移加过它们，
+		-- 新建的库上注册直接报 Error 1054。生产库的列类型待核对（T-DB-04）
+		netease_username VARCHAR(255),
+		netease_uid VARCHAR(64),
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

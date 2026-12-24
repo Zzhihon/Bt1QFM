@@ -24,6 +24,13 @@ func NewAuthHandler(userRepo repository.UserRepository, tokens *auth.Tokens) *Au
 	return &AuthHandler{userRepo: userRepo, tokens: tokens}
 }
 
+// authResponse 是登录与注册的响应。user 与 GET /api/user/profile 的 data 是同一个形状：
+// model.User 的 JSON（不含密码哈希，可为 NULL 的列是字符串或 null）
+type authResponse struct {
+	Token string     `json:"token"`
+	User  model.User `json:"user"`
+}
+
 // RegisterRequest represents the registration request body
 type RegisterRequest struct {
 	Username string `json:"username"`
@@ -73,22 +80,7 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logger.Info("[Login] 登录成功", logger.String("username", user.Username))
-	writeJSON(w, http.StatusOK, struct {
-		Token string     `json:"token"`
-		User  model.User `json:"user"`
-	}{
-		Token: token,
-		// 只回传这几个字段是登录接口的既有契约（不含网易云信息）。
-		User: model.User{
-			ID:          user.ID,
-			Username:    user.Username,
-			Email:       user.Email,
-			Phone:       user.Phone,
-			Preferences: user.Preferences,
-			CreatedAt:   user.CreatedAt,
-			UpdatedAt:   user.UpdatedAt,
-		},
-	})
+	writeJSON(w, http.StatusOK, authResponse{Token: token, User: *user})
 }
 
 // RegisterHandler handles user registration requests
@@ -130,22 +122,21 @@ func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := h.tokens.Issue(auth.Identity{UserID: userID, Username: user.Username})
+	// 读回新用户：注册时间等列由数据库填写，响应里的用户与登录时的一样完整
+	created, err := h.userRepo.GetUserByID(userID)
+	if err == nil && created == nil {
+		err = errors.New("created user not found")
+	}
+	if err != nil {
+		logger.Error("[Register] 读取新用户失败", logger.Int64("userID", userID), logger.ErrorField(err))
+		http.Error(w, "Failed to load created user", http.StatusInternalServerError)
+		return
+	}
+
+	token, err := h.tokens.Issue(auth.Identity{UserID: created.ID, Username: created.Username})
 	if err != nil {
 		http.Error(w, "Failed to generate token", http.StatusInternalServerError)
 		return
 	}
-
-	userResponse := map[string]interface{}{
-		"id":       userID,
-		"username": user.Username,
-		"email":    user.Email,
-	}
-	if user.Phone.Valid {
-		userResponse["phone"] = user.Phone.String
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"token": token,
-		"user":  userResponse,
-	})
+	writeJSON(w, http.StatusOK, authResponse{Token: token, User: *created})
 }
