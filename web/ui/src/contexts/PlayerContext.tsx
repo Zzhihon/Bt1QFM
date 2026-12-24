@@ -316,28 +316,36 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
   }, [playerState.currentTrack, playerState.playlist]);
 
-  // 获取播放列表
-  const fetchPlaylist = async (): Promise<Track[] | null> => {
-    if (!currentUser) return null;
-    
+  // 取回个人播放列表并采用，返回采用的列表（失败为 null）。删歌、加歌、拖动失败接连发生时请求会重叠，
+  // 先发的可能后到：只采用最后一次的结果，被取代的那次返回最后一次的结果，调用方按最新的列表做决定。
+  // 原来谁后到用谁，连着删两首时，先发的那次带着第二首晚到，删掉的歌又回到列表里
+  const playlistRequestRef = React.useRef<Promise<Track[] | null> | null>(null);
+  const fetchPlaylist = (): Promise<Track[] | null> => {
+    if (!currentUser) return Promise.resolve(null);
     setIsLoadingPlaylist(true);
-    try {
-      console.log('开始获取播放列表...');
-      const response = await fetch('/api/playlist');
+    const request: Promise<Track[] | null> = requestPlaylist().then((playlist) => {
+      const latest = playlistRequestRef.current;
+      if (latest && latest !== request) return latest;
+      setIsLoadingPlaylist(false);
+      if (playlist) setPlayerState(prev => ({ ...prev, playlist }));
+      return playlist;
+    });
+    playlistRequestRef.current = request;
+    return request;
+  };
 
+  // 请求一次个人播放列表，失败返回 null
+  const requestPlaylist = async (): Promise<Track[] | null> => {
+    try {
+      const response = await fetch('/api/playlist');
       if (!response.ok) {
         throw new Error(`HTTP error ${response.status}`);
       }
-
       const data = await response.json();
-      const playlist: Track[] = data.playlist || [];
-      setPlayerState(prev => ({ ...prev, playlist }));
-      return playlist;
+      return data.playlist || [];
     } catch (error) {
       console.error('获取播放列表失败:', error);
       return null;
-    } finally {
-      setIsLoadingPlaylist(false);
     }
   };
   

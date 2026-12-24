@@ -2526,6 +2526,62 @@ const tests = [
     },
   },
   {
+    name: '曲库连着删两首：先发的播放列表重取晚到，也不会把删掉的歌放回播放列表（只采用最后一次取回的列表）',
+    async run({ chrome, app }) {
+      const lib3 = { trackId: 3, title: 'lib-3', artist: 'e2e' };
+      const lib5 = { trackId: 5, title: 'lib-5', artist: 'e2e' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e' };
+      const deleted = [];
+      const alive = () => [lib3, lib5, netease4].filter((t) => !deleted.includes(t.trackId));
+      const numbered = (tracks) => tracks.map((track, position) => ({ ...track, position }));
+      // 与真实服务端一样按请求到达时的列表应答：delay 在请求到达时求值，在这里记下快照；
+      // 删第一首后的那次重取晚 1.5 秒应答，body 按应答的先后取出对应的快照
+      const pending = [];
+      let gets = 0;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          {
+            urlPattern: '*/api/tracks*',
+            body: (url, method) => {
+              if (method !== 'DELETE') return alive().filter((t) => t.trackId).map(({ trackId, title }) => ({ id: trackId, title, artist: 'e2e', source: 'local' }));
+              deleted.push(Number(url.pathname.split('/').pop())); // 服务端同时把它从播放列表删掉（cache.PurgeFromPlaylist）
+              return {};
+            },
+          },
+          {
+            urlPattern: '*/api/playlist',
+            delay: () => {
+              gets++;
+              const wait = gets === 2 ? 1500 : 0; // 第 1 次是进页面时，第 2 次是删第一首之后
+              pending.push({ snapshot: numbered(alive()), answerAt: Date.now() + wait });
+              return wait;
+            },
+            body: () => {
+              pending.sort((a, b) => a.answerAt - b.answerAt);
+              return { playlist: pending.shift().snapshot };
+            },
+          },
+        ],
+        initScript: loggedIn('') + 'window.confirm = () => true;',
+      });
+      const storedTitles = `(JSON.parse(localStorage.getItem('playerState') || '{}').playlist || []).map((t) => t.title).join()`;
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.querySelectorAll('button[title="删除"]').length === 2 && ${storedTitles} === 'lib-3,lib-5,short-netease'`, '曲库两首、播放列表三首');
+      await page.evaluate(`document.querySelector('button[title="删除"]').click()`);
+      await until(() => gets === 2, '删第一首后重取播放列表');
+      await page.waitFor(`document.querySelectorAll('button[title="删除"]').length === 1`, '曲库只剩一首');
+      await page.evaluate(`document.querySelector('button[title="删除"]').click()`);
+      await until(() => gets === 3 && pending.length === 0, '两次重取都已应答', 5000);
+      await sleep(300);
+      const titles = await page.evaluate(storedTitles);
+      assert(deleted.join() === '3,5', `应删除曲目 3 与 5，实际 ${deleted.join()}`);
+      assert(titles === 'short-netease', `播放列表应只剩 short-netease（最后一次取回的列表），实际 ${titles}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '播放列表：拖动排序后让服务端按来源与 ID 移这首歌；服务端失败时提示，并恢复成服务端的顺序',
     async run({ chrome, app }) {
       const long = { trackId: 3, title: 'personal-long', artist: 'e2e' };
