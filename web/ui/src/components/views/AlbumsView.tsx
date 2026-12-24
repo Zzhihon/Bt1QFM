@@ -3,7 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, CreateAlbumRequest } from '../../types';
 import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/upload';
-import { Plus, Disc, Music2, Edit2, Trash2, UploadCloud } from 'lucide-react';
+import { Plus, Disc, Music2, Trash2, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 const AlbumsView: React.FC = () => {
@@ -316,12 +316,6 @@ const AlbumsView: React.FC = () => {
                   <Music2 className="mr-1 h-4 w-4" /> 查看详情
                 </button>
                 <div className="flex space-x-2">
-                    <button
-                      onClick={() => navigate(`/album/${album.id}/edit`)}
-                      className="p-1 rounded-full text-[#2563eb] hover:text-[#1d4ed8] transition-colors"
-                    >
-                    <Edit2 className="h-5 w-5" />
-                  </button>
                   <button
                     onClick={() => handleDeleteAlbum(album.id)}
                     className="p-1 rounded-full text-cyber-secondary hover:text-cyber-red transition-colors"

@@ -489,6 +489,32 @@ const tests = [
     },
   },
   {
+    name: '未知地址回到首页而不是一片空白；专辑页没有指向不存在页面的编辑按钮',
+    async run({ chrome, app }) {
+      const album = { id: 1, userId: 1, name: 'e2e-album', artist: 'e2e', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks*', body: [] },
+          { urlPattern: '*/api/albums', body: [album] },
+          { urlPattern: '*/api/albums/1', body: { ...album, tracks: [] } },
+        ],
+        initScript: loggedIn(''),
+      });
+      // 原来的编辑按钮跳到这里：没有这条路由，也没有兜底，主区域空白
+      await page.goto(`${app}${BASE}/album/1/edit`);
+      await page.waitFor(`location.pathname === '${BASE}/music-library'`, '未知地址被带到曲库页');
+
+      await page.goto(`${app}${BASE}/albums`);
+      await page.waitFor(`document.body.innerText.includes('e2e-album')`, '专辑列表渲染');
+      await page.goto(`${app}${BASE}/album/1`);
+      await page.waitFor(`document.body.innerText.includes('歌曲列表')`, '专辑详情渲染');
+      assert(!(await page.evaluate(`document.body.innerText.includes('编辑专辑')`)), '专辑详情不应再有“编辑专辑”按钮');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '上传表单：封面只收服务端接受的 JPEG、PNG、GIF、WebP；选 SVG 当场提示，不等上传后被拒',
     async run({ chrome, app }) {
       const page = await chrome.newPage({ blockedUrls, responses: [{ urlPattern: '*/api/tracks*', body: [] }], initScript: loggedIn('') });

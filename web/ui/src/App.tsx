@@ -57,6 +57,8 @@ function App() {
             <Route path="/announcements" element={currentUser ? <AnnouncementManageView /> : <Navigate to="/login" />} />
             <Route path="/lyric/:id" element={currentUser ? <LyricView /> : <Navigate to="/login" />} />
             <Route path="/" element={<Navigate to={currentUser ? "/music-library" : "/login"} />} />
+            {/* 没有这条路由时，未知地址（如旧的 /album/:id/edit）主区域一片空白 */}
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </Suspense>
         </main>

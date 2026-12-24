@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, Track } from '../../types';
 import { Music2, Upload, Plus } from 'lucide-react';
@@ -10,7 +10,6 @@ import { nullableText } from '../../utils/nullableText';
 const AlbumDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { addToast } = useToast();
-  const navigate = useNavigate();
   const [album, setAlbum] = useState<Album | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -148,14 +147,6 @@ const AlbumDetailView: React.FC = () => {
               <div>
                 <p className="text-sm text-cyber-muted">简介</p>
                 <p className="text-cyber-secondary whitespace-pre-wrap">{description}</p>
-              </div>
-              <div className="flex justify-between items-center">
-                <button
-                  onClick={() => navigate(`/album/${album.id}/edit`)}
-                  className="px-4 py-2 rounded text-white bg-[#2563eb] hover:bg-[#1d4ed8] transition-colors"
-                >
-                  编辑专辑
-                </button>
               </div>
             </div>
           </div>
