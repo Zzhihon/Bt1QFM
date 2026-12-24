@@ -7,6 +7,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// maxCoverFileSize 是一张封面的上限（曲库上传附带的封面与单独上传的封面）
+const maxCoverFileSize = 10 << 20
+
 // coverImageExt 是可以当封面的图片类型（按文件内容判断）与存储时的扩展名。
 // 只收位图：SVG 能带脚本，若按 image/svg+xml 返回，打开封面地址就会在本站执行、读走登录令牌。
 // 前端两个封面选择框的 accept 与这里一致（web/ui/src/utils/upload.ts）

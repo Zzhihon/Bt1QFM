@@ -51,10 +51,6 @@ func NewAPIHandler(
 	}
 }
 
-// uploadFormMemory 是解析上传表单时留在内存里的上限，文件超出的部分写进临时文件。
-// 曲目原来按 MaxFileSize（100 MB）整份留在内存，再复制一份进 bytes.Buffer：5 个并发上传最多占 1 GB 内存
-const uploadFormMemory = 32 << 20
-
 // UploadTrackHandler handles audio file uploads and metadata.
 func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) {
 	logger.Info("开始处理上传请求",
@@ -64,15 +60,6 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.String("userAgent", r.UserAgent()),
 		logger.Int64("contentLength", r.ContentLength),
 	)
-
-	// 检查请求大小
-	if r.ContentLength > maxAudioFileSize {
-		logger.Warn("请求体过大，拒绝处理",
-			logger.Int64("contentLength", r.ContentLength),
-			logger.Int64("maxSize", maxAudioFileSize))
-		http.Error(w, fmt.Sprintf("Request too large. Maximum size is %d MB", maxAudioFileSize>>20), http.StatusRequestEntityTooLarge)
-		return
-	}
 
 	release, ok := acquireUploadSlot(w)
 	if !ok {
@@ -95,39 +82,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Int64("contentLength", r.ContentLength),
 		logger.String("contentType", r.Header.Get("Content-Type")))
 
-	// 文件超过 uploadFormMemory 的部分由 net/http 写进临时文件，handler 返回后自动删除。
-	// 读请求体受服务端 ReadTimeout（300 秒）约束，超时以 i/o timeout 错误返回
-	if err := r.ParseMultipartForm(uploadFormMemory); err != nil {
-		// 检查是否是网络相关错误
-		if strings.Contains(err.Error(), "i/o timeout") ||
-			strings.Contains(err.Error(), "read tcp") ||
-			strings.Contains(err.Error(), "connection reset") {
-			logger.Error("网络连接问题导致表单解析失败",
-				logger.ErrorField(err),
-				logger.String("remoteAddr", r.RemoteAddr),
-				logger.Int64("contentLength", r.ContentLength),
-				logger.Duration("parseTime", time.Since(parseStart)))
-			http.Error(w, "Network connection issue. Please check your connection and try again.", http.StatusRequestTimeout)
-			return
-		}
-
-		// 检查是否是请求体过大的问题
-		if strings.Contains(err.Error(), "request body too large") ||
-			strings.Contains(err.Error(), "multipart message too large") {
-			logger.Error("请求体过大导致表单解析失败",
-				logger.ErrorField(err),
-				logger.Int64("contentLength", r.ContentLength),
-				logger.Int64("maxSize", maxAudioFileSize))
-			http.Error(w, fmt.Sprintf("File too large. Maximum size is %d MB", maxAudioFileSize>>20), http.StatusRequestEntityTooLarge)
-			return
-		}
-
-		logger.Error("解析表单失败",
-			logger.ErrorField(err),
-			logger.String("remoteAddr", r.RemoteAddr),
-			logger.Int64("contentLength", r.ContentLength),
-			logger.Duration("parseTime", time.Since(parseStart)))
-		http.Error(w, "Failed to parse upload form. Please check your file and try again.", http.StatusBadRequest)
+	if !parseUploadForm(w, r, maxTrackFormSize) {
 		return
 	}
 
@@ -192,7 +147,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		defer coverFile.Close()
 
 		// 验证封面文件
-		if coverHeader.Size > 10<<20 { // 10MB
+		if coverHeader.Size > maxCoverFileSize {
 			logger.Warn("封面文件过大", logger.Int64("size", coverHeader.Size))
 			http.Error(w, "Cover file too large", http.StatusBadRequest)
 			return
@@ -404,10 +359,7 @@ func (h *APIHandler) GetTracksHandler(w http.ResponseWriter, r *http.Request) {
 
 // UploadCoverHandler 处理封面图片上传
 func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) {
-	const maxFileSize = 10 << 20 // 10MB
-	if err := r.ParseMultipartForm(maxFileSize); err != nil {
-		logger.Error("解析表单失败", logger.ErrorField(err))
-		http.Error(w, "Failed to parse form", http.StatusBadRequest)
+	if !parseUploadForm(w, r, maxCoverFormSize) {
 		return
 	}
 
@@ -429,7 +381,7 @@ func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	defer file.Close()
 
-	if header.Size > maxFileSize {
+	if header.Size > maxCoverFileSize {
 		logger.Warn("文件过大", logger.Int64("size", header.Size))
 		http.Error(w, "File too large", http.StatusBadRequest)
 		return

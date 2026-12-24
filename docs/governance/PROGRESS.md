@@ -4807,3 +4807,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的 `RoomView.tsx`、`RoomContext.tsx`、`types/index.ts` 复跑失败：不应再发 master_request，实际 1 条。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 93/93。本批不改后端。
+
+## 批次 142：上传请求体封顶（T-SEC-17）（2026-12-25）
+
+**问题**（批次 137 之后的后端扫描，已复现）：
+- 曲库上传只按 `Content-Length` 预先检查，封面上传连这个也没有。分块传输的请求没有 `Content-Length`，`ParseMultipartForm` 多大都读完，超出 32 MB 的部分写进临时文件，直到 `ReadTimeout`（300 秒）。
+- 曲库上传按单个音频的上限（100 MB）卡整个请求：100 MB 的音频带一张 2 MB 的封面直接回 413，与“单个文件不超过 100 MB”的规则不一致。
+- 请求过大按错误文字（`request body too large`）识别，但从来没有设过 `MaxBytesReader`，这条分支走不到。
+
+**改动**：
+- 新增 `server/upload_form.go`：`parseUploadForm(w, r, limit)` 先按 `Content-Length` 预检，再用 `http.MaxBytesReader` 封顶，按 `*http.MaxBytesError` 与 `multipart.ErrMessageTooLarge` 回 413，连接问题回 408，其余回 400。曲库上传与封面上传共用，`uploadFormMemory` 移到这里。
+- 上限：曲库上传 `maxTrackFormSize` = 音频 100 MB + 封面 10 MB + 字段余量 1 MB；封面上传 `maxCoverFormSize` = 10 MB + 1 MB。单个文件的检查不变。
+- 封面上限 `maxCoverFileSize` 放在 `cover_image.go`，原来曲库上传写死 `10<<20`、封面上传另有一个局部常量。
+- 封面上传解析失败的文案与状态码随之统一（原来一律 400 “Failed to parse form”）；前端对非 2xx 一律提示上传失败，不用改。
+- 专辑上传一次带全部文件，整个请求的上限要先定方案，记为 T-SEC-D3。核对时确认 `/streams/` 不需要登录、网易云转码没有全局并发上限，记为 T-SEC-D4。
+
+**测试**（新增 `server/upload_form_test.go`，请求体按需生成全零数据，不占内存）：
+- `TestUploadBodyIsCappedWithoutContentLength`：两个接口各发一个比上限多 16 MB、没有 `Content-Length` 的请求，应回 413，读走的字节不超过上限加 64 KB。
+- `TestTrackUploadLimitLeavesRoomForCover`：满额 100 MB 的“音频”带 2 MB 封面，不应被请求上限拒绝，应由内容检查拒为 400。
+- 换回旧的 `track_handlers.go`、`cover_image.go` 复跑失败：曲库上传读了 127 MB、回 400；封面上传读了 27 MB、回 400；满额音频带封面回 413。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
