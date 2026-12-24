@@ -4879,3 +4879,15 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 起初按惯例写成真实 MySQL 测试（`testmysql.Use`），但这次没有能用的 MySQL：本机 Homebrew 的 `mysqld`（9.4.0 与 8.0.44）因依赖库升级起不来，修复要 `brew reinstall`，改动用户系统，没有做；mac-air 与本机的 Docker 都拉不到 `mysql:8.0` 镜像（镜像源拒绝连接或 503）；neo-hs 连不上。本机临时启动的 colima 已停掉，mac-air 的 colima 也已停掉。本批只改 handler 的查找顺序，仓库层 SQL 不变，所以改用 `testrepo.Users`，本机门禁可以跑到。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。本批不改前端。
+
+## 批次 146：删掉前端几处死代码（T-WEB-73）（2026-12-25）
+
+**问题**（批次 136 之后的前端扫描，已逐条复核）：
+- `BotView` 的 `NeteaseSong.addedToPlaylist` 只在建对象时写成 false，没有任何地方读。
+- `PlayerContext` 给音频元素挂的 `loadstart`、`canplay` 监听只打一行日志。
+- `MyRoomList.handleQuickJoin`、`RoomJoin.handleJoin`、`RoomCreate.handleCreate` 的 catch 走不到：`joinRoom`、`createRoom` 把所有错误接住，写进 RoomContext 的 `error`（房间页据此提示）后返回 false / null。快速加入的 catch 里还有一条永远不会出现的“加入失败，请重试”提示，读代码的人会以为失败在这里提示。
+- 扫描同时列出的 `MyRoomList.loadMyRooms` 的 catch 走得到（`fetchMyRooms` 在非 2xx 时抛错），保留。
+
+**改动**：删掉上面的字段、监听和三处 catch；三个房间组件去掉 try/finally，按返回值收尾，注释写明失败由房间页按 `error` 提示。行为不变。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 93/93（含“加入房间时取不到房间信息：提示失败、留在加入表单”）。本批不改后端。

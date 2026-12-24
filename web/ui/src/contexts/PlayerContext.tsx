@@ -866,14 +866,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }));
     };
     
-    const handleLoadStart = () => {
-      console.log('音频开始加载');
-    };
-    
-    const handleCanPlay = () => {
-      console.log('音频可以播放');
-    };
-    
     const handleError = (error: Event) => {
       console.error('音频播放错误:', error);
       setPlayerState(prev => ({ ...prev, isPlaying: false }));
@@ -887,8 +879,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     audio.addEventListener('seeked', schedulePersist);
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('volumechange', handleVolumeChange);
-    audio.addEventListener('loadstart', handleLoadStart);
-    audio.addEventListener('canplay', handleCanPlay);
     audio.addEventListener('error', handleError);
     
     return () => {
@@ -900,8 +890,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       audio.removeEventListener('seeked', schedulePersist);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('volumechange', handleVolumeChange);
-      audio.removeEventListener('loadstart', handleLoadStart);
-      audio.removeEventListener('canplay', handleCanPlay);
       audio.removeEventListener('error', handleError);
     };
   }, [playerState.playMode, playerState.playlist, playerState.currentTrack, playTrack, progress, schedulePersist]);

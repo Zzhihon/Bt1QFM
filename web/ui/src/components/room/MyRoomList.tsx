@@ -41,19 +41,13 @@ const MyRoomList: React.FC = () => {
     loadMyRooms();
   }, [loadMyRooms]);
 
-  // 快速加入房间
+  // 快速加入房间。joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
   const handleQuickJoin = async (roomId: string, roomName: string) => {
     setJoiningRoomId(roomId);
-    try {
-      const success = await joinRoom(roomId);
-      if (success) {
-        addToast({ type: 'success', message: `已加入 "${roomName}"`, duration: 2000 });
-      }
-    } catch (error) {
-      console.error('Quick join error:', error);
-      addToast({ type: 'error', message: '加入失败，请重试', duration: 2000 });
-    } finally {
-      setJoiningRoomId(null);
+    const success = await joinRoom(roomId);
+    setJoiningRoomId(null);
+    if (success) {
+      addToast({ type: 'success', message: `已加入 "${roomName}"`, duration: 2000 });
     }
   };
 

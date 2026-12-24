@@ -15,20 +15,14 @@ const RoomCreate: React.FC = () => {
       return;
     }
 
+    // createRoom、joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
     setIsCreating(true);
-    try {
-      const room = await createRoom(roomName.trim());
-      if (room) {
-        // 创建成功后自动加入
-        const joined = await joinRoom(room.id);
-        if (joined) {
-          addToast({ type: 'success', message: `房间 "${room.name}" 创建成功！`, duration: 3000 });
-        }
-      }
-    } catch (error) {
-      console.error('Create room error:', error);
-    } finally {
-      setIsCreating(false);
+    const room = await createRoom(roomName.trim());
+    // 创建成功后自动加入
+    const joined = room !== null && (await joinRoom(room.id));
+    setIsCreating(false);
+    if (room && joined) {
+      addToast({ type: 'success', message: `房间 "${room.name}" 创建成功！`, duration: 3000 });
     }
   };
 

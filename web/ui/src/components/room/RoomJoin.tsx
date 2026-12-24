@@ -22,16 +22,12 @@ const RoomJoin: React.FC = () => {
       return;
     }
 
+    // joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
     setIsJoining(true);
-    try {
-      const success = await joinRoom(id);
-      if (success) {
-        addToast({ type: 'success', message: '加入房间成功！', duration: 2000 });
-      }
-    } catch (error) {
-      console.error('Join room error:', error);
-    } finally {
-      setIsJoining(false);
+    const success = await joinRoom(id);
+    setIsJoining(false);
+    if (success) {
+      addToast({ type: 'success', message: '加入房间成功！', duration: 2000 });
     }
   };
 
