@@ -513,7 +513,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   // 删掉正在放的歌之后接着放什么：按删除后的列表 remaining 选，nextIndex 是被删的歌后面那首在 remaining 里的位置。
   // 放这个位置上的那首（循环到头回到第一首），随机播放任选一首；顺序播放删的是最后一首、或列表空了就停。
-  // 原来按删除前的列表选下一首：循环或随机播放时删掉唯一的一首，会把刚删的歌再放一遍
+  // 原来按删除前的列表选下一首：循环或随机播放时删掉唯一的一首，会把刚删的歌再放一遍。
+  // 暂停中删的只换上下一首、不出声（还在加载的按加载时的意图）：原来一律出声，删掉昨天暂停的歌，下一首立刻响起来
   const playAfterRemoval = (remaining: Track[], nextIndex: number) => {
     if (remaining.length === 0 || (playerState.playMode === PlayMode.SEQUENTIAL && nextIndex >= remaining.length)) {
       stopPlayback();
@@ -522,7 +523,8 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const index = playerState.playMode === PlayMode.SHUFFLE
       ? Math.floor(Math.random() * remaining.length)
       : nextIndex % remaining.length;
-    playTrack(remaining[index]);
+    const audible = pendingLoadRef.current?.autoplay ?? playerStateRef.current.isPlaying;
+    playTrack(remaining[index], { autoplay: audible });
   };
 
   // 重新取回个人播放列表：服务端改过它（删歌；曲库删除曲目时也把它从播放列表删掉）。

@@ -674,6 +674,40 @@ const tests = [
     },
   },
   {
+    name: '曲库删掉暂停中的当前歌：换上它后面的那首，但不出声',
+    async run({ chrome, app }) {
+      // 播放列表：30 秒的网易云歌曲 2、20 秒的本地歌 3（暂停后删掉）、网易云歌曲 4；曲库里只有本地歌 3
+      const netease2 = { neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease' };
+      const netease4 = { neteaseId: 4, title: 'short-netease', artist: 'e2e', source: 'netease' };
+      let deleted = false;
+      const responses = [
+        {
+          urlPattern: '*/api/tracks*',
+          body: (_url, method) => {
+            if (method === 'DELETE') { deleted = true; return {}; }
+            return deleted ? [] : [{ id: 3, title: LOCAL_LONG.title, artist: 'e2e', source: 'local' }];
+          },
+        },
+        // 与服务端一样：删曲目时把它从主人的播放列表里删掉（cache.PurgeFromPlaylist）
+        { urlPattern: '*/api/playlist', body: () => ({ playlist: (deleted ? [netease2, netease4] : [netease2, LOCAL_LONG, netease4]).map((t, position) => ({ ...t, position })) }) },
+      ];
+      const page = await openPlayingLocalTrack(chrome, app, [netease2, LOCAL_LONG, netease4], { responses });
+      await page.evaluate(`[...document.querySelectorAll('[data-playlist-item] .cursor-pointer')][1].click()`);
+      await page.waitFor(`${storedPlayer}.isPlaying && ${storedPlayer}.currentTrack?.title === '${LOCAL_LONG.title}'`, '在放本地歌 3');
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '${text}')`;
+      await page.waitFor(`!!${button('Now Playing')}`, '曲库卡片显示 Now Playing');
+      await page.evaluate(`${button('Now Playing')}.click()`);
+      await page.waitFor(`!${storedPlayer}.isPlaying`, '暂停本地歌 3');
+      await page.evaluate(`window.confirm = () => true`);
+      await page.evaluate(`document.querySelector('button[title="删除"]').click()`);
+      await page.waitFor(`${storedPlayer}.currentTrack?.title === 'short-netease'`, '换上本地歌 3 后面的网易云歌曲 4');
+      await sleep(1500); // 网易云歌曲 4 早已加载完：出声的话这时 isPlaying 已为 true
+      assert(!(await page.evaluate(`${storedPlayer}.isPlaying`)), '暂停中删掉当前歌，换上的下一首不应出声');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库里点正在放的那首（显示着暂停图标）：暂停而不是从头重放，再点从原来的进度继续',
     async run({ chrome, app }) {
       const responses = [{ urlPattern: '*/api/tracks*', body: [{ id: 3, title: LOCAL_LONG.title, artist: 'e2e', source: 'local' }] }];
