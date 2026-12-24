@@ -4213,3 +4213,22 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - mac-air 的 MySQL 8.0 上 `TEST_MYSQL_DSN=… go test -count=1 ./...` 退出码 0，之后已清理。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端。
+
+## 批次 118：上游错误原文不再发给客户端（2026-12-24）
+
+**问题**（T-SEC-15，已复核）：
+- 网易云搜索、歌曲详情（单首与批量）、动态封面四个接口把上游错误原文写进响应。原文是 `*url.Error`，带着 `NETEASE_API_URL`，生产上是内网地址。
+- 搜索接口不需要登录，前端还把这段文字显示在提示里。
+- 聊天 WebSocket 的错误消息带着 AI 接口的错误原文。
+
+**改动**：
+- 五处只回固定文案，错误原文只记进各处已有的日志。
+- `writeNeteaseData` 的注释写明本文件的这条规矩。
+
+**测试**：
+- `TestUpstreamFailureDoesNotLeakTheProxyAddress`：上游连不上（已关闭的端口），8 个网易云接口的响应都不含上游地址。
+- 聊天流中途失败的用例改为断言错误消息只有 “Failed to get AI response”。
+- 换回旧代码复跑：报出搜索、单首详情、批量详情、动态封面 4 个接口（响应里有 `http://127.0.0.1:…`），聊天错误消息是 `Failed to get AI response: failed to read stream: unexpected EOF`。
+
+
+**验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check`（含 `-race`、deadcode）退出码 0。本批不改前端。

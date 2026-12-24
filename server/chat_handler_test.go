@@ -126,6 +126,7 @@ type chatReceived struct {
 	types []string
 	text  string // 所有 content 拼起来
 	songs []model.SongCard
+	err   string // 收到的 error 消息
 }
 
 // chatOnce 连上 /ws/chat 发一条消息，收集回复直到收到类型为 until 的消息
@@ -175,6 +176,7 @@ func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordi
 			if until != "error" {
 				t.Fatalf("收到错误：%s", msg.Content)
 			}
+			got.err = msg.Content
 		}
 		if msg.Type == until {
 			got.text = text.String()
@@ -253,6 +255,10 @@ func TestChatStreamFailureKeepsShownReply(t *testing.T) {
 	}
 	if c, q := llm.nonStream.Load(), music.searched(); c != 0 || len(q) != 0 {
 		t.Fatalf("中途失败不应回退（非流式请求 %d 次），也不应搜歌（%q）", c, q)
+	}
+	// 错误原文带着 AI 接口地址与上游响应体，只记日志
+	if got.err != "Failed to get AI response" {
+		t.Fatalf("错误消息应只有固定文案，实际 %q", got.err)
 	}
 }
 

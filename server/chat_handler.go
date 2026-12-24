@@ -301,7 +301,7 @@ func (h *ChatHandler) handleChatMessage(conn *chatConn, session *model.ChatSessi
 			h.saveReply(session.ID, userID, text, nil)
 			conn.sendText("end", "")
 		}
-		conn.sendError("Failed to get AI response: " + err.Error())
+		conn.sendError("Failed to get AI response") // 原文带着 AI 接口地址与上游响应体，只记日志
 		return
 	}
 

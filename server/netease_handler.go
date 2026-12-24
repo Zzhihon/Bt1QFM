@@ -58,7 +58,7 @@ func (h *neteaseHandler) search(w http.ResponseWriter, r *http.Request) {
 	result, err := h.client.SearchSongs(query, limit, 0)
 	if err != nil {
 		logger.Error("网易云搜索失败", logger.String("query", query), logger.ErrorField(err))
-		writeJSON(w, http.StatusOK, searchResponse{Error: "搜索失败: " + err.Error()})
+		writeJSON(w, http.StatusOK, searchResponse{Error: "搜索失败，请稍后再试"})
 		return
 	}
 
@@ -93,7 +93,7 @@ func (h *neteaseHandler) songDetail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "data": nil})
 	case err != nil:
 		logger.Error("获取网易云歌曲详情失败", logger.String("ids", ids), logger.ErrorField(err))
-		http.Error(w, "Failed to fetch song detail: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to fetch song detail", http.StatusInternalServerError)
 	default:
 		song.CoverURL = song.Album.PicURL
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": song})
@@ -111,7 +111,7 @@ func (h *neteaseHandler) songDetails(w http.ResponseWriter, r *http.Request) {
 	songs, err := h.client.GetSongDetails(ids)
 	if err != nil {
 		logger.Error("批量获取网易云歌曲详情失败", logger.Int("count", len(ids)), logger.ErrorField(err))
-		http.Error(w, "Failed to fetch song details: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to fetch song details", http.StatusInternalServerError)
 		return
 	}
 	data := make([]model.NeteaseSong, 0, len(songs))
@@ -152,7 +152,7 @@ func (h *neteaseHandler) dynamicCover(w http.ResponseWriter, r *http.Request) {
 	videoURL, err := h.client.GetDynamicCover(id)
 	if err != nil {
 		logger.Error("获取动态封面失败", logger.String("id", id), logger.ErrorField(err))
-		http.Error(w, "Failed to get dynamic cover: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to get dynamic cover", http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -216,7 +216,8 @@ func (h *neteaseHandler) playlistDetail(w http.ResponseWriter, r *http.Request) 
 	writeNeteaseData(w, map[string]any{"playlist": playlist}, err, "Failed to fetch playlist")
 }
 
-// writeNeteaseData 是收藏类接口的统一响应：成功为 200 {success: true, data}，失败为 500 纯文本
+// writeNeteaseData 是收藏类接口的统一响应：成功为 200 {success: true, data}，失败为 500 纯文本。
+// 本文件的处理函数都只回固定文案、把错误记进日志：上游错误的原文带着网易云代理的内网地址（*url.Error）
 func writeNeteaseData(w http.ResponseWriter, data any, err error, failure string) {
 	if err != nil {
 		logger.Error(failure, logger.ErrorField(err))

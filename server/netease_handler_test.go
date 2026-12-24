@@ -298,3 +298,30 @@ func TestLyricFailureKeepsTheLyricShape(t *testing.T) {
 		t.Fatalf("invalid id: status = %d, want 400", rec.Code)
 	}
 }
+
+// 上游连不上时，响应里只有固定文案：错误原文是 *url.Error，带着网易云代理的地址（生产上是内网地址），
+// 原来四个接口把它原样写进响应，前端再显示在提示里
+func TestUpstreamFailureDoesNotLeakTheProxyAddress(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close() // 之后的请求都是 connection refused
+	h := newNeteaseHandler(netease.NewClient("http://"+addr, ""))
+	for _, tc := range []struct {
+		handler http.HandlerFunc
+		target  string
+	}{
+		{h.search, "/api/netease/search?q=x"},
+		{h.songDetail, "/api/netease/song/detail?ids=1"},
+		{h.songDetails, "/api/netease/song/details?ids=1,2"},
+		{h.dynamicCover, "/api/netease/song/dynamic/cover?id=1"},
+		{h.lyric, "/api/netease/lyric/new?id=1"},
+		{h.userPlaylists, "/api/netease/user/playlist?uid=1"},
+		{h.userIDs, "/api/netease/get/userids?nicknames=a"},
+		{h.playlistDetail, "/api/netease/playlist/detail?id=1"},
+	} {
+		rec := serve(tc.handler, tc.target)
+		if body := rec.Body.String(); strings.Contains(body, addr) || strings.Contains(body, "connect") {
+			t.Errorf("%s 的响应带出了上游错误原文：%d %s", tc.target, rec.Code, body)
+		}
+	}
+}
