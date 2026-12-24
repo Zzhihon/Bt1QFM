@@ -5108,3 +5108,18 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 101/101。
 - 第一次完整运行时 e2e 进程因替身的一个偶发竞争退出，重跑 101/101 通过；这个竞争在批次 161 修掉。本批不改后端。
 
+## 批次 161：e2e 替身在关页之后应答请求时不再让整个进程退出（T-TOOL-07）（2026-12-25）
+
+**问题**：批次 160 的一次完整运行中，e2e 进程以 `Fetch.failRequest: Session with given id not found` 退出，重跑 101/101 通过。
+- 原因：替身对被拦下的请求调 `Fetch.fulfillRequest` 或 `Fetch.failRequest` 时，不接返回的 promise。
+- 用例已经关页时（替身的 `delay` 到期，或关页前一刻才到的请求），会话已不在，CDP 返回错误，未处理的 rejection 让进程退出。
+- 是否出现取决于关页与请求的先后，所以偶发。
+
+**改动**：`e2e/harness.mjs` 的三处应答都经新的 `#answerPaused`。页面已关时忽略失败；页面还开着时失败是替身自己的问题，记进 `page.exceptions`，用例照常因页面异常失败，不被吞掉。
+
+**测试**：用临时脚本确定性复现（只放在 `/tmp`，不进仓库）：替身推迟 500 ms 应答，请求发出后 100 ms 关页，再等 1 秒。
+- 旧替身出现未处理的 rejection：`Fetch.fulfillRequest: Session with given id not found.`；
+- 新替身没有。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 101/101（与批次 160 同一次运行）。
+

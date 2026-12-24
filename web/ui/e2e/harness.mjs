@@ -302,16 +302,16 @@ class Page {
       if (method === 'Fetch.requestPaused') {
         const stub = stubs.find(({ match }) => match.test(params.request.url));
         if (!stub) {
-          this.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' });
+          this.#answerPaused('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' });
           return;
         }
         const answer = (value) => (typeof value === 'function' ? value(new URL(params.request.url), params.request.method) : value);
         const respond = () => {
           if (answer(stub.fail)) {
-            this.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'InternetDisconnected' });
+            this.#answerPaused('Fetch.failRequest', { requestId: params.requestId, errorReason: 'InternetDisconnected' });
             return;
           }
-          this.send('Fetch.fulfillRequest', {
+          this.#answerPaused('Fetch.fulfillRequest', {
             requestId: params.requestId,
             responseCode: answer(stub.status),
             // 与后端的 CORS 中间件一致：应用与后端不同源，带令牌的请求还要先过预检
@@ -336,6 +336,15 @@ class Page {
 
   send(method, params) {
     return this.cdp.send(method, params, this.sessionId);
+  }
+
+  // 应答一个被拦下的请求。用例关页之后才到的请求（或延迟到期的应答）找不到会话，忽略即可；
+  // 原来不接这个错误，未处理的 rejection 让整个 e2e 进程退出（偶发，取决于关页与请求的先后）。
+  // 页面还开着时失败是替身自己的问题，记进 exceptions，用例照常因页面异常失败
+  #answerPaused(method, params) {
+    this.send(method, params).catch((error) => {
+      if (!this.#closed) this.exceptions.push(`替身应答 ${method} 失败：${error.message}`);
+    });
   }
 
   async goto(url) {
