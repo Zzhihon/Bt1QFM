@@ -205,7 +205,8 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 			http.Error(w, "Failed to get track information", http.StatusInternalServerError)
 			return
 		}
-		if track == nil {
+		// 只能加自己的、没删掉的曲目；别人的与不存在的一样回 404，不透露它在不在
+		if track == nil || track.UserID != userID || track.State != model.TrackActive {
 			http.Error(w, "Track not found", http.StatusNotFound)
 			return
 		}

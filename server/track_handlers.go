@@ -638,8 +638,7 @@ func (h *APIHandler) DeleteTrackHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 软删除track（设置state=0）
-	if err := h.trackRepo.UpdateTrackState(trackID, 0); err != nil {
+	if err := h.trackRepo.UpdateTrackState(trackID, model.TrackDeleted); err != nil {
 		logger.Error("软删除track失败",
 			logger.Int64("trackId", trackID),
 			logger.ErrorField(err))

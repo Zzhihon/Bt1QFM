@@ -3305,3 +3305,42 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 启动时的读权限检查没有自动化测试：要一个有写权限、没有读权限的 MinIO 用户才能测，这里只经 `testminio.Use`（每个 MinIO 测试都调用 `InitMinio`）确认正常路径不受影响。
 - 本批由我自查，没有另起审查代理。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。
+
+## 批次 83：只能把自己的、没删掉的曲目加进播放列表（2026-12-24）
+
+**问题**（T-SEC-12，P1，批次 79 之后的后端扫描发现，本批核实）：
+- `POST /api/playlist` 带 `trackId` 时只检查曲目在不在。曲目 ID 自增，任何登录用户都能把别人的曲目加进自己的播放列表，`GET /api/playlist` 随后读回它的标题、歌手与封面地址。
+- 已删除（`state = 0`）的曲目也能加。
+- 曲目是私有的：T-SEC-04 删除了按 ID 拉任意曲目的流接口，T-SEC-10 让专辑接口检查归属。这里是漏掉的一处。
+- 前端没有加别人曲目的入口：
+  - `addToPlaylist` 的调用方里，本地曲目只来自曲库页（自己的）与专辑页（已检查归属）；
+  - 房间与播放器组件不调用它。
+  - 所以加上检查不影响现有功能。
+
+**改动**：
+- `server/playlist_handler.go`：曲目不存在、不属于当前用户或不是 `model.TrackActive`，一律回 404 "Track not found"。别人的曲目与不存在的一样，不透露它在不在。
+- `model/track.go`：新增 `TrackActive`、`TrackDeleted`，取代 `State` 的魔数；`DeleteTrackHandler` 用 `model.TrackDeleted`。删除接口对别人的曲目仍回 403，这是现有行为，不改。
+
+**测试**：`server/playlist_add_test.go` 的 `TestAddToPlaylistAcceptsOnlyOwnActiveTracks`（真实 Redis）。假的曲目仓库里有自己的、别人的、自己已删除的三首：
+- 只有自己的回 200；
+- 另外两首与不存在的 ID 都回 404；
+- 播放列表里只有自己那首。
+
+**验证**（本机 macOS）：
+- 先写测试再改：改动前，加别人的曲目 2 回 200，测试失败。
+- 本批由我自查，没有另起审查代理。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 67/67。
+
+**没做的**：
+- 专辑页仍列出已删除的曲目（`GetAlbumTracks` 不过滤 `state`），记为 T-REL-19。要改 SQL，需要真实 MySQL 验证。
+- 本机没有可用的 MySQL：
+  - Homebrew 的 `mysqld` 9.4 与 8.0.44 都因依赖的动态库已升级而启动不了；
+  - colima 没有运行；
+  - `neo-hs` 连不上。
+- 补 `internal/testmysql` 记为 T-TOOL-06（BLOCKED，要负责人修好本机 MySQL 或同意启动 colima）。
+
+**任务池**：
+- 批次 79 之后前后端两个扫描代理的结果已写进任务池：T-WEB-48～53、T-PERF-11、T-REL-20～21、T-API-01～02、T-DEAD-04～06、T-TOOL-06。没核实过的都标着“待核实”。
+- 顺带修了 TASKS.md 的表格：
+  - 工具链表里的 54 行前端与房间任务是 6 列，而表头只有 5 列，渲染时“方案”一列被丢掉。现在另起“前端与房间（WEB / ROOM）”一节，表头 6 列。
+  - 结构熵表头改为 6 列，原来 5 列的行补一个空的“证据”。
