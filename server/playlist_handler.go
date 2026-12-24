@@ -165,31 +165,18 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 
 	// 如果是网易云音乐的歌曲
 	if requestData.NeteaseID != 0 {
-		// 验证网易云音乐歌曲信息
-		neteaseRepo := repository.NewNeteaseSongRepository()
-		song, err := neteaseRepo.GetNeteaseSongByID(fmt.Sprintf("%d", requestData.NeteaseID))
+		// 库里没有这首歌时按请求里的信息建档；已有就用库里的（播放时 netease.RecordSong 按歌曲详情写入）
+		song, err := repository.NewNeteaseSongRepository().EnsureNeteaseSong(&model.NeteaseSongDB{
+			ID:              requestData.NeteaseID,
+			Title:           requestData.Title,
+			Artist:          requestData.Artist,
+			Album:           requestData.Album,
+			HLSPlaylistPath: model.NeteaseStream(requestData.NeteaseID).PlaylistURL(),
+		})
 		if err != nil {
-			logger.Error("查询网易云歌曲失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
-			http.Error(w, "Failed to get netease song information", http.StatusInternalServerError)
+			logger.Error("写入网易云歌曲记录失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
+			http.Error(w, "Failed to save netease song", http.StatusInternalServerError)
 			return
-		}
-		if song == nil {
-			logger.Info("网易云歌曲不在库中，按请求数据建档", logger.Int64("neteaseId", requestData.NeteaseID))
-			// 当数据库中不存在时，尝试插入一条简单记录，保证后续播放功能正常
-			hlsPath := model.NeteaseStream(requestData.NeteaseID).PlaylistURL()
-			newSong := &model.NeteaseSongDB{
-				ID:              requestData.NeteaseID,
-				Title:           requestData.Title,
-				Artist:          requestData.Artist,
-				Album:           requestData.Album,
-				HLSPlaylistPath: hlsPath,
-			}
-			if _, err := neteaseRepo.InsertNeteaseSong(newSong); err != nil {
-				logger.Error("创建网易云歌曲记录失败", logger.Int64("neteaseId", requestData.NeteaseID), logger.ErrorField(err))
-				http.Error(w, "Failed to create netease song", http.StatusInternalServerError)
-				return
-			}
-			song = newSong
 		}
 
 		// 使用数据库中的信息更新请求数据

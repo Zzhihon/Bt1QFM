@@ -5,10 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
-	"unicode/utf8"
 
 	"Bt1QFM/model"
 )
@@ -42,21 +40,6 @@ func TestGetSongURLIsASingleSideEffectFreeLookup(t *testing.T) {
 	}
 	if urlCalls.Load() != 1 || otherCalls.Load() != 0 {
 		t.Fatalf("上游请求：url %d 次、其他 %d 次；应只请求一次 /song/url/v1", urlCalls.Load(), otherCalls.Load())
-	}
-}
-
-// 列宽按字符计（utf8mb4 VARCHAR(255)）：按字节截断会切开中文，写库时 MySQL 报 "Incorrect string value"。
-func TestTruncateCharsKeepsValidUTF8(t *testing.T) {
-	long := strings.Repeat("晴", 300)
-	got := truncateChars(long)
-	if !utf8.ValidString(got) {
-		t.Fatal("截断结果不是合法 UTF-8")
-	}
-	if n := utf8.RuneCountInString(got); n != maxColumnChars {
-		t.Fatalf("截断后 %d 个字符，应为列宽 %d", n, maxColumnChars)
-	}
-	if short := strings.Repeat("晴", maxColumnChars); truncateChars(short) != short {
-		t.Fatal("未超出列宽的字符串不应被截断（255 个汉字超过 255 字节但没超过 255 个字符）")
 	}
 }
 

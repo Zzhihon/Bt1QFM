@@ -41,9 +41,6 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 	return result.Data[0].URL, nil
 }
 
-// maxColumnChars 是 netease_song 文本列（utf8mb4 VARCHAR(255)）按字符计的宽度
-const maxColumnChars = 255
-
 // RecordSong 把网易云歌曲的元数据写入 netease_song 表（存在则更新），加入歌单时据此补全歌曲信息。
 // 需要额外请求一次歌曲详情，所以调用方应放在播放关键路径之外。
 func (c *Client) RecordSong(songID, fileURL string) error {
@@ -60,46 +57,30 @@ func (c *Client) RecordSong(songID, fileURL string) error {
 	for i, a := range detail.Artists {
 		artists[i] = a.Name
 	}
-	// 地址与封面截断后就没用了，超长时换成可识别的占位
+	// 地址与封面截断后就没用了，超长时换成可识别的占位；文字由仓库截断到列宽
 	filePath := fileURL
-	if utf8.RuneCountInString(filePath) > maxColumnChars {
+	if utf8.RuneCountInString(filePath) > repository.NeteaseSongColumnChars {
 		filePath = "netease://" + songID
 	}
 	coverArtPath := detail.Album.PicURL
-	if utf8.RuneCountInString(coverArtPath) > maxColumnChars {
+	if utf8.RuneCountInString(coverArtPath) > repository.NeteaseSongColumnChars {
 		coverArtPath = "netease://cover/" + songID
 	}
 
-	song := &model.NeteaseSongDB{
+	err = repository.NewNeteaseSongRepository().SaveNeteaseSong(&model.NeteaseSongDB{
 		ID:              id,
-		Title:           truncateChars(detail.Name),
-		Artist:          truncateChars(strings.Join(artists, ",")),
-		Album:           truncateChars(detail.Album.Name),
+		Title:           detail.Name,
+		Artist:          strings.Join(artists, ","),
+		Album:           detail.Album.Name,
 		FilePath:        filePath,
 		CoverArtPath:    coverArtPath,
 		HLSPlaylistPath: model.NeteaseStream(id).PlaylistURL(),
 		Duration:        float64(detail.Duration) / 1000.0,
-	}
-
-	repo := repository.NewNeteaseSongRepository()
-	updated, err := repo.UpdateNeteaseSong(song)
+	})
 	if err != nil {
-		return fmt.Errorf("更新歌曲信息失败: %w", err)
-	}
-	if !updated {
-		if _, err := repo.InsertNeteaseSong(song); err != nil {
-			return fmt.Errorf("插入歌曲信息失败: %w", err)
-		}
+		return fmt.Errorf("写入歌曲信息失败: %w", err)
 	}
 	return nil
-}
-
-// truncateChars 按字符截断到列宽。按字节切会把中文从中间切开，写入 utf8mb4 列时 MySQL 报 "Incorrect string value"。
-func truncateChars(s string) string {
-	if utf8.RuneCountInString(s) <= maxColumnChars {
-		return s
-	}
-	return string([]rune(s)[:maxColumnChars-3]) + "..."
 }
 
 // GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。没有这首歌时返回 ErrSongNotFound

@@ -4483,3 +4483,31 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 换回旧的两个文件，扩展后的规则正好报出 12 处。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、`go test -race`、deadcode）。本批不改前端。
+
+## 批次 130：netease_song 的写入换成两个单语句操作（2026-12-25）
+
+**问题**（T-REL-32，已在真实 MySQL 上复现）：
+- `netease.RecordSong`（播放时在后台写入歌曲详情）先 UPDATE，改了 0 行再 INSERT。`updated_at` 只精确到秒：同一秒内同样的内容再写一次时 UPDATE 改 0 行，接着的 INSERT 撞主键。
+- 加入歌单（`AddToPlaylistHandler`）先查，没有再 INSERT，与后台写入并发时撞主键，回 500。请求里的标题不截断，超过 255 个字符时 MySQL 拒绝写入。
+- 仓库里按 500 字节截断 `file_path` 的代码走不到，还会改掉调用方传进来的结构体。
+
+**改动**：
+- `repository.NeteaseSongRepository` 只保留两种写入，都是一条语句，共用 `neteaseSongInsert`：
+  - `SaveNeteaseSong`：`INSERT … ON DUPLICATE KEY UPDATE`，以歌曲详情为准整条更新；
+  - `EnsureNeteaseSong`：`ON DUPLICATE KEY UPDATE id = id`，已有就不动，然后读回库里的那条。
+- 文字按字符截断到列宽（`fitColumn`，原来在 `core/netease` 的 `truncateChars`），两个写入方都经过它。`NeteaseSongColumnChars` 导出给 `RecordSong`，判断地址是否超长、要不要换成 `netease://` 占位。
+- 读取时可为 NULL 的列用 `COALESCE` 读成空串与 0。
+- 删掉 `InsertNeteaseSong`、`UpdateNeteaseSong`、`GetNeteaseSongByID` 与 500 字节截断。加入歌单改调 `EnsureNeteaseSong`。
+
+**测试**：mac-air 上的真实 MySQL 8.0，`TEST_MYSQL_DSN=... go test ./repository/... ./server/... ./core/netease/...`，退出码 0。
+- 新增 4 个仓库测试：
+  - `TestSaveNeteaseSongTwiceInTheSameSecond`
+  - `TestEnsureNeteaseSongKeepsTheExistingRecord`
+  - `TestConcurrentNeteaseSongWritesDoNotCollide`：16 个并发写入，Ensure 与 Save 各半
+  - `TestNeteaseSongTextIsTruncatedByCharacters`：替代原来 `core/netease` 里只测截断函数的单测，改成写库再读回
+- 用旧仓库代码回放旧写法（临时测试文件，只放在 mac-air 上，未提交）：
+  - 同一秒写两次：`Error 1062 Duplicate entry '186016'`；
+  - 300 个字符的标题：`Error 1406 Data too long for column 'title'`。
+- `TestRepositoryQueriesPrepareOnFreshSchema` 照常通过，新语句在新建的库上能 PREPARE。
+
+**验证**：本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 退出码 0；MySQL 测试见上（mac-air，测试后已删除容器并停止 colima）。本批不改前端。
