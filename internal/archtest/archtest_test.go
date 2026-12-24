@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,6 +392,51 @@ func TestServerRoutesDeclareMethods(t *testing.T) {
 					return true
 				}
 				t.Errorf("%s: route without .Methods(...); every HTTP route declares its methods", fset.Position(n.Pos()))
+			}
+			return true
+		})
+	})
+}
+
+// TestSQLOrderEndsWithID：排序的最后一个键是 id（自增主键，与写入顺序一致）。只按时间、优先级、位置排，
+// 并列的几行谁先谁后由执行计划决定：批次 151 之前房间消息只按 created_at 翻页，真实 MySQL 上同一时刻的
+// 三条逐页读到 third、second、third，first 一次也读不到；批量上传的一张专辑同一秒写入，曲库每次刷新顺序可能不同。
+// 认 SQL 字符串里的 ORDER BY 子句与 GORM 的 Order("...") 参数
+func TestSQLOrderEndsWithID(t *testing.T) {
+	orderBy := regexp.MustCompile(`(?is)\bORDER\s+BY\s+(.+?)\s*(?:\bLIMIT\b|\bOFFSET\b|$)`)
+	idKey := regexp.MustCompile(`(?i)^(\w+\.)?id(\s+(ASC|DESC))?$`)
+	check := func(pos token.Position, keys string) {
+		parts := strings.Split(keys, ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); !idKey.MatchString(last) {
+			t.Errorf("%s: ORDER BY %q ends with %q; add id as the last key so rows that tie keep a fixed order", pos, keys, last)
+		}
+	}
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if isTestCode(rel) {
+			return
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.BasicLit:
+				if n.Kind != token.STRING {
+					return true
+				}
+				value, err := strconv.Unquote(n.Value)
+				if err != nil {
+					return true
+				}
+				for _, m := range orderBy.FindAllStringSubmatch(value, -1) {
+					check(fset.Position(n.Pos()), m[1])
+				}
+			case *ast.CallExpr:
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Order" || len(n.Args) != 1 {
+					return true
+				}
+				if lit, ok := n.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					value, _ := strconv.Unquote(lit.Value)
+					check(fset.Position(lit.Pos()), value)
+				}
 			}
 			return true
 		})

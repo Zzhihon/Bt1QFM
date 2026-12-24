@@ -87,7 +87,7 @@ func (r *MySQLAlbumRepository) GetAlbumByID(ctx context.Context, id int64) (*mod
 
 // GetAlbumsByUserID 取用户的全部专辑，新建的在前
 func (r *MySQLAlbumRepository) GetAlbumsByUserID(ctx context.Context, userID int64) ([]*model.Album, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+albumColumns+` FROM albums WHERE user_id = ? ORDER BY created_at DESC`, userID)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+albumColumns+` FROM albums WHERE user_id = ? ORDER BY created_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list albums of user %d: %w", userID, err)
 	}
@@ -131,7 +131,7 @@ func (r *MySQLAlbumRepository) GetAlbumTracks(ctx context.Context, albumID int64
 		FROM tracks t
 		JOIN album_tracks at ON t.id = at.track_id
 		WHERE at.album_id = ? AND t.state = ?
-		ORDER BY at.position
+		ORDER BY at.position, at.id
 	`
 	rows, err := r.db.QueryContext(ctx, query, albumID, model.TrackActive)
 	if err != nil {

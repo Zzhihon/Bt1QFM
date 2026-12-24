@@ -4979,3 +4979,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack make web-check web-e2e` 本机退出码 0，e2e 98/98。本批不改后端。
 
+## 批次 153：所有排序都以 id 收尾，并由 archtest 强制（T-REL-38）（2026-12-25）
+
+**问题**：批次 151 修的是房间与 AI 聊天记录，同类查询还有 7 条：曲库、专辑列表、专辑里的歌（只按 `position`）、两条公告、我的房间。它们的排序键都可能并列，并列时的顺序由执行计划决定。
+- 批量上传的一张专辑在同一秒写入，曲库每次刷新顺序可能不同。
+- 真实 MySQL 上复现：同一时刻加入的三个房间，“我的房间”按最早加入的在前列出（`[R1 R2 R3]`），与“新的在前”相反。
+
+**改动**：
+- 7 条查询都加 `id` 作最后一个排序键（`id DESC`，专辑里的歌是 `at.id`）。`id` 是各表的自增主键，查询本来就读这一列。公告表没有建表语句（T-DB-04），只改查询，`a.id` 已在原查询的列里。
+- 新增 archtest `TestSQLOrderEndsWithID`：非测试代码里 SQL 字符串的 `ORDER BY` 子句，以及 GORM 的 `Order("...")` 参数，最后一个键必须是 `id` 或 `<表>.id`。
+
+**测试**：
+- archtest 换回旧的四个仓库文件复跑失败，列出全部 7 处（含批次 151 之前的房间消息）。
+- 新增真实 MySQL 测试 `TestUserRoomsWithSameJoinTimeKeepJoinOrder`，换回旧的 `room_repository.go` 复跑失败：`[R1 R2 R3]`。
+- 曲库、专辑列表、专辑里的歌的查询由已有的 `repository/track_state_test.go` 在真实 MySQL 上执行。
+
+**验证**：
+- mac-air（MySQL 8.0.46 容器）：`TEST_MYSQL_DSN='root:test@tcp(127.0.0.1:13306)/' GOTOOLCHAIN=local go test -race -count=1 ./repository/ ./server/ ./internal/archtest/` 退出码 0。
+- 本机：`GOTOOLCHAIN=local make go-check` 退出码 0。
+
+**另记**：T-REL-28（重复加入房间写两条成员记录）改为待确认。最早的版本离开后再进会新插一行，生产库多半已有重复的 `(room_id, user_id)`，直接加唯一键会让迁移失败。要先在生产库查重复行。
+

@@ -271,7 +271,7 @@ func (r *gormRoomRepository) GetUserRooms(ctx context.Context, userID int64) ([]
 		Joins("JOIN rooms ON room_members.room_id = rooms.id").
 		Joins("LEFT JOIN users ON rooms.owner_id = users.id").
 		Where("room_members.user_id = ? AND room_members.left_at IS NULL AND rooms.status = ?", userID, model.RoomStatusActive).
-		Order("room_members.joined_at DESC").
+		Order("room_members.joined_at DESC, room_members.id DESC").
 		Scan(&rooms).Error
 
 	if err != nil {

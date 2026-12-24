@@ -78,7 +78,7 @@ func (r *mysqlTrackRepository) GetTrackByID(id int64) (*model.Track, error) {
 // GetAllTracksByUserID 取用户的全部曲目（不含已删除的），新上传的在前
 func (r *mysqlTrackRepository) GetAllTracksByUserID(userID int64) ([]*model.Track, error) {
 	query := `SELECT id, user_id, title, artist, album, cover_art_path, hls_playlist_path, duration, state, source, created_at, updated_at
-	           FROM tracks WHERE user_id = ? AND state = ? ORDER BY created_at DESC`
+	           FROM tracks WHERE user_id = ? AND state = ? ORDER BY created_at DESC, id DESC`
 	rows, err := r.DB.Query(query, userID, model.TrackActive)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query tracks for user ID %d: %w", userID, err)

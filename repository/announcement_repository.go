@@ -21,7 +21,7 @@ func (r *AnnouncementRepository) GetAnnouncements() ([]model.Announcement, error
 	query := `SELECT id, title, content, version, type, created_at, updated_at, created_by, is_active, priority
 		FROM announcements 
 		WHERE is_active = 1 
-		ORDER BY priority DESC, created_at DESC`
+		ORDER BY priority DESC, created_at DESC, id DESC`
 
 	rows, err := r.DB.Query(query)
 	if err != nil {
@@ -112,7 +112,7 @@ func (r *AnnouncementRepository) GetUnreadAnnouncements(userID uint) ([]model.An
 		FROM announcements a
 		LEFT JOIN user_announcement_reads r ON a.id = r.announcement_id AND r.user_id = ?
 		WHERE a.is_active = 1 AND r.announcement_id IS NULL
-		ORDER BY a.priority DESC, a.created_at DESC`
+		ORDER BY a.priority DESC, a.created_at DESC, a.id DESC`
 
 	rows, err := r.DB.Query(query, userID)
 	if err != nil {

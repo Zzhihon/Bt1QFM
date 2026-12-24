@@ -45,3 +45,31 @@ func TestListMembersReturnsOnlyRequestedUsers(t *testing.T) {
 		t.Fatalf("应只取在线的 1、3（4 已离开，2 不在名单里），实际 %v", users)
 	}
 }
+
+// 我的房间按加入时间新的在前，同一时刻加入的按成员记录的 id（后加入的在前）
+func TestUserRoomsWithSameJoinTimeKeepJoinOrder(t *testing.T) {
+	testmysql.Use(t)
+	ctx := context.Background()
+	rooms := NewGormRoomRepository(db.GormDB)
+	at := time.Now().Truncate(time.Second)
+	for _, id := range []string{"R1", "R2", "R3"} {
+		if err := rooms.Create(ctx, &model.Room{ID: id, Name: id, OwnerID: 2, MaxMembers: 10, Status: model.RoomStatusActive}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rooms.AddMember(ctx, &model.RoomMember{RoomID: id, UserID: 1, Role: model.RoomRoleMember, JoinedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list, err := rooms.GetUserRooms(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, room := range list {
+		ids = append(ids, room.ID)
+	}
+	if want := []string{"R3", "R2", "R1"}; !slices.Equal(ids, want) {
+		t.Fatalf("我的房间 %v，应为后加入的在前 %v", ids, want)
+	}
+}
