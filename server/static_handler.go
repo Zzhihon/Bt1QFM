@@ -57,12 +57,22 @@ func (h *StaticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 上传时记下的类型（封面是上传请求里校验过的 image/*）。地址不复用（封面每次上传一个新名字），可以长期缓存
-	w.Header().Set("Content-Type", info.ContentType)
+	// 地址不复用（封面每次上传一个新名字），可以长期缓存
+	w.Header().Set("Content-Type", servedContentType(info.ContentType))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "public, max-age=31536000")
 
 	if _, err := io.Copy(w, object); err != nil {
 		logger.Error("Error serving file from MinIO", logger.ErrorField(err))
 	}
+}
+
+// servedContentType 是 /static 返回的 Content-Type：只有封面允许的图片类型照存储的返回，其余一律 application/octet-stream，
+// 浏览器不会把它当网页渲染。存储的类型来自上传：按内容判断之前，封面记的是客户端自填的任意 image/*，可能是 image/svg+xml
+func servedContentType(stored string) string {
+	if _, ok := coverImageExt[stored]; ok {
+		return stored
+	}
+	return "application/octet-stream"
 }

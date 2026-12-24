@@ -4,6 +4,7 @@
 package testminio
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -43,6 +44,15 @@ func Use(t *testing.T) *config.Config {
 		t.Fatalf("连接 MinIO 失败: %v", err)
 	}
 	return cfg
+}
+
+// Put 把 data 以 contentType 直接写进测试桶的 key，模拟此前上传、已在存储里的对象
+func Put(t *testing.T, key string, data []byte, contentType string) {
+	t.Helper()
+	_, err := storage.GetMinioClient().PutObject(context.Background(), Bucket, key, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{ContentType: contentType})
+	if err != nil {
+		t.Fatalf("写入 %s: %v", key, err)
+	}
 }
 
 // Read 读出测试桶里的 key；对象不存在时第二个返回值为 false

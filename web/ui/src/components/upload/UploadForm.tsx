@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UploadCloud, Loader2, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
+import { COVER_IMAGE_ACCEPT } from '../../utils/upload';
 
 interface UploadFormProps {
   onUploadSuccess?: () => void;
@@ -202,7 +203,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel, albu
               <div className="flex items-center space-x-4">
                 <input
                   type="file"
-                  accept="image/*"
+                  accept={COVER_IMAGE_ACCEPT}
                   onChange={handleCoverSelect}
                   className="hidden"
                   id="cover-upload"

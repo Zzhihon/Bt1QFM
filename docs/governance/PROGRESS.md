@@ -3543,3 +3543,47 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 旧代码回放：新断言放到旧的 `AddToTargetMenu.tsx` 上失败（“房间应显示 2 人”）。
 - 本批由我自查。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。
+
+## 批次 91：封面按文件内容判断类型，/static 只按位图类型返回，堵住 SVG 封面的存储型 XSS（2026-12-24）
+
+**问题**（T-SEC-13，P0，批次 78–87 的独立审查发现，本批核实并复现）：
+- 批次 82 让 `/static` 照原样返回 MinIO 里记下的 Content-Type（原来封面一律 `image/jpeg`）。
+- 这个类型来自上传请求里客户端自填的 multipart 头。两个上传入口（`POST /api/upload` 的 `coverFile`、`POST /api/upload/cover`）只检查它是否以 `image/` 开头，不看内容。
+- 后果：任何登录用户把 `<svg><script>…</script></svg>` 以 `image/svg+xml` 传成封面（文件名写 `x.png` 也行），把返回的 `/static/covers/<uuid>.png` 发给别人。对方打开链接，脚本在本站执行，能读走 `localStorage.authToken`。响应还带一年缓存、没有 `nosniff`。
+- 批次 82 之前已在存储里的封面也是这样记的类型，单改上传一侧不够。
+
+**改动**：
+- 新文件 `server/cover_image.go`：
+  - `coverImageExt`：封面允许的类型与扩展名（JPEG、PNG、GIF、WebP）。
+  - `sniffCoverImage`：按前 512 字节用 `http.DetectContentType` 判断，然后把文件指针放回开头。
+  - `newCoverObject(contentType)`：从 `track_handlers.go` 移来，扩展名改由判断出的类型决定，不再用客户端的文件名。
+- 两个上传入口改用它们：不是这四种的回 400，存进 MinIO 的是判断出的类型。
+- `/static`：
+  - 新函数 `servedContentType`：存储的类型在 `coverImageExt` 里才照返回，其余一律 `application/octet-stream`。
+  - 一律加 `X-Content-Type-Options: nosniff`。
+  - 存储里已有的 SVG 因此不会再被渲染。批次 82 之前所有对象都按 `image/jpeg` 或 `application/octet-stream` 返回，所以这不比原来少显示什么。
+- 前端：新文件 `web/ui/src/utils/upload.ts` 的 `COVER_IMAGE_ACCEPT`。`AlbumsView` 与 `UploadForm` 两个封面选择框的 `accept` 从 `image/*` 改为这四种，用户不会选到服务端不收的格式。
+- 新增 `testminio.Put`，用来模拟存储里已有的对象。
+
+**行为变化**：
+- 封面不再收 SVG、BMP、AVIF、HEIC 等。只有 SVG 有安全问题，其余是 `http.DetectContentType` 不认（AVIF）或浏览器多半不显示（HEIC）。需要时在 `coverImageExt` 加一行，配一个按内容的判断。
+- 存储里已有的 BMP 等封面改按 `application/octet-stream` 返回。按 Fetch 规范，`nosniff` 只约束脚本与样式，同源 `<img>` 按内容解码，应照常显示。这一点没有实测。
+
+**测试**（`server/cover_upload_test.go`、`server/static_handler_test.go`）：
+- `TestNonRasterCoverIsRejected`：SVG 自称 `image/svg+xml` 或 `image/png` 都回 400。
+- `TestCoverTypeComesFromContent`：自称 `image/jpeg`、没有扩展名的 PNG 存成 `.png`，按 `image/png` 返回。
+- `TestStaticNeverServesStoredSVGAsSVG`：存储里以 `image/svg+xml` 记下的对象按 `application/octet-stream` 返回，带 `nosniff`。
+- `TestStaticCoverIsServedWithStoredImageType` 增加 `nosniff` 断言。原有用例的封面内容改为以 PNG 文件头开头。
+
+**验证**（本机 macOS）：
+- 用例实际连本机 MinIO 运行（`-v` 全部 PASS，没有 SKIP）。
+- 旧代码回放：把 `track_handlers.go`、`static_handler.go` 换回 HEAD、去掉 `cover_image.go`，四条新断言全部失败：
+  - SVG 上传回 200；
+  - PNG 存成 `.jpg`；
+  - 没有 `nosniff`；
+  - 存储里的 SVG 按 `image/svg+xml` 返回。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 72/72。
+
+**审查的另两条**（都是低危，记为 T-WEB-54、T-WEB-55）：
+- `role_update` 之后 `isOwner` 与 `myMember.role` 不一致；
+- 心跳 e2e 失败时留下停住的连接。

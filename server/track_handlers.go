@@ -23,7 +23,6 @@ import (
 	"Bt1QFM/repository"
 	"Bt1QFM/storage"
 
-	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 	"github.com/minio/minio-go/v7"
 )
@@ -90,19 +89,6 @@ func generateSafeFilenamePrefix(title, artist, album string) string {
 	}
 
 	return base
-}
-
-// newCoverObject 给一张新上传的封面取 MinIO 对象路径与对外的 /static/ 地址。
-// 每次上传一个新名字：原来按歌手、专辑、标题取名，又滤掉了全部非 ASCII 字符，
-// 中文元数据的封面都叫 _-__-_ 之类，后传的覆盖先传的，旧曲目与专辑显示的是别人的封面。
-// 扩展名沿用上传的文件名（/static/ 按它定 Content-Type），没有时按 .jpg
-func newCoverObject(uploadName string) (objectPath, servePath string) {
-	ext := filepath.Ext(uploadName)
-	if ext == "" {
-		ext = ".jpg"
-	}
-	name := uuid.NewString() + ext
-	return "covers/" + name, "/static/covers/" + name
 }
 
 // UploadConfig 定义上传配置
@@ -337,15 +323,20 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		coverContentType := coverHeader.Header.Get("Content-Type")
-		if !strings.HasPrefix(coverContentType, "image/") {
-			logger.Warn("不支持的封面文件类型", logger.String("contentType", coverContentType))
-			http.Error(w, "Invalid cover file type", http.StatusBadRequest)
+		coverContentType, err := sniffCoverImage(coverFile)
+		if err != nil {
+			logger.Error("读取封面文件失败", logger.ErrorField(err))
+			http.Error(w, "Failed to read cover file", http.StatusInternalServerError)
+			return
+		}
+		if coverContentType == "" {
+			logger.Warn("不支持的封面文件类型", logger.String("contentType", coverHeader.Header.Get("Content-Type")))
+			http.Error(w, "Invalid cover file type. Supported formats: JPEG, PNG, GIF, WebP.", http.StatusBadRequest)
 			return
 		}
 
 		var minioCoverPath string
-		minioCoverPath, coverArtServePath = newCoverObject(coverHeader.Filename)
+		minioCoverPath, coverArtServePath = newCoverObject(coverContentType)
 
 		// 上传封面到MinIO
 		if err := h.uploadFileToMinio(coverFile, minioCoverPath, coverContentType); err != nil {
@@ -562,14 +553,19 @@ func (h *APIHandler) UploadCoverHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	contentType := header.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		logger.Warn("不支持的文件类型", logger.String("contentType", contentType))
-		http.Error(w, "Only image files are allowed", http.StatusBadRequest)
+	contentType, err := sniffCoverImage(file)
+	if err != nil {
+		logger.Error("读取封面文件失败", logger.ErrorField(err))
+		http.Error(w, "Failed to read cover file", http.StatusInternalServerError)
+		return
+	}
+	if contentType == "" {
+		logger.Warn("不支持的文件类型", logger.String("contentType", header.Header.Get("Content-Type")))
+		http.Error(w, "Only JPEG, PNG, GIF and WebP images are allowed", http.StatusBadRequest)
 		return
 	}
 
-	minioCoverPath, servePath := newCoverObject(header.Filename)
+	minioCoverPath, servePath := newCoverObject(contentType)
 
 	// 上传到MinIO
 	if err := h.uploadFileToMinio(file, minioCoverPath, contentType); err != nil {

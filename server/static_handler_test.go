@@ -28,19 +28,36 @@ func TestStaticMissingObjectIsNotFoundAndNotCached(t *testing.T) {
 	}
 }
 
-// 存在的对象按上传时记下的 Content-Type 返回（原来封面一律 image/jpeg），可以长期缓存（封面每次上传一个新名字）
-func TestStaticObjectIsServedWithStoredContentType(t *testing.T) {
+// 存在的封面按存储的图片类型返回，不许浏览器另行猜测类型，可以长期缓存（封面每次上传一个新名字）
+func TestStaticCoverIsServedWithStoredImageType(t *testing.T) {
 	cfg := testminio.Use(t)
-	path := uploadCover(t, NewAPIHandler(nil, nil, nil, nil, cfg), "e2e", "e2e", []byte("png bytes"))
+	path := uploadCover(t, NewAPIHandler(nil, nil, nil, nil, cfg), pngImage("png bytes"))
 
 	rec := getStatic(NewStaticHandler(cfg), path)
-	if rec.Code != http.StatusOK || rec.Body.String() != "png bytes" {
+	if rec.Code != http.StatusOK || rec.Body.String() != string(pngImage("png bytes")) {
 		t.Fatalf("应回 200 与封面内容，实际 %d %q", rec.Code, rec.Body)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
-		t.Fatalf("Content-Type 应为上传时的 image/png，实际 %q", ct)
+		t.Fatalf("Content-Type 应为 image/png，实际 %q", ct)
+	}
+	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("应带 X-Content-Type-Options: nosniff，实际 %q", nosniff)
 	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000" {
 		t.Fatalf("封面应长期缓存，实际 %q", cc)
+	}
+}
+
+// 存储里已有的、按客户端自填类型记下的 SVG 封面（按内容判断之前上传的）按 application/octet-stream 返回，浏览器不会渲染、不会执行其中的脚本
+func TestStaticNeverServesStoredSVGAsSVG(t *testing.T) {
+	cfg := testminio.Use(t)
+	testminio.Put(t, "covers/old.png", svgWithScript, "image/svg+xml")
+
+	rec := getStatic(NewStaticHandler(cfg), "/static/covers/old.png")
+	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
+		t.Fatalf("存储的 image/svg+xml 应按 application/octet-stream 返回，实际 %q", ct)
+	}
+	if nosniff := rec.Header().Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Fatalf("应带 X-Content-Type-Options: nosniff，实际 %q", nosniff)
 	}
 }
