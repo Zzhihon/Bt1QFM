@@ -36,7 +36,6 @@ var layers = map[string]int{
 	"core/auth":    3,
 	"core/audio":   3,
 	"core/netease": 3,
-	"core/plugin":  3,
 	"core/agent":   3,
 	"core/room":    3,
 
@@ -48,10 +47,8 @@ var layers = map[string]int{
 
 // sameLayerAllowed 列出被批准的同层依赖（from -> to）。
 var sameLayerAllowed = map[string]bool{
-	"core/plugin->core/netease": true, // 插件是网易云客户端的适配层
-	"core/agent->core/plugin":   true, // Agent 通过插件接口搜索音乐
-	"core/room->core/netease":   true, // 房间内 /netease 命令搜索
-	"config->logger":            true, // 加载配置时提示 .env 缺失或解析失败（logger 在 InitLogger 之前写 stderr）
+	"core/room->core/netease": true, // 房间内 /netease 命令搜索
+	"config->logger":          true, // 加载配置时提示 .env 缺失或解析失败（logger 在 InitLogger 之前写 stderr）
 }
 
 func TestPackageLayering(t *testing.T) {

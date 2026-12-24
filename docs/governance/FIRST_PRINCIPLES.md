@@ -150,7 +150,7 @@ flowchart LR
 - **无缝衔接与淡入淡出**：预热已经提前准备下一首的分片，前端双缓冲即可实现 gapless/crossfade。
 - **听歌报告**：年度/月度统计、口味画像、"和你最合拍的房友"。
 - **起床电台 / 睡眠定时**：定时开播、渐弱停止；配合 Media Session API 做成可安装的 PWA。
-- **更多音源**：`core/plugin` 已有插件雏形，可接播客 RSS、本地 NAS。
+- **更多音源**：可接播客 RSS、本地 NAS。`MusicAgent` 已经只依赖一个搜索函数（`NewMusicAgent` 的 `searchSong`），有第二个音源时再在使用方定义接口（批次 95 删掉了只有一个实现的 `core/plugin`）。
 
 ### 6.2 这些功能共同需要的地基
 

@@ -14,7 +14,6 @@ import (
 	"Bt1QFM/core/audio"
 	"Bt1QFM/core/auth"
 	"Bt1QFM/core/netease"
-	"Bt1QFM/core/plugin"
 	"Bt1QFM/core/room"
 	"Bt1QFM/db"
 	"Bt1QFM/logger"
@@ -138,7 +137,7 @@ func Start() {
 		logger.Float64("temperature", agentConfig.Temperature),
 		logger.String("apiBaseURL", agentConfig.APIBaseURL))
 
-	chatHandler := NewChatHandler(chatRepo, agent.NewMusicAgent(agentConfig, plugin.NewNeteasePlugin(neteaseClient)))
+	chatHandler := NewChatHandler(chatRepo, agent.NewMusicAgent(agentConfig, neteaseClient.SearchSongCards))
 
 	// 🏠 初始化房间系统
 	logger.Info("初始化房间系统...")

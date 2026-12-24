@@ -58,12 +58,12 @@ func (m *memoryChatRepo) last() model.ChatMessage {
 	return *m.messages[len(m.messages)-1]
 }
 
-type recordingPlugin struct {
+type recordingSearch struct {
 	mu      sync.Mutex
 	queries []string
 }
 
-func (p *recordingPlugin) Search(query string, limit int) ([]model.SongCard, error) {
+func (p *recordingSearch) Search(query string, limit int) ([]model.SongCard, error) {
 	p.mu.Lock()
 	p.queries = append(p.queries, query)
 	p.mu.Unlock()
@@ -71,7 +71,7 @@ func (p *recordingPlugin) Search(query string, limit int) ([]model.SongCard, err
 	return []model.SongCard{{ID: "2", Name: "稻香", Artists: []string{"周杰伦"}, Duration: 223000, CoverURL: "http://cover/2", Source: "netease"}}, nil
 }
 
-func (p *recordingPlugin) searched() []string {
+func (p *recordingSearch) searched() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.queries...)
@@ -129,14 +129,14 @@ type chatReceived struct {
 }
 
 // chatOnce 连上 /ws/chat 发一条消息，收集回复直到收到类型为 until 的消息
-func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingPlugin, tune func(*ChatHandler), until string) chatReceived {
+func chatOnce(t *testing.T, llm *fakeModel, repo *memoryChatRepo, music *recordingSearch, tune func(*ChatHandler), until string) chatReceived {
 	t.Helper()
 	tokens := auth.NewTokens("test-secret")
 	token, err := tokens.Issue(auth.Identity{UserID: 7, Username: "erin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	musicAgent := agent.NewMusicAgent(&agent.MusicAgentConfig{APIBaseURL: llm.serve(t), APIKey: "k", Model: "m", MaxTokens: 100}, music)
+	musicAgent := agent.NewMusicAgent(&agent.MusicAgentConfig{APIBaseURL: llm.serve(t), APIKey: "k", Model: "m", MaxTokens: 100}, music.Search)
 	h := NewChatHandler(repo, musicAgent)
 	if tune != nil {
 		tune(h)
@@ -198,7 +198,7 @@ func assertSongsBeforeEnd(t *testing.T, got chatReceived) {
 // 歌曲卡片在 end 之前到达，聊天记录里存的回复与用户看到的一致并带着卡片；流式成功时不再发非流式请求
 func TestChatStreamHidesSearchTagAndSendsSongsBeforeEnd(t *testing.T) {
 	llm := &fakeModel{chunks: []string{"好的！推荐你听", "《稻香》<sea", "rch_music>稻香 周", "杰伦</search_music>", "，祝你开心"}, whole: "不该出现的非流式回复"}
-	repo, music := &memoryChatRepo{}, &recordingPlugin{}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
 
 	got := chatOnce(t, llm, repo, music, nil, "end")
 
@@ -222,7 +222,7 @@ func TestChatStreamHidesSearchTagAndSendsSongsBeforeEnd(t *testing.T) {
 // 流式请求失败时回退到非流式：整段回复照样发给用户（去掉标签），不会只剩一个空回复
 func TestChatFallbackReplyReachesUser(t *testing.T) {
 	llm := &fakeModel{whole: "晴天也很好听<search_music>稻香 周杰伦</search_music>"}
-	repo, music := &memoryChatRepo{}, &recordingPlugin{}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
 
 	got := chatOnce(t, llm, repo, music, nil, "end")
 
@@ -239,7 +239,7 @@ func TestChatFallbackReplyReachesUser(t *testing.T) {
 // 不换成另一次非流式请求的回复，不补发扣下的半截标签，也不搜歌
 func TestChatStreamFailureKeepsShownReply(t *testing.T) {
 	llm := &fakeModel{chunks: []string{"先说一句", "，再说一句", "<search_mu"}, abort: true, whole: "不该出现的非流式回复"}
-	repo, music := &memoryChatRepo{}, &recordingPlugin{}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
 
 	got := chatOnce(t, llm, repo, music, nil, "error")
 
@@ -259,7 +259,7 @@ func TestChatStreamFailureKeepsShownReply(t *testing.T) {
 // 首段回复迟到时，超时提示由另一个协程发出，与回复共用一条连接：-race 下检查两者的写入是串行的
 func TestChatSlowHintSharesTheConnection(t *testing.T) {
 	llm := &fakeModel{chunks: []string{"终于", "想好了"}, firstDelay: 200 * time.Millisecond}
-	repo, music := &memoryChatRepo{}, &recordingPlugin{}
+	repo, music := &memoryChatRepo{}, &recordingSearch{}
 
 	got := chatOnce(t, llm, repo, music, func(h *ChatHandler) { h.softTimeout = 20 * time.Millisecond }, "end")
 

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"Bt1QFM/core/plugin"
 	"Bt1QFM/logger"
 	"Bt1QFM/model"
 )
@@ -27,9 +26,9 @@ type MusicAgentConfig struct {
 
 // MusicAgent handles chat interactions with the AI model.
 type MusicAgent struct {
-	config      *MusicAgentConfig
-	httpClient  *http.Client
-	musicPlugin plugin.MusicPlugin
+	config     *MusicAgentConfig
+	httpClient *http.Client
+	searchSong func(query string, limit int) ([]model.SongCard, error)
 }
 
 // System prompt for the music agent.
@@ -271,23 +270,20 @@ const MusicAgentSystemPrompt = `你是1QFM音乐电台的AI助手"小Q"。
 2. 标签必须在回复末尾
 3. 绝对不要输出 "/netease" 这个词！`
 
-// NewMusicAgent creates a new music agent; musicPlugin 用于按 AI 回复里的关键词搜歌
-func NewMusicAgent(config *MusicAgentConfig, musicPlugin plugin.MusicPlugin) *MusicAgent {
+// NewMusicAgent creates a new music agent; searchSong 按 AI 回复里的关键词搜歌，最多返回 limit 张歌曲卡片
+// （服务端传 netease.Client.SearchSongCards）
+func NewMusicAgent(config *MusicAgentConfig, searchSong func(query string, limit int) ([]model.SongCard, error)) *MusicAgent {
 	return &MusicAgent{
 		config: config,
 		httpClient: &http.Client{
 			Timeout: 120 * time.Second, // Longer timeout for streaming
 		},
-		musicPlugin: musicPlugin,
+		searchSong: searchSong,
 	}
 }
 
 // SearchMusic 执行音乐搜索
 func (a *MusicAgent) SearchMusic(query string, limit int) ([]model.SongCard, error) {
-	if a.musicPlugin == nil {
-		return nil, fmt.Errorf("music plugin not initialized")
-	}
-
 	if limit <= 0 {
 		limit = 3
 	}
@@ -296,7 +292,7 @@ func (a *MusicAgent) SearchMusic(query string, limit int) ([]model.SongCard, err
 		logger.String("query", query),
 		logger.Int("limit", limit))
 
-	return a.musicPlugin.Search(query, limit)
+	return a.searchSong(query, limit)
 }
 
 // buildMessages constructs the message array for the API call.

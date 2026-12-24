@@ -3677,3 +3677,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 全部房间用例（`E2E_ONLY=房间`）30/30 通过。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 73/73。
 - 没有截图比对两种布局的外观。按钮只合并了样式，类名逐项保留了原来的取值；唯一的差别是桌面端按钮组多了 `flex-shrink-0`。
+
+## 批次 95：删掉只有一个实现的 core/plugin，MusicAgent 直接接收搜索函数（2026-12-24）
+
+**问题**（T-DEAD-05，P3，批次 79 之后的后端扫描发现，本批核实）：
+- `core/plugin` 有两个文件，共 30 行：
+  - 接口 `MusicPlugin`，只有一个方法 `Search`；
+  - 唯一实现 `NeteasePlugin.Search`，只是转调 `netease.Client.SearchSongCards`。
+- 唯一使用方是 `MusicAgent.SearchMusic`。房间的 `/netease` 搜索直接调用同一个函数。
+- 为这个包，archtest 的分层表与 ADR 0002 各多两条同层例外（`core/plugin -> core/netease`、`core/agent -> core/plugin`）。
+- 按删除测试：删掉它，复杂度不会转移到别处，调用方只是少绕一层。
+
+**改动**：
+- `NewMusicAgent(config, searchSong func(query string, limit int) ([]model.SongCard, error))`。服务端（`server/server.go`）传 `neteaseClient.SearchSongCards`。
+- 删掉 `SearchMusic` 里“插件未初始化”的 nil 检查：唯一的生产调用方与测试都传了函数。
+- 测试替身 `recordingPlugin` 改名为 `recordingSearch`，传它的 `Search` 方法值。
+- 删除 `core/plugin/`。同时删掉 archtest 分层表里的 `core/plugin` 与两条同层例外，以及 ADR 0002 里对应的两条。
+- `architecture.md` 去掉 `plugin/` 一节。`FIRST_PRINCIPLES.md` 的“更多音源”改为：有第二个音源时，再在使用方定义接口。
+
+**验证**（本机 macOS）：
+- 行为不变的重构，没有新增用例：现有聊天用例（`server/chat_handler_test.go`）断言 AI 回复里的关键词经这个函数搜到歌，照常通过。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0（第一次因 archtest 的 map 对齐没有 gofmt 失败，gofmt 后通过），e2e 73/73。

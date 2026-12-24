@@ -28,8 +28,6 @@
 
 批准的同层依赖：
 
-- `core/plugin -> core/netease`：插件是网易云客户端的适配层。
-- `core/agent -> core/plugin`：Agent 通过插件接口搜索音乐。
 - `core/room -> core/netease`：房间内 `/netease` 命令搜索。
 - `config -> logger`：加载配置时提示 `.env` 缺失或解析失败。`logger` 不依赖任何内部包，且从包初始化起即可用（`InitLogger` 之前写 stderr），这条依赖不会成环。
 
