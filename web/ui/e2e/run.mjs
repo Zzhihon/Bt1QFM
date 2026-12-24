@@ -1593,6 +1593,23 @@ const tests = [
     },
   },
   {
+    name: '房间成员切换模式（member_mode）：成员列表里那一行的模式图标跟着变',
+    async run({ chrome, app, wsSend }) {
+      // 成员：房主 2 在一起听模式，我 1 在聊天模式
+      const page = await enterRoom(chrome, app, { asOwner: false });
+      const count = (title) => `document.querySelectorAll('span[title="${title}"]').length`;
+      // 成员列表在左栏的“成员”标签下
+      const membersTab = `[...document.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('成员'))`;
+      await page.waitFor(`!!${membersTab}`, '房间页渲染出成员标签');
+      await page.evaluate(`${membersTab}.click()`);
+      await page.waitFor(`${count('一起听模式')} === 1 && ${count('聊天模式')} === 1`, '成员列表显示房主一起听、我聊天');
+      wsSend({ type: 'member_mode', roomId: ROOM_ID, timestamp: Date.now(), data: { userId: 2, mode: 'chat' } });
+      await page.waitFor(`${count('一起听模式')} === 0 && ${count('聊天模式')} === 2`, '房主那一行换成聊天模式');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间里只发给我的提示（notice，如搜歌没结果）：弹出提示，不放进聊天列表',
     async run({ chrome, app, wsSend }) {
       const page = await enterRoom(chrome, app);

@@ -91,7 +91,7 @@ function memberChange(message: RoomWSMessage): MemberChange | null {
   }
 }
 
-// applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化）应用到成员列表上；不是成员增量时原样返回。
+// applyMemberEvent 把一条成员增量（上线、离开、角色与权限变化、模式变化）应用到成员列表上；不是成员增量时原样返回。
 // 纯函数：重连后取成员快照期间收到的增量，要按收到的顺序在快照上重放一遍
 function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): RoomMemberOnline[] {
   const data = message.data;
@@ -110,6 +110,11 @@ function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): 
     case 'grant_control': {
       const change = memberChange(message);
       return change ? members.map(m => m.userId === change.userId ? { ...m, ...change.patch } : m) : members;
+    }
+    case 'member_mode': {
+      // 只改成员列表：我自己的 myMember.mode 由 postMode 在服务端确认后更新，监听同步的副作用跟着它走
+      const { userId, mode } = (data ?? {}) as Partial<Pick<RoomMemberOnline, 'userId' | 'mode'>>;
+      return userId && mode ? members.map(m => m.userId === userId ? { ...m, mode } : m) : members;
     }
     default:
       return members;
@@ -295,7 +300,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       case 'join':
       case 'leave':
       case 'role_update':
-      case 'grant_control': {
+      case 'grant_control':
+      case 'member_mode': {
         memberEventsSinceSnapshotRef.current?.push(message);
         setMembers(prev => applyMemberEvent(prev, message));
         // 落到我自己身上时 myMember 也要改：被授权的人不必离开再进房才能控制

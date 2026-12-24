@@ -5143,3 +5143,19 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 102/102。
 
+## 批次 163：成员切换模式时广播给全房间，成员列表的模式图标跟着变（T-ROOM-16）（2026-12-25）
+
+**问题**（批次 152 之后的前端扫描，已核对）：`SwitchMode` 只改 hub 里那条连接的模式，不告诉别人；前端 `postMode` 只更新 `myMember`。听众切到一起听后，成员列表里他那一行（他自己看到的、别人看到的都一样）还是聊天图标，重连或重进才变。
+
+**改动**：
+- 新增消息类型 `member_mode`（`{userId, mode}`）：`SwitchMode` 改完 hub 后经 `broadcastMemberMode` 广播给全房间，包括切换的人自己。
+- 前端：`RoomWSMessageType` 加 `member_mode`；它和 join、leave、role_update、grant_control 一样算成员增量，进重连快照期间的重放队列。`applyMemberEvent` 只改 `members` 里那一行，不改 `myMember`：我自己的 `myMember.mode` 仍由 `postMode` 在服务端确认后更新，`roomListenSync` 的副作用依赖整个 `myMember` 对象，不该被广播再触发一次。
+- `RoomMembers` 的模式图标加上 `title`（“一起听模式”“聊天模式”），鼠标悬停能看到含义，e2e 也靠它定位。
+- 还没刷新的旧页面不认识 `member_mode`，直接忽略，和原来一样。
+
+**测试**：
+- 新增 `core/room/listen_sync_test.go` 的 `TestSwitchModeTellsEveryoneTheNewMode`：聊天成员切到一起听，房主、听众和他自己各收到一条 `member_mode {userId:3, mode:listen}`。去掉广播复跑失败。
+- `TestListenerSwitchAsksListeningOwnerForState` 断言的是“收到哪些消息”，现在多了 `member_mode`，用 `slices.DeleteFunc` 滤掉后再比。
+- 新增 e2e“房间成员切换模式（member_mode）：成员列表里那一行的模式图标跟着变”：打开左栏“成员”标签，先看到房主一起听、我聊天；推一条房主切到聊天的 `member_mode` 后，两行都是聊天。换回旧的 `RoomContext.tsx`（保留新的图标 title）复跑失败：等待超时，房主那一行没变。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0，e2e 103/103。

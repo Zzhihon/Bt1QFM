@@ -406,6 +406,7 @@ func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int6
 
 	// 更新 Hub
 	m.hub.UpdateClientMode(roomID, userID, mode)
+	m.broadcastMemberMode(roomID, userID, mode)
 
 	// 房主切换：告诉大家（听众跟着房主进出听歌模式）；听众切到听歌模式：房主正在听歌模式时请他上报一次进度
 	room, _ := m.GetRoom(ctx, roomID)
@@ -424,6 +425,13 @@ func (m *RoomManager) SwitchMode(ctx context.Context, roomID string, userID int6
 		logger.Bool("isOwner", isOwner))
 
 	return nil
+}
+
+// broadcastMemberMode 告诉房间里每个人谁切到了什么模式，成员列表据此更新图标。
+// 原来只改 hub 里的连接，别人看到的（连他自己那一行）都停在进房时的模式，重连或重进才变
+func (m *RoomManager) broadcastMemberMode(roomID string, userID int64, mode string) {
+	data, _ := json.Marshal(map[string]interface{}{"userId": userID, "mode": mode})
+	m.hub.BroadcastWSMessage(roomID, &WSMessage{Type: MsgTypeMemberMode, RoomID: roomID, Data: data}, 0, "")
 }
 
 // broadcastMasterModeChange 广播房主模式变更

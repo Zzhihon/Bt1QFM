@@ -228,6 +228,7 @@ export type RoomWSMessageType =
   | 'playlist'
   | 'grant_control'
   | 'role_update'
+  | 'member_mode'     // 成员切换了聊天/一起听模式（服务端 -> 全房间）
   | 'master_sync'     // 房主播放状态同步（服务端 -> 听歌用户）
   | 'master_report'   // 房主上报播放状态（房主 -> 服务端）
   | 'master_request'  // 请房主上报播放状态（服务端 -> 房主；听众切到听歌模式时由服务端发出）

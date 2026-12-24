@@ -52,6 +52,7 @@ const (
 	MsgTypeTransferOwner MessageType = "transfer_owner" // 转让房主
 	MsgTypeGrantControl  MessageType = "grant_control"  // 授权控制
 	MsgTypeRoleUpdate    MessageType = "role_update"    // 角色更新
+	MsgTypeMemberMode    MessageType = "member_mode"    // 成员切换了聊天/一起听模式，广播给全房间，成员列表据此更新
 
 	// 房间管理消息
 	MsgTypeRoomDisband MessageType = "room_disband" // 房间解散

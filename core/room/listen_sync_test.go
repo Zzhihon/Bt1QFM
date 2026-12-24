@@ -167,10 +167,31 @@ func TestListenerSwitchAsksListeningOwnerForState(t *testing.T) {
 			if err := r.m.SwitchMode(r.ctx, r.roomID, 3, model.RoomModeListen); err != nil {
 				t.Fatal(err)
 			}
-			if got := received(t, owner, 100*time.Millisecond); !slices.Equal(got, tc.want) {
+			// 成员模式的广播人人都收到（见 TestSwitchModeTellsEveryoneTheNewMode），与 master_request 的先后不定，这里不算
+			got := slices.DeleteFunc(received(t, owner, 100*time.Millisecond), func(m MessageType) bool { return m == MsgTypeMemberMode })
+			if !slices.Equal(got, tc.want) {
 				t.Fatalf("房主（%s 模式）收到 %v，应为 %v", tc.ownerMode, got, tc.want)
 			}
 		})
+	}
+}
+
+// 有人切换模式，房间里每个人（含他自己）都收到 member_mode，成员列表的图标据此更新。
+// 原来只改 hub 里的连接：别人看到的、连他自己那一行都停在进房时的模式，重连或重进才变
+func TestSwitchModeTellsEveryoneTheNewMode(t *testing.T) {
+	r, owner, listener, chatter := newListenRoom(t, model.RoomModeChat)
+	if err := r.m.SwitchMode(r.ctx, r.roomID, 3, model.RoomModeListen); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*Client{owner, listener, chatter} {
+		msg := nextMessage(t, c)
+		var data struct {
+			UserID int64  `json:"userId"`
+			Mode   string `json:"mode"`
+		}
+		if msg.Type != MsgTypeMemberMode || json.Unmarshal(msg.Data, &data) != nil || data.UserID != 3 || data.Mode != model.RoomModeListen {
+			t.Fatalf("用户 %d 应收到成员 3 切到一起听的 member_mode，实际 %+v", c.UserID, msg)
+		}
 	}
 }
 

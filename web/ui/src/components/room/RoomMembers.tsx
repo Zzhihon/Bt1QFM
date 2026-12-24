@@ -32,9 +32,9 @@ const RoomMembers: React.FC = () => {
   // 获取模式图标
   const getModeIcon = (mode: string) => {
     return mode === 'listen' ? (
-      <Headphones className="w-3 h-3 text-cyber-primary" />
+      <span title="一起听模式"><Headphones className="w-3 h-3 text-cyber-primary" /></span>
     ) : (
-      <MessageCircle className="w-3 h-3 text-cyber-secondary" />
+      <span title="聊天模式"><MessageCircle className="w-3 h-3 text-cyber-secondary" /></span>
     );
   };
 
