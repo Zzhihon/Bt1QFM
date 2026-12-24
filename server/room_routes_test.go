@@ -217,3 +217,68 @@ func TestReconnectToDisbandedRoomIsClosedWithRoomClosed(t *testing.T) {
 		t.Fatal("接入已解散房间的连接被注册进了房间")
 	}
 }
+
+// 回归 T-ROOM-11：解散后，连着的成员先收到解散消息、再被以 room.CloseRoomClosed 断开（不处理解散消息的客户端也留不下来）；
+// 带 {room_id} 的 HTTP 接口对原成员回 404（成员记录还在），对非成员照旧回 403；加歌不会重新写出这个房间的 Redis 歌单
+func TestDisbandDisconnectsMembersAndClosesRoomRoutes(t *testing.T) {
+	testredis.Use(t, &cache.RedisClient)
+	ctx := context.Background()
+	roomID := fmt.Sprintf("room11-%d", time.Now().UnixNano()) // CI 的 Redis 是共用的
+	t.Cleanup(func() { cache.NewRoomCache().ClearRoom(ctx, roomID) })
+
+	const ownerID, memberID, intruderID = 1, 2, 9
+	repo := testrepo.NewRooms()
+	repo.AddRoom(roomID, ownerID, 10)
+	repo.AddMember(ctx, &model.RoomMember{RoomID: roomID, UserID: memberID, Role: model.RoomRoleMember, Mode: model.RoomModeChat, JoinedAt: time.Now()})
+	rr := newRoomRoutes(t, repo)
+	owner := rr.token(t, ownerID, "owner")
+	member := rr.token(t, memberID, "member")
+	intruder := rr.token(t, intruderID, "intruder")
+
+	conn, status, err := rr.dial(member, roomID, "")
+	if err != nil {
+		t.Fatalf("成员接入 WebSocket 失败：status=%d err=%v", status, err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, raw, err := conn.ReadMessage(); err != nil || !strings.Contains(string(raw), string(room.MsgTypeConnectionState)) {
+		t.Fatalf("成员接入后应先收到连接状态：%q err=%v", raw, err)
+	}
+
+	if status, body := rr.do(t, owner, http.MethodPost, "/api/rooms/disband", fmt.Sprintf(`{"roomId":%q}`, roomID)); status != http.StatusOK {
+		t.Fatalf("房主解散房间：status=%d body=%q", status, body)
+	}
+	_, raw, err := conn.ReadMessage()
+	if err != nil || !strings.Contains(string(raw), string(room.MsgTypeRoomDisband)) {
+		t.Fatalf("解散后成员应先收到解散消息：%q err=%v", raw, err)
+	}
+	_, raw, err = conn.ReadMessage()
+	var closed *websocket.CloseError
+	if !errors.As(err, &closed) || closed.Code != room.CloseRoomClosed {
+		t.Fatalf("解散消息之后应以 %d 断开，实际收到 %q err=%v", room.CloseRoomClosed, raw, err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); rr.hub.GetClient(roomID, memberID) != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("解散后成员的连接仍留在 hub 里")
+		}
+	}
+
+	for _, rt := range rr.memberRoutes(t) {
+		if strings.HasPrefix(rt[1], "/ws/") {
+			continue // WebSocket 由 TestReconnectToDisbandedRoomIsClosedWithRoomClosed 覆盖
+		}
+		path := strings.Replace(rt[1], "{room_id}", roomID, 1)
+		for _, c := range []struct {
+			who   string
+			token string
+			want  int
+		}{{"原成员", member, http.StatusNotFound}, {"非成员", intruder, http.StatusForbidden}} {
+			if status, body := rr.do(t, c.token, rt[0], path, `{"songId":"netease_1","name":"after disband"}`); status != c.want {
+				t.Errorf("%s %s %s：status=%d body=%q，应为 %d", c.who, rt[0], path, status, body, c.want)
+			}
+		}
+	}
+	if playlist, err := cache.NewRoomCache().GetRoomPlaylist(ctx, roomID); err != nil || len(playlist) != 0 {
+		t.Fatalf("解散后的加歌请求重新写出了房间歌单：%v err=%v", playlist, err)
+	}
+}

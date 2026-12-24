@@ -166,6 +166,7 @@ type Client struct {
 	mode          string // chat, listen
 	lastHeartbeat int64  // 最后心跳时间（毫秒时间戳）
 	closed        bool
+	closeFrame    []byte // 关闭时 WritePump 发出的关闭帧内容；nil 为不带关闭码
 }
 
 // clientSendBuffer 是每个连接的待发送消息缓冲。缓冲写满说明客户端消费不过来，会被断开。
@@ -199,14 +200,22 @@ func (c *Client) trySend(msg []byte) bool {
 	}
 }
 
-// closeSend 关闭发送通道（幂等），WritePump 随之退出并关闭连接。
-func (c *Client) closeSend() {
+// closeSend 关闭发送通道（幂等，以第一次为准），WritePump 发完已排队的消息后发出关闭帧 frame 并关闭连接。
+// frame 为 nil 时关闭帧不带关闭码；要告诉前端原因时用 websocket.FormatCloseMessage
+func (c *Client) closeSend(frame []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.closed {
 		c.closed = true
+		c.closeFrame = frame
 		close(c.send)
 	}
+}
+
+func (c *Client) closingFrame() []byte {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.closeFrame
 }
 
 // GetMode 获取客户端模式（线程安全）
@@ -256,6 +265,7 @@ type RoomHub struct {
 	register   chan *Client
 	unregister chan *Client
 	broadcast  chan *BroadcastMessage
+	closeRooms chan roomClosing
 
 	mu sync.RWMutex
 
@@ -273,6 +283,12 @@ type BroadcastMessage struct {
 	OnlyMode  string // 只发送给特定模式的用户（listen/chat）
 }
 
+// roomClosing 请求断开一个房间里的全部连接，断开前把 farewell 发给每条连接
+type roomClosing struct {
+	roomID   string
+	farewell []byte
+}
+
 // NewRoomHub 创建房间 Hub
 func NewRoomHub() *RoomHub {
 	return &RoomHub{
@@ -281,6 +297,7 @@ func NewRoomHub() *RoomHub {
 		register:            make(chan *Client),
 		unregister:          make(chan *Client),
 		broadcast:           make(chan *BroadcastMessage, 256),
+		closeRooms:          make(chan roomClosing),
 		done:                make(chan struct{}),
 		healthCheckInterval: defaultHealthCheckInterval,
 		heartbeatTimeout:    defaultHeartbeatTimeout,
@@ -302,6 +319,9 @@ func (h *RoomHub) Run() {
 
 		case msg := <-h.broadcast:
 			h.broadcastToRoom(msg)
+
+		case req := <-h.closeRooms:
+			h.closeRoom(req)
 
 		case <-ticker.C:
 			h.performHealthCheck()
@@ -431,7 +451,7 @@ func (h *RoomHub) removeClient(client *Client) {
 	}
 	h.mu.Unlock()
 
-	client.closeSend()
+	client.closeSend(nil)
 	if left {
 		h.announce(client, &WSMessage{Type: MsgTypeLeave, RoomID: roomID, UserID: client.UserID})
 	}
@@ -499,7 +519,7 @@ func (h *RoomHub) broadcastToRoom(msg *BroadcastMessage) {
 // cleanup 关闭所有连接
 func (h *RoomHub) cleanup() {
 	for _, client := range h.allClients() {
-		client.closeSend()
+		client.closeSend(nil)
 	}
 	h.mu.Lock()
 	h.rooms = make(map[string]map[*Client]bool)
@@ -517,7 +537,7 @@ func (h *RoomHub) Register(client *Client) {
 	select {
 	case h.register <- client:
 	case <-h.done:
-		client.closeSend()
+		client.closeSend(nil)
 	}
 }
 
@@ -526,6 +546,35 @@ func (h *RoomHub) Unregister(client *Client) {
 	select {
 	case h.unregister <- client:
 	case <-h.done:
+	}
+}
+
+// CloseRoom 断开房间里的全部连接（房间解散后）：每条连接先收到 farewell，再以 CloseRoomClosed 关闭。
+// 前端漏掉 farewell（或不处理它）也会因关闭码退出房间、不再重连。Hub 已停止时直接返回
+func (h *RoomHub) CloseRoom(roomID string, farewell *WSMessage) error {
+	farewell.Timestamp = time.Now().UnixMilli()
+	data, err := json.Marshal(farewell)
+	if err != nil {
+		return err
+	}
+	select {
+	case h.closeRooms <- roomClosing{roomID: roomID, farewell: data}:
+	case <-h.done:
+	}
+	return nil
+}
+
+// closeRoom 执行 CloseRoom（在 Run goroutine 中执行）。先关掉全部连接再逐个移除：
+// 移除时向房间里其他人宣布离开，此时他们都已关闭，不会收到这些多余的离开消息
+func (h *RoomHub) closeRoom(req roomClosing) {
+	clients := h.GetRoomClients(req.roomID)
+	frame := websocket.FormatCloseMessage(CloseRoomClosed, "room closed")
+	for _, client := range clients {
+		client.trySend(req.farewell)
+		client.closeSend(frame)
+	}
+	for _, client := range clients {
+		h.removeClient(client)
 	}
 }
 
@@ -672,7 +721,7 @@ func (c *Client) WritePump() {
 			c.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if !ok {
 				// Hub 关闭了通道
-				c.Conn.WriteMessage(websocket.CloseMessage, []byte{})
+				c.Conn.WriteMessage(websocket.CloseMessage, c.closingFrame())
 				return
 			}
 

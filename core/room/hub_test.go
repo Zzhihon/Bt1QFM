@@ -212,8 +212,8 @@ func TestConcurrentSendAndCloseDoesNotPanic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.closeSend()
-			c.closeSend() // 幂等
+			c.closeSend(nil)
+			c.closeSend(nil) // 幂等
 		}()
 		wg.Wait()
 		if c.trySend([]byte("m")) {

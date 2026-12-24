@@ -197,12 +197,14 @@ func (m *RoomManager) DisbandRoom(ctx context.Context, roomID string, userID int
 		return fmt.Errorf("只有房主可以解散房间")
 	}
 
-	// 广播房间解散消息
-	m.broadcastRoomDisband(roomID)
-
-	// 关闭房间
+	// 先关闭房间，成功后再通知并断开房间里的连接：原来先广播解散、再改库，改库失败时大家已经离开了一个还在的房间
 	if err := m.CloseRoom(ctx, roomID); err != nil {
 		return fmt.Errorf("解散房间失败: %w", err)
+	}
+	// 连接上来的前端收到解散消息后自己断开；不处理这条消息的客户端也被以 CloseRoomClosed 断开，
+	// 之后重连由 Connect 拒绝，HTTP 接口由 openRoomOnly 拒绝
+	if err := m.hub.CloseRoom(roomID, &WSMessage{Type: MsgTypeRoomDisband, RoomID: roomID}); err != nil {
+		logger.Warn("断开已解散房间的连接失败", logger.String("roomId", roomID), logger.ErrorField(err))
 	}
 
 	logger.Info("房间已解散",
@@ -699,14 +701,6 @@ func (m *RoomManager) broadcastPlaylist(roomID string, playlist []cache.Playlist
 		Type:   MsgTypePlaylist,
 		RoomID: roomID,
 		Data:   data,
-	}
-	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
-}
-
-func (m *RoomManager) broadcastRoomDisband(roomID string) {
-	msg := &WSMessage{
-		Type:   MsgTypeRoomDisband,
-		RoomID: roomID,
 	}
 	m.hub.BroadcastWSMessage(roomID, msg, 0, "")
 }

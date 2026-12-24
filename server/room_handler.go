@@ -546,9 +546,31 @@ func (h *RoomHandler) memberOnly(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// openRoomOnly 接在 memberOnly 之后，让已解散的房间对原成员回 404：解散不删成员记录，
+// 否则原成员仍能读聊天记录、往已经清掉的歌单里加歌（会重新写出这个房间的 Redis 歌单，没人再读，也不会被清理）。
+// 非成员在 memberOnly 就被 403 挡下，分辨不出房间号是否有效。
+// WebSocket 路由不经过这里：它要升级后以 room.CloseRoomClosed 关闭，前端才分得出房间没了
+func (h *RoomHandler) openRoomOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		roomID := mux.Vars(r)["room_id"]
+		open, err := h.manager.GetRoom(r.Context(), roomID)
+		if err != nil {
+			logger.Warn("查询房间失败", logger.String("roomId", roomID), logger.ErrorField(err))
+			http.Error(w, "查询房间失败", http.StatusInternalServerError)
+			return
+		}
+		if open == nil {
+			http.Error(w, "房间不存在或已解散", http.StatusNotFound)
+			return
+		}
+		next(w, r)
+	}
+}
+
 // RegisterRoomRoutes 注册房间相关路由
 func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware func(http.HandlerFunc) http.HandlerFunc) {
 	member := func(next http.HandlerFunc) http.HandlerFunc { return authMiddleware(handler.memberOnly(next)) }
+	openMember := func(next http.HandlerFunc) http.HandlerFunc { return member(handler.openRoomOnly(next)) }
 
 	// HTTP API 路由
 	router.HandleFunc("/api/rooms", authMiddleware(handler.CreateRoomHandler)).Methods(http.MethodPost)
@@ -556,11 +578,11 @@ func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware
 	router.HandleFunc("/api/rooms/join", authMiddleware(handler.JoinRoomHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/leave", authMiddleware(handler.LeaveRoomHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/disband", authMiddleware(handler.DisbandRoomHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/rooms/{room_id}", member(handler.GetRoomHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/playlist", member(handler.GetPlaylistHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/playlist", member(handler.AddSongHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/rooms/{room_id}/playback", member(handler.GetPlaybackHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/messages", member(handler.GetMessagesHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}", openMember(handler.GetRoomHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.GetPlaylistHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", openMember(handler.AddSongHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/rooms/{room_id}/playback", openMember(handler.GetPlaybackHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/messages", openMember(handler.GetMessagesHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/mode", authMiddleware(handler.SwitchModeHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/transfer", authMiddleware(handler.TransferOwnerHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/control", authMiddleware(handler.GrantControlHandler)).Methods(http.MethodPost)

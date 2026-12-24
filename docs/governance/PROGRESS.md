@@ -3076,3 +3076,42 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 本批由我自查，没有另起审查代理，靠上面的旧代码回放与变异验证。
 - 新记录 T-WEB-45：Bot 页的 `/api/netease/search` 是第三种形状，`BotView.songToTrack` 仍是单独一份。
 - `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`：第一次退出码 2，新 e2e 失败（"应在放 card-ok，实际 card-missing"）。原因：播放器状态改动后防抖 50 ms 才写进 localStorage，用例在提示出现后立即读，读到的是旧值。改为等待 localStorage 里的当前歌变成 card-ok 后，单独连跑 3 次都通过；再跑 `make check` 退出码 0，e2e 63/63。
+
+## 批次 75：已解散的房间不再对原成员开放 HTTP 接口；解散时服务端断开房间里的连接（2026-12-24）
+
+**问题**（T-ROOM-11，P3，批次 73 发现，改动前就存在）：
+- 解散只改房间状态、不删成员记录。`memberOnly` 只查成员记录，所以带 `{room_id}` 的 HTTP 接口对原成员照常开放。
+  - 变异 H3 证实：解散后 `POST /api/rooms/{id}/playlist` 会在 `ClearRoom` 之后重新写出这个房间的 Redis 歌单，没人再读，也不会被清理。
+- 解散时服务端不断开房间里的连接，靠前端收到 `room_disband` 后自己断开。不处理这条消息的客户端，仍能在已解散的房间里发消息、加歌。
+- `DisbandRoom` 先广播解散、再改库。改库失败时，大家已经离开了一个还在的房间。
+
+**改动**：
+- `server/room_handler.go`：新增中间件 `openRoomOnly`，接在 `memberOnly` 之后，用在 5 条带 `{room_id}` 的 HTTP 路由上。
+  - 已解散的房间对原成员回 404。原成员知道这个房间号，不需要与"不是成员"混淆。
+  - 非成员仍在 `memberOnly` 被 403 挡下，防枚举不变（变异 H4：顺序颠倒后，非成员对不存在的房间得到 404，被 `TestRoomRoutesOnlyServeMembers` 抓住）。
+  - WebSocket 路由不经过 `openRoomOnly`：它要升级后以 4404 关闭（批次 73）。
+- `core/room/hub.go`：
+  - `RoomHub.CloseRoom(roomID, farewell)` 在 Run goroutine 里给房间的每条连接先发 `farewell`，再以 `CloseRoomClosed` 关闭。同一个发送通道保证解散消息在关闭帧之前到达。
+  - 先关掉全部连接，再逐个移除，所以移除时宣布的离开消息不会发给正在被关闭的人。
+  - `Client.closeSend(frame)` 记下关闭帧，`WritePump` 发出它；原来固定发不带关闭码的关闭帧，其余调用方传 `nil`，行为不变。
+- `DisbandRoom`：先关闭房间（改库、清缓存），成功后调用 `hub.CloseRoom` 发送解散消息并断开连接。`broadcastRoomDisband` 删除。
+- 前端不用改：
+  - 收到 `room_disband` 时走 `leaveDisbandedRoom`；漏掉它时，4404 走同一个函数。
+  - 房主自己解散时 `isManualDisconnectRef` 已置位，既不提示，也不重连。
+
+**测试**：`TestDisbandDisconnectsMembersAndClosesRoomRoutes`，真实路由与 hub，Redis 用 `testredis`：
+1. 成员连着时房主解散房间；
+2. 成员先收到 `room_disband`，再收到 4404 关闭，连接离开 hub；
+3. 逐条访问路由表里的 HTTP `{room_id}` 路由：原成员 404，非成员 403；
+4. 加歌请求没有重新写出 Redis 歌单。
+
+**验证**（本机 macOS）：
+- 旧代码回放：放到本批之前的后端（`5c7ba99`）上失败，收到解散消息后一直等不到关闭。
+- 变异（4 个全部抓住）：
+  - H1：不发 `farewell`，先收到的是 4404。
+  - H2：`WritePump` 不用记下的关闭帧，收到 1005。
+  - H3：加歌路由不经过 `openRoomOnly`，返回 200，且重新写出了歌单。
+  - H4：中间件顺序颠倒，非成员得到 404。
+- 已知的窄窗口，未处理：`Connect` 查房间通过后、注册进 hub 之前房间被解散，这条连接会留在已解散的房间里。要关掉这个窗口，hub 得记住已解散的房间号。
+- 本批由我自查，没有另起审查代理，靠上面的旧代码回放与变异验证。
+- `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`：第一次 `go-fmt` 失败，删除 `broadcastRoomDisband` 后多留了一个空行；`gofmt -w` 修正后退出码 0，e2e 63/63。
