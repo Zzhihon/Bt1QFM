@@ -3988,3 +3988,10 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 第一次复跑无效：在 mac-air 上调用 python3 改文件，但 mac-air 没有 Xcode CLT，`/usr/bin/python3` 只是占位程序，没有执行，反而弹出了安装开发者工具的对话框。改为在本机生成修改后的文件，经 ssh 写过去，再复跑。
 
 - 本机 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 76/76。
+
+## 记录：新建的库缺四张表（T-DB-04，待确认，未改代码）（2026-12-24）
+
+- 统计仓库层 SQL 用到的表：`announcements`、`user_announcement_reads`、`chat_sessions`、`chat_messages` 四张表在 `InitDB`、GORM 迁移、`db/migrations` 里都没有建表语句。用 `git log --all -S'TABLE IF NOT EXISTS <表名>'` 查，历史上也从没有过。
+- 在 mac-air 的 MySQL 8.0.46 上用一条临时测试确认（只放在远端副本，跑完即删，未提交）：按仓库新建的库，`GetAnnouncements` 报 `Error 1146 (42S02): Table '….announcements' doesn't exist`，`GetOrCreateSession` 报 `….chat_sessions' doesn't exist`。
+- 表结构只能以生产库为准，记为 T-DB-04，写明了要在生产库执行的 `SHOW CREATE TABLE` 语句。
+
