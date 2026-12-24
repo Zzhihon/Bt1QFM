@@ -25,17 +25,8 @@ export interface Track {
   updatedAt?: string;
 }
 
-export interface ApiResponseError {
-  error: string;
-}
-
-export interface UploadResponse {
-  message: string;
-  trackId: string | number;
-} 
-
 // 播放列表项类型
-export interface PlaylistItem extends Track {
+interface PlaylistItem extends Track {
   position: number; // 在播放列表中的位置
   trackId?: string | number; // API返回的歌曲ID字段
 }
@@ -52,11 +43,6 @@ export enum PlayMode {
 export interface RoomPlaylistPermissions {
   isOwner: boolean;
   canControl: boolean;
-}
-
-// 播放列表响应类型
-export interface PlaylistResponse {
-  playlist: PlaylistItem[];
 }
 
 // 播放器状态
@@ -95,23 +81,8 @@ export interface CreateAlbumRequest {
   description?: string;
 }
 
-// 专辑更新请求
-export interface UpdateAlbumRequest extends Partial<CreateAlbumRequest> {
-  id: number;
-}
-
-// 专辑响应
-export interface AlbumResponse {
-  album: Album;
-}
-
-// 专辑列表响应
-export interface AlbumsResponse {
-  albums: Album[];
-}
-
 // 歌词相关类型
-export interface LyricUser {
+interface LyricUser {
   id: number;
   status: number;
   demand: number;
@@ -120,7 +91,7 @@ export interface LyricUser {
   uptime: number;
 }
 
-export interface LyricData {
+interface LyricData {
   version: number;
   lyric: string;
 }
@@ -238,16 +209,6 @@ export interface RoomPlaylistUpdate {
   canControl: boolean;
 }
 
-// 房间消息
-export interface RoomMessage {
-  id: number;
-  roomId: string;
-  userId: number;
-  content: string;
-  messageType: 'text' | 'system' | 'song_add';
-  createdAt: string;
-}
-
 // WebSocket 消息类型
 export type RoomWSMessageType =
   | 'join'
@@ -255,20 +216,11 @@ export type RoomWSMessageType =
   | 'error'
   | 'ping'
   | 'pong'
-  | 'sync'
   | 'chat'
-  | 'play'
-  | 'pause'
-  | 'seek'
-  | 'next'
-  | 'prev'
-  | 'playback'
   | 'song_add'
   | 'song_del'
   | 'song_search'
-  | 'song_play'       // 播放歌曲（添加到歌单并播放）
   | 'playlist'
-  | 'transfer_owner'
   | 'grant_control'
   | 'role_update'
   | 'master_sync'     // 房主播放状态同步（服务端 -> 听歌用户）

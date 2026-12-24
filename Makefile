@@ -41,7 +41,7 @@ web-install:
 	cd $(WEB_DIR) && yarn install --immutable
 
 # 类型检查是闸门的一部分：vite build 只转译不检查类型。
-# check-conventions：console.* 不得输出凭据；流 URL 只由 utils/stream.ts 拼接（均按 AST 判断）。
+# check-conventions：规则见 web/ui/scripts/check-conventions.mjs 开头（凭据不进控制台、流 URL、播放元素、hls.js、导出与 context 字段要有使用方）。
 web-check:
 	cd $(WEB_DIR) && node scripts/check-conventions.mjs src && yarn typecheck && yarn build
 

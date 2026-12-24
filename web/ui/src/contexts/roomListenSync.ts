@@ -7,7 +7,7 @@ import { roomSongIdOf, roomSongToTrack, sameStream, trackStreamUrl } from '../ut
 type RoomMode = 'chat' | 'listen';
 type MasterReport = Omit<MasterSyncData, 'serverTime' | 'masterId' | 'masterName'>;
 
-export interface ListenSyncRoom {
+interface ListenSyncRoom {
   currentRoom: RoomInfo | null;
   myMember: RoomMember | null;
   isConnected: boolean;

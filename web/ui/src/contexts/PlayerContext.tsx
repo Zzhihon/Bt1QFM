@@ -11,8 +11,6 @@ import { SongMeta, getSongMeta, lacksSongMeta, neteaseIdOf, withSongMeta } from 
 
 interface PlayerContextType {
   playerState: PlayerState;
-  setPlayerState: React.Dispatch<React.SetStateAction<PlayerState>>;
-  // 开始播放 track：播放起来返回 true；被之后的切歌取代、或无法播放（会弹出提示）返回 false。不会抛错
   /** 播放一首歌：缺省从头开始、加载完即出声（见 PlayOptions）；返回是否开始播放（或按 autoplay: false 加载完成） */
   playTrack: (track: Track, options?: PlayOptions) => Promise<boolean>;
   togglePlayPause: () => void;
@@ -27,16 +25,12 @@ interface PlayerContextType {
   removeFromPlaylist: (track: Track) => Promise<void>;
   clearPlaylist: () => Promise<void>;
   shufflePlaylist: () => Promise<void>;
-  /** 从服务端取回个人播放列表；返回取回的列表，失败时为 null */
-  fetchPlaylist: () => Promise<Track[] | null>;
   addAllTracksToPlaylist: () => Promise<void>;
   movePlaylistItem: (from: number, to: number) => Promise<void>; // 拖拽排序：把第 from 首移到第 to 首
   audioRef: React.RefObject<HTMLAudioElement>;
   isLoadingPlaylist: boolean;
   showPlaylist: boolean;
   setShowPlaylist: React.Dispatch<React.SetStateAction<boolean>>;
-  currentTrack: Track | null;
-  isPlaying: boolean;
   pauseTrack: () => void;
   resumeTrack: () => void;
   // 播放器条的上一首/下一首是否可用：个人模式下列表至少两首；听歌模式下是房主或有切歌权限，且房间歌单非空
@@ -50,7 +44,7 @@ interface PlayerContextType {
 }
 
 // startAt：从第几秒开始。autoplay 为 false 时只加载到可以播放、不出声（听歌模式下按房主的暂停状态切歌）
-export interface PlayOptions {
+interface PlayOptions {
   startAt?: number;
   autoplay?: boolean;
 }
@@ -942,7 +936,6 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     <PlayerContext.Provider
       value={{
         playerState,
-        setPlayerState,
         playTrack,
         togglePlayPause,
         handleNext,
@@ -955,15 +948,12 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         removeFromPlaylist,
         clearPlaylist,
         shufflePlaylist: handleShuffleNext,
-        fetchPlaylist,
         addAllTracksToPlaylist,
         movePlaylistItem,
         audioRef,
         isLoadingPlaylist,
         showPlaylist,
         setShowPlaylist,
-        currentTrack: playerState.currentTrack,
-        isPlaying: playerState.isPlaying,
         pauseTrack,
         resumeTrack,
         canSkip: roomMode ? roomMode.canSkip : playerState.playlist.length >= 2,

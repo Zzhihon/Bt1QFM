@@ -1,4 +1,4 @@
-export interface RuntimeEnv {
+interface RuntimeEnv {
   BACKEND_URL: string;
 }
 

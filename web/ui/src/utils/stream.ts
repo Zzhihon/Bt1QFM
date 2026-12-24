@@ -7,9 +7,9 @@
 // 房间消息的 hlsUrl 是例外：消息的 songId 不带来源，只能从 hlsUrl 解析出来源与 ID（roomSongToTrack）。
 import type { RoomPlaylistItem, Track } from '../types';
 
-export type StreamSource = 'netease' | 'local';
+type StreamSource = 'netease' | 'local';
 
-export interface StreamRef {
+interface StreamRef {
   source: StreamSource;
   id: string;
 }
@@ -21,7 +21,7 @@ export const streamPlaylistUrl = (source: StreamSource, id: string | number): st
 const PLAYLIST_URL = /^\/streams\/(?:(netease)\/)?([^/]+)\/playlist\.m3u8$/;
 
 /** streamPlaylistUrl 的逆运算；不是流的播放列表 URL 时返回 null */
-export const parseStreamUrl = (url: string): StreamRef | null => {
+const parseStreamUrl = (url: string): StreamRef | null => {
   const match = PLAYLIST_URL.exec(url);
   return match ? { source: match[1] ? 'netease' : 'local', id: match[2] } : null;
 };
@@ -112,7 +112,7 @@ export const roomItemToTrack = (item: RoomPlaylistItem): Track =>
   });
 
 /** 房主上报（master_sync）与切歌（song_change）消息里正在播放的歌 */
-export interface RoomSong {
+interface RoomSong {
   songId: string;
   songName: string;
   artist: string;

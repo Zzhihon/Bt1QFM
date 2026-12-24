@@ -1,8 +1,8 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useState } from 'react';
 
-export type ToastType = 'success' | 'error' | 'info' | 'warning';
+type ToastType = 'success' | 'error' | 'info' | 'warning';
 
-export interface Toast {
+interface Toast {
   id: string;
   type: ToastType;
   message: string;
@@ -11,8 +11,6 @@ export interface Toast {
 
 interface ToastContextType {
   addToast: (toast: Omit<Toast, 'id'>) => void;
-  removeToast: (id: string) => void;
-  toasts: Toast[];
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
@@ -35,8 +33,11 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, toast.duration);
   }, [removeToast]);
 
+  // 消费方只拿 addToast：value 不随 toasts 变，弹出、消失 toast 时不会让所有 useToast 的组件重渲染
+  const value = useMemo(() => ({ addToast }), [addToast]);
+
   return (
-    <ToastContext.Provider value={{ addToast, removeToast, toasts }}>
+    <ToastContext.Provider value={value}>
       {children}
       <div className="fixed bottom-4 right-4 z-50 space-y-2">
         {toasts.map(toast => (

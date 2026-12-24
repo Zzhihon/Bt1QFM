@@ -47,7 +47,6 @@ interface RoomContextType {
   connectionStatus: ConnectionStatus;
   disconnectReason: DisconnectReason | null;
   lastHeartbeat: number | null; // 最后心跳时间
-  serverTimeDiff: number; // 服务器时间差（毫秒）
   reconnectCountdown: number | null; // 重连倒计时（秒）
 
   // 房间操作
@@ -69,15 +68,10 @@ interface RoomContextType {
   sendMessage: (content: string) => void;
 
   // 权限管理
-  transferOwner: (targetUserId: number) => void;
   grantControl: (targetUserId: number, canControl: boolean) => void;
 
-  // 房主同步上报
-  reportMasterPlayback: (data: Omit<MasterSyncData, 'serverTime' | 'masterId' | 'masterName'>) => void;
   // 请求房主播放状态
   requestMasterPlayback: () => void;
-  // 切歌同步（有权限用户切歌后发送）
-  sendSongChange: (data: Omit<SongChangeData, 'changedBy' | 'changedByName' | 'timestamp'>) => void;
 }
 
 const RoomContext = createContext<RoomContextType | undefined>(undefined);
@@ -130,7 +124,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [disconnectReason, setDisconnectReason] = useState<DisconnectReason | null>(null);
   const [lastHeartbeat, setLastHeartbeat] = useState<number | null>(null);
-  const [serverTimeDiff, setServerTimeDiff] = useState(0);
   const [reconnectCountdown, setReconnectCountdown] = useState<number | null>(null);
 
   // WebSocket 引用
@@ -314,14 +307,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           if (pongTimeoutRef.current) {
             clearTimeout(pongTimeoutRef.current);
             pongTimeoutRef.current = null;
-          }
-          // 解析服务器时间差
-          if (message.data) {
-            const pongData = typeof message.data === 'string' ? JSON.parse(message.data) : message.data;
-            if (pongData.serverTime) {
-              const diff = Date.now() - pongData.serverTime;
-              setServerTimeDiff(diff);
-            }
           }
           break;
 
@@ -833,10 +818,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [sendWSMessage]);
 
   // 权限管理
-  const transferOwner = useCallback((targetUserId: number) => {
-    sendWSMessage('transfer_owner', { targetUserId });
-  }, [sendWSMessage]);
-
   const grantControl = useCallback((targetUserId: number, canControl: boolean) => {
     sendWSMessage('grant_control', { targetUserId, canControl });
   }, [sendWSMessage]);
@@ -974,7 +955,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     connectionStatus,
     disconnectReason,
     lastHeartbeat,
-    serverTimeDiff,
     reconnectCountdown,
     // 操作方法
     createRoom,
@@ -987,11 +967,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     removeSong,
     reorderPlaylist,
     sendMessage,
-    transferOwner,
     grantControl,
-    reportMasterPlayback,
     requestMasterPlayback,
-    sendSongChange,
   };
 
   return (

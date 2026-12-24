@@ -2823,3 +2823,65 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 本机 macOS 运行 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`，退出码 0，e2e 61/61。
 
 **后续**：T-TOOL-05（P3）把按名字检查改为按类型检查，才能堵住这类漏报。
+
+## 批次 69：前端删掉没人用的导出与 context 字段，check-conventions 按类型检查这两类（2026-12-24）
+
+**问题**（T-WEB-36，P3）：
+- context 的 value 里有 10 个字段没有任何读取方（属性访问或解构），由类型检查器统计：
+  - PlayerContext 的 `setPlayerState`、`fetchPlaylist`、`currentTrack`、`isPlaying`；
+  - RoomContext 的 `serverTimeDiff`、`transferOwner`、`sendSongChange`、`reportMasterPlayback`；
+  - ToastContext 的 `toasts`、`removeToast`。
+- ToastContext 的 value 是每次渲染新建的对象，里面带着 `toasts`。弹出或消失一个 toast，所有调用 `useToast` 的组件都会重渲染。它的注释说"两个函数身份稳定，免得 effect 重跑"，但 value 本身并不稳定。
+- 20 个导出没有别的文件导入：
+  - 7 个接口没人用：`ApiResponseError`、`UploadResponse`、`PlaylistResponse`、`UpdateAlbumRequest`、`AlbumResponse`、`AlbumsResponse`、`RoomMessage`；
+  - 13 个只在本文件用，例如 `PlayOptions`、`StreamRef`、`parseStreamUrl`、`LyricData`、`env.d.ts` 的 `RuntimeEnv`。
+- `RoomWSMessageType` 里有 9 种消息前端既不发也不处理：`sync`、`play`、`pause`、`seek`、`next`、`prev`、`playback`、`song_play`、`transfer_owner`。前端发 `transfer_owner` 的唯一入口就是上面那个没人调用的 `transferOwner`。
+
+**改动**：
+- 10 个字段从 context 的类型与 value 里删掉。
+  - 只在 Provider 内部用的函数照旧保留：`fetchPlaylist`，以及传给 `useListenSync` 的 `reportMasterPlayback`。
+  - `transferOwner` 整个删除。
+  - `serverTimeDiff` 连同 pong 里算时间差的代码一起删除；pong 清掉超时定时器的逻辑保留。
+- ToastContext 的 value 改成 `useMemo(() => ({ addToast }), [addToast])`，弹出 toast 时消费方不再重渲染。
+- 7 个接口删除，13 个导出去掉 `export`，9 种消息类型从联合类型里删除。
+- `PlayerContextType` 里 `playTrack` 前重复的一行旧注释删除。
+- `check-conventions.mjs` 新增两条规则。两条都靠类型检查器解析别名，脚本运行时间约 1.2 秒：
+  - 规则 5：导出要有别的文件导入。静态导入、转导出、`import()` 都算，入口 `main.tsx` 除外。
+  - 规则 6：`createContext<T>` 的 `T` 里每个字段都要有读取方。
+
+**验证**：
+- 改动后 `check-conventions` 与 `yarn typecheck` 都是退出码 0。
+- 变异：在 ToastContext 里加回 `toasts`，同时给 `parseStreamUrl` 加回 `export`，规则 6、规则 5 分别报出对应位置。
+- 懒加载视图的默认导出只经 `import()` 使用，没有被误报。
+
+**独立审查**：没有阻塞合入的问题，运行时行为也没有丢失。审查核对了以下几点：
+- 删掉的 context 字段，所有消费方都是显式解构，没有展开或整体传递的写法；
+- pong 里只删了时间差的计算；
+- Toast 的两个函数身份稳定，自动消失照旧；
+- 保留的 22 种消息都有发送方或处理分支。
+
+**应修，已在本批修复：规则 5 拦不住没人导入的转导出桶文件**
+- 仓库里正好留着一个：`components/room/index.ts`，有 6 个 `export { default as RoomView } from './RoomView'` 这类转导出，没有任何文件导入它。
+- 原因：比较时用 `getAliasedSymbol` 一路解析到最终声明。桶里的转导出把组件的默认导出记为已用，桶自己的导出又解析到同一个声明，两者互相"证明"有人用。
+- 处理：只解析一跳别名（`getImmediateAliasedSymbol`），直接按每个模块自己的导出符号检查。改完后这个桶报出 6 个导出，已删除。
+
+**同时修的 nit**：
+- 规则 5：
+  - 认出类型位置的 `import('./t').T`，原来会误报；
+  - 入口豁免改为按路径 `<root>/main.tsx` 判断，原来任何叫 `main.tsx` 的文件都豁免。
+- 规则 6：
+  - `React.createContext` 也检查；
+  - 只收集声明在 root 里的字段，`createContext<string[]>` 原来会把数组的库方法全报出来；
+  - 赋值 `ctx.x = 1` 不再算读取。
+- 头部注释里写错的数字删除。
+
+上面这些修改都在 `/private/tmp/bt1q/b69-fixtures` 的夹具上逐条验证过。
+
+**已知局限**（写在规则注释里）：
+- `import * as`、`export *`、`import()` 按整个模块算已用：给懒加载视图加一个具名导出，这条规则不会报。
+- 只被 root 之外导入的导出会误报：例如 `e2e/hls-harness.html` 导入 `HlsAttachment`，现在 `PlayerContext` 也导入它，所以没有报。
+- 规则 6 把元素访问、展开不算作读取，判定偏严。
+
+**验证**：
+- 在本机 macOS 运行 `COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check`，退出码 0，e2e 61/61。审查前也跑过一次，结果相同。
+- 审查后这次运行时，工作区里还有第 70 批的 Go 改动（`core/room`）。本批没有改 Go 代码，e2e 用的是夹具服务器，所以只看本批的结果不受影响。

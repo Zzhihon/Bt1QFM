@@ -8,7 +8,7 @@ export interface PlayerProgress {
   duration: number; // 秒；未知时为 0
 }
 
-export interface ProgressStore {
+interface ProgressStore {
   get: () => PlayerProgress;
   set: (next: Partial<PlayerProgress>) => void;
   subscribe: (listener: () => void) => () => void;
