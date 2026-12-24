@@ -3,9 +3,11 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"Bt1QFM/core/auth"
+	"Bt1QFM/core/room"
 
 	"github.com/gorilla/mux"
 )
@@ -65,23 +67,29 @@ func TestRequire(t *testing.T) {
 }
 
 // 回归 T-SEC-01：房间 WebSocket 不能再凭 query 里的 userId 冒充他人。
+// carol 是房间成员，403 只可能来自身份不一致，而不是成员校验。
 func TestRoomWebSocketRejectsImpersonation(t *testing.T) {
 	a, token := newTestAuth(t)
 	router := mux.NewRouter()
-	RegisterRoomRoutes(router, &RoomHandler{}, a.Require)
+	repo := &memoryRoomRepo{members: map[string][]int64{"abc": {9}}}
+	RegisterRoomRoutes(router, NewRoomHandler(room.NewRoomManager(repo, nil, nil, nil, nil)), a.Require)
 
-	for name, query := range map[string]string{
-		"no token":        "userId=9&username=carol",
-		"other user's id": "userId=1&username=root&token=" + token,
+	for _, tc := range []struct {
+		name, query string
+		want        int
+		wantBody    string
+	}{
+		{"no token", "userId=9&username=carol", http.StatusUnauthorized, "Authorization header is required"},
+		{"other user's id", "userId=1&username=root&token=" + token, http.StatusForbidden, "用户身份与登录态不一致"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "/ws/room/abc?"+query, nil)
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/ws/room/abc?"+tc.query, nil)
 			r.Header.Set("Connection", "Upgrade")
 			r.Header.Set("Upgrade", "websocket")
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, r)
-			if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-				t.Fatalf("status=%d, want 401/403", w.Code)
+			if w.Code != tc.want || !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Fatalf("status=%d body=%q, want %d %q", w.Code, w.Body.String(), tc.want, tc.wantBody)
 			}
 		})
 	}

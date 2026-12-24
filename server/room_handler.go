@@ -157,11 +157,6 @@ func (h *RoomHandler) GetRoomHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	roomID := vars["room_id"]
 
-	if roomID == "" {
-		http.Error(w, "房间ID不能为空", http.StatusBadRequest)
-		return
-	}
-
 	roomInfo, err := h.manager.GetRoomInfo(ctx, roomID, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -233,11 +228,6 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	userID := caller.UserID
 	username := caller.Username
 
-	if roomID == "" {
-		http.Error(w, "房间ID不能为空", http.StatusBadRequest)
-		return
-	}
-
 	var req AddSongRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "无效的请求", http.StatusBadRequest)
@@ -246,18 +236,6 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 
 	if req.SongID == "" || req.Name == "" {
 		http.Error(w, "歌曲ID和名称不能为空", http.StatusBadRequest)
-		return
-	}
-
-	// 验证用户是否是房间成员
-	isMember, err := h.manager.IsMember(ctx, roomID, userID)
-	if err != nil {
-		logger.Warn("验证房间成员失败", logger.ErrorField(err))
-		http.Error(w, "验证房间成员失败", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "您不是该房间的成员", http.StatusForbidden)
 		return
 	}
 
@@ -483,11 +461,6 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	roomID := vars["room_id"]
 
-	if roomID == "" {
-		http.Error(w, "房间ID不能为空", http.StatusBadRequest)
-		return
-	}
-
 	// 身份只来自 Require 校验过的 token；query 里的 userId 仅用于发现前端身份错乱。
 	caller, ok := currentUser(w, r)
 	if !ok {
@@ -533,25 +506,55 @@ func (h *RoomHandler) WebSocketHandler(w http.ResponseWriter, r *http.Request) {
 		logger.String("username", username))
 }
 
+// memberOnly 让 URL 带 {room_id} 的接口只对加入过该房间的用户开放：房间号只有 6 位、可以枚举，
+// 没加入过的人不能读聊天记录、歌单与播放状态，也不能接入房间 WebSocket 往歌单里加歌；
+// 要看就得先加入，加入会广播给房间里的人。这些路由对不存在的房间同样回 403。
+// 离开房间不删除成员记录，离开后重新进入、断线重连都不受影响。
+func (h *RoomHandler) memberOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := currentUser(w, r)
+		if !ok {
+			return
+		}
+		roomID := mux.Vars(r)["room_id"]
+		isMember, err := h.manager.IsMember(r.Context(), roomID, caller.UserID)
+		if err != nil {
+			logger.Warn("验证房间成员失败",
+				logger.String("roomId", roomID),
+				logger.Int64("userId", caller.UserID),
+				logger.ErrorField(err))
+			http.Error(w, "验证房间成员失败", http.StatusInternalServerError)
+			return
+		}
+		if !isMember {
+			http.Error(w, "您不是该房间的成员", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	}
+}
+
 // RegisterRoomRoutes 注册房间相关路由
 func RegisterRoomRoutes(router *mux.Router, handler *RoomHandler, authMiddleware func(http.HandlerFunc) http.HandlerFunc) {
+	member := func(next http.HandlerFunc) http.HandlerFunc { return authMiddleware(handler.memberOnly(next)) }
+
 	// HTTP API 路由
 	router.HandleFunc("/api/rooms", authMiddleware(handler.CreateRoomHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/my", authMiddleware(handler.GetMyRoomsHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/join", authMiddleware(handler.JoinRoomHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/leave", authMiddleware(handler.LeaveRoomHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/disband", authMiddleware(handler.DisbandRoomHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/rooms/{room_id}", authMiddleware(handler.GetRoomHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/playlist", authMiddleware(handler.GetPlaylistHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/playlist", authMiddleware(handler.AddSongHandler)).Methods(http.MethodPost)
-	router.HandleFunc("/api/rooms/{room_id}/playback", authMiddleware(handler.GetPlaybackHandler)).Methods(http.MethodGet)
-	router.HandleFunc("/api/rooms/{room_id}/messages", authMiddleware(handler.GetMessagesHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}", member(handler.GetRoomHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", member(handler.GetPlaylistHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/playlist", member(handler.AddSongHandler)).Methods(http.MethodPost)
+	router.HandleFunc("/api/rooms/{room_id}/playback", member(handler.GetPlaybackHandler)).Methods(http.MethodGet)
+	router.HandleFunc("/api/rooms/{room_id}/messages", member(handler.GetMessagesHandler)).Methods(http.MethodGet)
 	router.HandleFunc("/api/rooms/mode", authMiddleware(handler.SwitchModeHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/transfer", authMiddleware(handler.TransferOwnerHandler)).Methods(http.MethodPost)
 	router.HandleFunc("/api/rooms/control", authMiddleware(handler.GrantControlHandler)).Methods(http.MethodPost)
 
 	// WebSocket 路由
-	router.HandleFunc("/ws/room/{room_id}", authMiddleware(handler.WebSocketHandler))
+	router.HandleFunc("/ws/room/{room_id}", member(handler.WebSocketHandler))
 
 	logger.Info("房间系统API端点注册完成",
 		logger.String("endpoints", "POST /api/rooms, GET /api/rooms/my, POST /api/rooms/join, POST /api/rooms/leave, POST /api/rooms/disband, GET /api/rooms/{id}, POST /api/rooms/{id}/playlist, WS /ws/room/{id}"))

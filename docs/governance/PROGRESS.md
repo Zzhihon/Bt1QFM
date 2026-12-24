@@ -2077,3 +2077,49 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 
 **验证**（本机 macOS）：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 45/45 通过（与批次 53 的审查修复在同一次运行里验证）。
 **未验证**：真实 MySQL 上的删除（专辑曲目关联是否级联）；有没有前端以外的调用方用到已删除的 4 条路由（仓库里只有前端）。
+
+## 批次 55：房间里的接口与 WebSocket 只对成员开放（2026-12-24）
+
+**问题**（T-SEC-11，P1）：URL 带房间号的接口只校验登录，不校验是不是这个房间的成员。房间号只有 6 位、可以枚举，任何登录用户都能：
+- `GET /api/rooms/{id}`、`/playlist`、`/playback`、`/messages`：读别人房间的成员、歌单、播放状态和聊天记录；
+- 接入 `/ws/room/{id}`：`Connect` 在查不到成员时照样注册，之后能收全部广播，也能用 WS 的 `song_add` 往歌单加歌、发聊天消息；
+- 只有 HTTP 加歌在处理函数里检查了成员身份，同一件事两条路径不一致。
+
+另外，房间不存在时 `GET /api/rooms/{id}` 与 WS 握手回 404、存在时回 200 或 101，能据此探测哪些房间号有效。
+
+**改动**（`server/room_handler.go`）：
+- 新增 `memberOnly`：取当前用户，按 URL 里的 `room_id` 查 `IsMember`。查询出错回 500（日志带房间号与用户）；不是成员回 403 “您不是该房间的成员”。房间不存在也是“不是成员”，这些路由同样回 403。
+- `RegisterRoomRoutes` 里所有带 `{room_id}` 的路由（4 个 GET、HTTP 加歌、WebSocket）都改用 `member(...)` 注册，成员校验在路由表里一处完成；WebSocket 在升级前就被拒绝，非成员的连接不会进入 hub。
+- 删除 `AddSongHandler` 里的成员检查（已由路由完成），以及 3 个处理函数里永远不成立的 `roomID == ""` 判断（mux 的 `{room_id}` 不匹配空段）。
+
+**为什么不影响现有功能**：
+- 前端读取房间接口与建立 WebSocket 都在 `POST /api/rooms/join` 之后；创建房间时房主就是成员。
+- 离开房间只清在线状态，成员记录保留到房间解散，所以离开后重新进入、断线重连都仍是成员。
+- 前端没有在加入之前读取房间信息的页面。
+
+**测试**：
+- 新增 `server/room_routes_test.go` 的 `TestRoomRoutesOnlyServeMembers`：经 `RegisterRoomRoutes`、真实的认证中间件和真实的 hub 启动 HTTP 服务；歌单与在线成员走真实 Redis，房间、成员与聊天记录用内存替身（本机的 `mysqld` 起不来）。
+  - 非成员访问：用 `mux.Router.Walk` 列出路由表里每一条带 `{room_id}` 的路由，逐条访问存在与不存在的房间，都是 403，响应里没有聊天内容。以后新加的房间路由忘了经过成员校验，这条测试会失败。
+  - 非成员发起真实的 WebSocket 握手：升级前回 403，hub 里没有这个连接；加歌请求没有改动歌单。
+  - 成员照常可以：4 个 GET 与加歌都是 200，能读到聊天记录；WebSocket 接入后先收到 `connection_state`，hub 里有这个连接。
+- `server/authn_test.go` 的 `TestRoomWebSocketRejectsImpersonation` 原来用空的 `RoomHandler{}`，现在要过成员校验，改为让 carol 成为成员。原来两个子用例都接受“401 或 403”，现在各自断言确切的状态码与响应内容：没有 token 是 401；userId 与 token 不一致是 403 “用户身份与登录态不一致”。
+- 把新测试放到 HEAD 的处理函数上运行，失败 10 处：非成员读到了 4 个接口的内容，WebSocket 升级成功（101），不存在的房间回 404。
+
+**变异**，12 个都被抓住：
+- 6 条路由逐条改回只认证、不查成员；
+- `memberOnly` 放行非成员；
+- `memberOnly` 读错路由变量；
+- `memberOnly` 不调用下一个处理函数；
+- 新增一条不经成员校验的 `{room_id}` 路由；
+- 审查提出的两个：认证与成员校验的顺序反过来（原来所有请求都是 401，宽松断言发现不了）；删掉 userId 与 token 的一致性检查。
+
+**独立审查**结论：没有引入 bug，前端流程不受影响。采纳或记录的意见：
+- 注释原来说“不让枚举的人分辨哪个房间号有效”，说过头了：知道房间号就能调用 `/join` 成为成员；`/join` 与 `/disband` 的错误信息仍能区分房间号是否有效。注释已改为只描述这些路由的行为，房间的加入模型记为待确认的 T-SEC-D2。
+- `Connect` 查不到成员仍然注册，现在只靠路由层一道检查：并入 T-REL-13，那一批要重写 `Connect` 的在线状态逻辑。
+- 从请求体读房间号的 `/mode`、`/control` 不检查目标是否为成员：记为 T-ROOM-06。
+- 审查担心成员加歌产生的广播先于 `connection_state` 到达，导致测试不稳定。这种情况不会发生：`registerClient` 注册时先同步发出 `connection_state`，连接从这之后才开始收广播。
+
+**验证**（本机 macOS）：
+- 审查前：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 退出码 0，e2e 45/45 通过。
+- 审查修复只改了 Go 代码的注释、日志字段与测试断言，之后重跑 `GOTOOLCHAIN=local make go-check`，退出码 0。
+**未验证**：真实 MySQL 上的成员记录（`left_at IS NULL` 的行为；仓库里没有任何地方写 `left_at`）；部署后的真实前端流程。
