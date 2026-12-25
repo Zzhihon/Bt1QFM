@@ -5749,3 +5749,24 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - 去掉 `selfID` 判断：“改资料：用户名改成自己的邮箱：回 409，want 200”。
 - 换回上一版 `cmd/minio.go`（`files` 临时定义为原样返回）：类型统计里“（无扩展名）: 2 个文件”。
 - 换回上一版 `AuthContext.tsx`、`AlbumsView.tsx` 重新构建：两个 e2e 都 FAIL，后者在“创建新专辑（收起表单）应禁用”。
+
+## 批次 186：门禁在工具没跑起来时照样通过（T-TOOL-10）（2026-12-25）
+
+**问题**：
+- 批次 185 的 `make check` 日志里有一行 `go: golang.org/x/tools/cmd/deadcode@v0.38.0: loading deprecation ... goproxy.cn ... Service Unavailable`。
+- 这次只是警告，`deadcode` 照常跑完：直接运行退出 0，`internal/test*` 以外没有不可达函数。
+- 但 `go-dead` 写成 `out=$(go run deadcode ./... | grep -v ...)`，只看输出是否为空。工具下载不到、没跑起来时输出为空，门禁照样通过。`go-fmt` 也一样：`gofmt` 解析不了文件时退出 2、输出为空。
+
+**改法**：两条都先检查工具的退出码（`|| exit 1`），再看输出。
+
+**验证**（本机）：
+
+| 情形 | 改动前 | 改动后 |
+|---|---|---|
+| `GOPROXY=off make go-dead`（工具下载不到） | 退出 0 | 退出 2 |
+| `make go-dead`（正常） | — | 退出 0 |
+| 放一个不可达函数 `model/zz_dead.go` | — | 列出它并退出 2 |
+| `make go-fmt` | — | 退出 0 |
+| 加入一个解析不了的 `.go` 文件 | — | 退出 2 |
+
+临时文件都已删除。

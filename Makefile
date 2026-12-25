@@ -16,15 +16,16 @@ go-check: go-fmt go-build go-vet go-test go-dead
 go-build:
 	go build $(GO_PACKAGES)
 
-# 格式由 gofmt 唯一决定：有未格式化文件即失败，并列出文件名
+# 格式由 gofmt 唯一决定：有未格式化文件即失败，并列出文件名。
+# 工具本身失败（解析不了的文件、下载不到工具）也要失败：原来只看输出是否为空，工具没跑起来时输出为空，照样算通过
 go-fmt:
-	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	@out=$$(gofmt -l $$(git ls-files '*.go')) || exit 1; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 # 不可达函数为零：删掉调用方时必须一并删掉被调用方。版本固定，与 go.mod 的 go 1.24 兼容。
 # 只统计从 main 可达的代码；internal/test* 是只给测试导入的支撑包，不计入。
 DEADCODE := golang.org/x/tools/cmd/deadcode@v0.38.0
 go-dead:
-	@out=$$(GOTOOLCHAIN=local go run $(DEADCODE) ./... | grep -v '^internal/test'); if [ -n "$$out" ]; then echo "unreachable functions:"; echo "$$out"; exit 1; fi
+	@all=$$(GOTOOLCHAIN=local go run $(DEADCODE) ./...) || exit 1; out=$$(printf '%s\n' "$$all" | grep -v '^internal/test'); if [ -n "$$out" ]; then echo "unreachable functions:"; echo "$$out"; exit 1; fi
 
 go-vet:
 	go vet $(GO_PACKAGES)
