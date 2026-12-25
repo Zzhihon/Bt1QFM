@@ -3,23 +3,130 @@ import { Plus, Trash2, Calendar, Tag, AlertCircle, BarChart3, Edit3 } from 'luci
 import type { Announcement, CreateAnnouncementRequest } from '../../types/announcement';
 import { announcementApi } from '../../api/announcement';
 
+const emptyForm: CreateAnnouncementRequest = { title: '', content: '', version: '', type: 'info' };
+
+interface AnnouncementDialogProps {
+  editing: Announcement | null; // null：发布新公告
+  form: CreateAnnouncementRequest;
+  onChange: (form: CreateAnnouncementRequest) => void;
+  error: string | null;
+  saving: boolean;
+  onSubmit: () => void;
+  onClose: () => void;
+}
+
+// 发布与编辑公告共用的弹窗。原来是复制出来的两份，提交按钮在 </form> 外面直接绑 onClick：
+// 浏览器不按 required 校验，出错时横幅显示在页面上、被遮罩盖住，弹窗里什么也不出现
+const AnnouncementDialog: React.FC<AnnouncementDialogProps> = ({ editing, form, onChange, error, saving, onSubmit, onClose }) => {
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSubmit();
+  };
+  const field = 'w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none';
+  const submitText = editing ? (saving ? '更新中...' : '更新公告') : (saving ? '发布中...' : '发布公告');
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex justify-center items-center z-50" onClick={onClose}>
+      <div className="bg-cyber-bg-darker border-2 border-cyber-primary rounded-lg w-[90%] max-w-2xl max-h-[80vh] overflow-hidden" onClick={e => e.stopPropagation()}>
+        <div className="p-6 border-b border-cyber-primary/30">
+          <h3 className="text-xl font-bold text-cyber-text">{editing ? '编辑公告' : '发布新公告'}</h3>
+          {editing && <p className="text-sm text-cyber-secondary mt-1">ID: {editing.id}</p>}
+        </div>
+        <form onSubmit={submit}>
+          <div className="p-6 space-y-4 max-h-96 overflow-y-auto">
+            <div>
+              <label className="block text-cyber-text font-medium mb-2">标题 *</label>
+              <input
+                type="text"
+                value={form.title}
+                onChange={e => onChange({ ...form, title: e.target.value })}
+                className={field}
+                placeholder="请输入公告标题"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-cyber-text font-medium mb-2">版本号 *</label>
+                <input
+                  type="text"
+                  value={form.version}
+                  onChange={e => onChange({ ...form, version: e.target.value })}
+                  placeholder="例如: 1.2.0"
+                  className={field}
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-cyber-text font-medium mb-2">类型 *</label>
+                <select
+                  value={form.type}
+                  onChange={e => onChange({ ...form, type: e.target.value as CreateAnnouncementRequest['type'] })}
+                  className={field}
+                  required
+                >
+                  <option value="info">信息</option>
+                  <option value="success">成功</option>
+                  <option value="warning">警告</option>
+                  <option value="error">错误</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-cyber-text font-medium mb-2">内容 *</label>
+              <textarea
+                value={form.content}
+                onChange={e => onChange({ ...form, content: e.target.value })}
+                rows={6}
+                className={`${field} resize-none`}
+                placeholder="请输入公告内容..."
+                required
+              />
+            </div>
+          </div>
+
+          {error && (
+            <div role="alert" className="mx-6 mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center">
+              <AlertCircle className="w-5 h-5 text-red-400 mr-3 flex-shrink-0" />
+              <span className="text-red-400">{error}</span>
+            </div>
+          )}
+
+          <div className="p-6 border-t border-cyber-primary/30 flex justify-end space-x-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-cyber-secondary hover:text-cyber-text transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-6 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {submitText}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
 const AnnouncementManageView: React.FC = () => {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [showEditForm, setShowEditForm] = useState(false);
-  const [editingAnnouncement, setEditingAnnouncement] = useState<Announcement | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [updating, setUpdating] = useState(false);
+  // 打开着的弹窗：editing 为 null 时是发布新公告
+  const [dialog, setDialog] = useState<{ editing: Announcement | null } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null); // 弹窗里的错误；页面上的 error 只放加载与删除失败
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [stats, setStats] = useState<any>(null);
-  const [form, setForm] = useState<CreateAnnouncementRequest>({
-    title: '',
-    content: '',
-    version: '',
-    type: 'info'
-  });
+  const [form, setForm] = useState<CreateAnnouncementRequest>(emptyForm);
 
   useEffect(() => {
     loadData();
@@ -61,86 +168,55 @@ const AnnouncementManageView: React.FC = () => {
     }
   };
 
-  const createAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    if (!form.title.trim() || !form.content.trim() || !form.version.trim()) {
-      setError('请填写所有必需字段');
-      return;
-    }
-
-    setCreating(true);
-    setError(null);
-    setSuccess(null);
-    
-    try {
-      const response = await announcementApi.createAnnouncement(form);
-      if (response.success) {
-        setShowCreateForm(false);
-        setForm({ title: '', content: '', version: '', type: 'info' });
-        setSuccess('公告创建成功！');
-        await loadData();
-        
-        // 3秒后清除成功消息
-        setTimeout(() => setSuccess(null), 3000);
-      } else {
-        throw new Error(response.message || '创建公告失败');
-      }
-    } catch (error) {
-      console.error('创建公告失败:', error);
-      setError(error instanceof Error ? error.message : '创建公告失败');
-    } finally {
-      setCreating(false);
-    }
+  // 成功提示 3 秒后消失
+  const flashSuccess = (message: string) => {
+    setSuccess(message);
+    setTimeout(() => setSuccess(null), 3000);
   };
 
-  const updateAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    if (!form.title.trim() || !form.content.trim() || !form.version.trim() || !editingAnnouncement) {
-      setError('请填写所有必需字段');
+  // 发布或更新弹窗里的公告；失败时原因显示在弹窗里，弹窗与填好的内容都留着
+  const save = async () => {
+    if (!dialog) return;
+    if (!form.title.trim() || !form.content.trim() || !form.version.trim()) {
+      setFormError('请填写所有必需字段');
       return;
     }
 
-    setUpdating(true);
-    setError(null);
+    const { editing } = dialog;
+    const failure = editing ? '更新公告失败' : '创建公告失败';
+    setSaving(true);
+    setFormError(null);
     setSuccess(null);
-    
+
     try {
-      const response = await announcementApi.updateAnnouncement(editingAnnouncement.id, form);
-      if (response.success) {
-        setShowEditForm(false);
-        setEditingAnnouncement(null);
-        setForm({ title: '', content: '', version: '', type: 'info' });
-        setSuccess('公告更新成功！');
-        await loadData();
-        
-        // 3秒后清除成功消息
-        setTimeout(() => setSuccess(null), 3000);
-      } else {
-        throw new Error(response.message || '更新公告失败');
+      const response = editing
+        ? await announcementApi.updateAnnouncement(editing.id, form)
+        : await announcementApi.createAnnouncement(form);
+      if (!response.success) {
+        throw new Error(response.message || failure);
       }
+      setDialog(null);
+      setForm(emptyForm);
+      flashSuccess(editing ? '公告更新成功！' : '公告创建成功！');
+      await loadData();
     } catch (error) {
-      console.error('更新公告失败:', error);
-      setError(error instanceof Error ? error.message : '更新公告失败');
+      console.error(`${failure}:`, error);
+      setFormError(error instanceof Error ? error.message : failure);
     } finally {
-      setUpdating(false);
+      setSaving(false);
     }
   };
 
   const deleteAnnouncement = async (id: string, title: string) => {
     if (!window.confirm(`确定要删除公告 "${title}" 吗？`)) return;
-    
+
     try {
       setError(null);
       setSuccess(null);
       const response = await announcementApi.deleteAnnouncement(id);
       if (response.success) {
-        setSuccess('公告删除成功！');
+        flashSuccess('公告删除成功！');
         await loadData();
-        
-        // 3秒后清除成功消息
-        setTimeout(() => setSuccess(null), 3000);
       } else {
         throw new Error(response.message || '删除公告失败');
       }
@@ -150,24 +226,29 @@ const AnnouncementManageView: React.FC = () => {
     }
   };
 
+  const startCreate = () => {
+    setDialog({ editing: null });
+    setFormError(null);
+  };
+
   const startEdit = (announcement: Announcement) => {
-    setEditingAnnouncement(announcement);
     setForm({
       title: announcement.title,
       content: announcement.content,
       version: announcement.version,
       type: announcement.type
     });
-    setShowEditForm(true);
+    setDialog({ editing: announcement });
+    setFormError(null);
     setError(null);
     setSuccess(null);
   };
 
-  const cancelEdit = () => {
-    setShowEditForm(false);
-    setEditingAnnouncement(null);
-    setForm({ title: '', content: '', version: '', type: 'info' });
-    setError(null);
+  // 编辑时表单里是那条公告的内容，关掉就清空；发布新公告的草稿留着，下次打开接着写
+  const closeDialog = () => {
+    if (dialog?.editing) setForm(emptyForm);
+    setDialog(null);
+    setFormError(null);
   };
 
   const getTypeText = (type: string) => {
@@ -255,7 +336,7 @@ const AnnouncementManageView: React.FC = () => {
       <div className="flex justify-between items-center mb-6 pb-4 border-b-2 border-cyber-primary/30">
         <h2 className="text-2xl font-bold text-cyber-text">公告管理</h2>
         <button
-          onClick={() => setShowCreateForm(true)}
+          onClick={startCreate}
           className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-4 py-2 rounded-lg font-semibold flex items-center transition-colors"
         >
           <Plus className="w-4 h-4 mr-2" />
@@ -268,7 +349,7 @@ const AnnouncementManageView: React.FC = () => {
           <div className="text-center py-16">
             <div className="text-cyber-secondary mb-4">暂无公告</div>
             <button
-              onClick={() => setShowCreateForm(true)}
+              onClick={startCreate}
               className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-6 py-3 rounded-lg font-semibold transition-colors"
             >
               创建第一个公告
@@ -322,170 +403,16 @@ const AnnouncementManageView: React.FC = () => {
         )}
       </div>
 
-      {/* 创建公告表单 */}
-      {showCreateForm && (
-        <div className="fixed inset-0 bg-black/50 flex justify-center items-center z-50" onClick={() => setShowCreateForm(false)}>
-          <div className="bg-cyber-bg-darker border-2 border-cyber-primary rounded-lg w-[90%] max-w-2xl max-h-[80vh] overflow-hidden" onClick={e => e.stopPropagation()}>
-            <div className="p-6 border-b border-cyber-primary/30">
-              <h3 className="text-xl font-bold text-cyber-text">发布新公告</h3>
-            </div>
-            <form onSubmit={createAnnouncement} className="p-6 space-y-4 max-h-96 overflow-y-auto">
-              <div>
-                <label className="block text-cyber-text font-medium mb-2">标题 *</label>
-                <input
-                  type="text"
-                  value={form.title}
-                  onChange={e => setForm({ ...form, title: e.target.value })}
-                  className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                  placeholder="请输入公告标题"
-                  required
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-cyber-text font-medium mb-2">版本号 *</label>
-                  <input
-                    type="text"
-                    value={form.version}
-                    onChange={e => setForm({ ...form, version: e.target.value })}
-                    placeholder="例如: 1.2.0"
-                    className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-cyber-text font-medium mb-2">类型 *</label>
-                  <select
-                    value={form.type}
-                    onChange={e => setForm({ ...form, type: e.target.value as any })}
-                    className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                    required
-                  >
-                    <option value="info">信息</option>
-                    <option value="success">成功</option>
-                    <option value="warning">警告</option>
-                    <option value="error">错误</option>
-                  </select>
-                </div>
-              </div>
-              
-              <div>
-                <label className="block text-cyber-text font-medium mb-2">内容 *</label>
-                <textarea
-                  value={form.content}
-                  onChange={e => setForm({ ...form, content: e.target.value })}
-                  rows={6}
-                  className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none resize-none"
-                  placeholder="请输入公告内容..."
-                  required
-                />
-              </div>
-            </form>
-            
-            <div className="p-6 border-t border-cyber-primary/30 flex justify-end space-x-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCreateForm(false);
-                  setError(null);
-                }}
-                className="px-4 py-2 text-cyber-secondary hover:text-cyber-text transition-colors"
-              >
-                取消
-              </button>
-              <button
-                onClick={createAnnouncement}
-                disabled={creating}
-                className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-6 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {creating ? '发布中...' : '发布公告'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 编辑公告表单 */}
-      {showEditForm && editingAnnouncement && (
-        <div className="fixed inset-0 bg-black/50 flex justify-center items-center z-50" onClick={cancelEdit}>
-          <div className="bg-cyber-bg-darker border-2 border-cyber-primary rounded-lg w-[90%] max-w-2xl max-h-[80vh] overflow-hidden" onClick={e => e.stopPropagation()}>
-            <div className="p-6 border-b border-cyber-primary/30">
-              <h3 className="text-xl font-bold text-cyber-text">编辑公告</h3>
-              <p className="text-sm text-cyber-secondary mt-1">ID: {editingAnnouncement.id}</p>
-            </div>
-            <form onSubmit={updateAnnouncement} className="p-6 space-y-4 max-h-96 overflow-y-auto">
-              <div>
-                <label className="block text-cyber-text font-medium mb-2">标题 *</label>
-                <input
-                  type="text"
-                  value={form.title}
-                  onChange={e => setForm({ ...form, title: e.target.value })}
-                  className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                  placeholder="请输入公告标题"
-                  required
-                />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-cyber-text font-medium mb-2">版本号 *</label>
-                  <input
-                    type="text"
-                    value={form.version}
-                    onChange={e => setForm({ ...form, version: e.target.value })}
-                    placeholder="例如: 1.2.0"
-                    className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-cyber-text font-medium mb-2">类型 *</label>
-                  <select
-                    value={form.type}
-                    onChange={e => setForm({ ...form, type: e.target.value as any })}
-                    className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none"
-                    required
-                  >
-                    <option value="info">信息</option>
-                    <option value="success">成功</option>
-                    <option value="warning">警告</option>
-                    <option value="error">错误</option>
-                  </select>
-                </div>
-              </div>
-              
-              <div>
-                <label className="block text-cyber-text font-medium mb-2">内容 *</label>
-                <textarea
-                  value={form.content}
-                  onChange={e => setForm({ ...form, content: e.target.value })}
-                  rows={6}
-                  className="w-full p-3 bg-cyber-bg border-2 border-cyber-primary/30 rounded-lg text-cyber-text focus:border-cyber-primary outline-none resize-none"
-                  placeholder="请输入公告内容..."
-                  required
-                />
-              </div>
-            </form>
-            
-            <div className="p-6 border-t border-cyber-primary/30 flex justify-end space-x-3">
-              <button
-                type="button"
-                onClick={cancelEdit}
-                className="px-4 py-2 text-cyber-secondary hover:text-cyber-text transition-colors"
-              >
-                取消
-              </button>
-              <button
-                onClick={updateAnnouncement}
-                disabled={updating}
-                className="bg-cyber-primary hover:bg-cyber-hover-primary text-cyber-bg-darker px-6 py-2 rounded-lg font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {updating ? '更新中...' : '更新公告'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {dialog && (
+        <AnnouncementDialog
+          editing={dialog.editing}
+          form={form}
+          onChange={setForm}
+          error={formError}
+          saving={saving}
+          onSubmit={save}
+          onClose={closeDialog}
+        />
       )}
     </div>
   );

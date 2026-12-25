@@ -207,6 +207,22 @@ async function openChat(chrome, app, openSockets, { saved, responses = [] } = {}
   return page;
 }
 
+// 以管理员身份打开公告管理页；responses 是公告接口的替身，统计接口默认回一份
+async function openAnnouncementManager(chrome, app, responses) {
+  const page = await chrome.newPage({
+    blockedUrls,
+    responses: [...responses, { urlPattern: '*/api/announcements/stats', body: { success: true, data: { total_announcements: 1, active_announcements: 1 } } }],
+    initScript: loggedIn(''),
+  });
+  await page.goto(`${app}${BASE}/announcements`);
+  await page.waitFor(`document.body.innerText.includes('公告管理') && !document.body.innerText.includes('正在加载公告数据')`, '公告管理页渲染');
+  return page;
+}
+
+// 公告管理页的弹窗（按标题找）与其中的表单项
+const announcementDialog = (heading) => `[...document.querySelectorAll('h3')].find((h) => h.innerText === ${JSON.stringify(heading)})?.closest('.fixed')`;
+const dialogButton = (heading, text) => `[...(${announcementDialog(heading)}?.querySelectorAll('button') ?? [])].find((b) => b.innerText.trim() === ${JSON.stringify(text)})`;
+
 // 用加入表单进入房间，等本页切到听歌模式：房主进房后自动切换，成员要点模式按钮（title 为“切换到一起听模式”）。
 // 切换只走 HTTP（批次 59 起不再另发 WebSocket 的 mode_sync）；等到服务端确认、按钮的 title 变成“切换到聊天模式”为止
 // saved：进房前的个人播放状态（localStorage 里的 playerState）；responses：额外的替身接口，排在房间替身之前，可以覆盖它们
@@ -1250,6 +1266,96 @@ const tests = [
         throw new Error(`${error.message}\n页面：${(await page.evaluate('document.body.innerText')).slice(0, 300)}`);
       });
       assert(!(await page.evaluate(`document.body.innerText.includes('HTTP 403')`)), '不应只显示 HTTP 状态码');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '公告管理：标题留空点“发布公告”，浏览器按 required 在弹窗里拦下，不发请求',
+    async run({ chrome, app }) {
+      const page = await openAnnouncementManager(chrome, app, [
+        { urlPattern: '*/api/announcements', body: { success: true, data: [] } },
+      ]);
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '发布公告').click()`);
+      await page.waitFor(`!!${announcementDialog('发布新公告')}`, '弹窗打开');
+      const dialog = announcementDialog('发布新公告');
+      await page.evaluate(`(() => {
+        const d = ${dialog};
+        d.querySelector('input[placeholder="请输入公告标题"]').addEventListener('invalid', () => { window.__titleInvalid = true; });
+        d.querySelector('input[placeholder="例如: 1.2.0"]').focus();
+      })()`);
+      await page.send('Input.insertText', { text: '2.0' });
+      await page.evaluate(`${dialog}.querySelector('textarea').focus()`);
+      await page.send('Input.insertText', { text: '内容-e2e' });
+      const since = page.requests.length;
+      await page.evaluate(`${dialogButton('发布新公告', '发布公告')}.click()`);
+      await sleep(300);
+      assert(await page.evaluate('window.__titleInvalid === true'), '标题留空时浏览器应按 required 拦下（标题输入框应触发 invalid）');
+      assert(!page.requests.slice(since).some((r) => r.method === 'POST'), '不应发出请求');
+      assert(await page.evaluate(`!!${dialog}`), '弹窗应留着');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '公告管理：发布失败时原因显示在弹窗里、填好的内容留着；再点发布成功后弹窗关掉并提示成功',
+    async run({ chrome, app }) {
+      let posts = 0;
+      const created = { id: 'n1', title: '新版本-e2e', content: '内容-e2e', version: '2.0', type: 'info', isRead: false, createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z' };
+      const page = await openAnnouncementManager(chrome, app, [{
+        urlPattern: '*/api/announcements',
+        // 夹具先取 body 再取 status：计数在 body 里加
+        body: (_url, method) => {
+          if (method !== 'POST') return { success: true, data: posts > 1 ? [created] : [] };
+          posts += 1;
+          return posts === 1 ? { success: false, message: '请求参数错误' } : { success: true, data: created };
+        },
+        status: (_url, method) => (method === 'POST' && posts === 1 ? 400 : 200),
+      }]);
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '发布公告').click()`);
+      await page.waitFor(`!!${announcementDialog('发布新公告')}`, '弹窗打开');
+      const dialog = announcementDialog('发布新公告');
+      const fill = async (selector, text) => {
+        await page.evaluate(`${dialog}.querySelector(${JSON.stringify(selector)}).focus()`);
+        await page.send('Input.insertText', { text });
+      };
+      await fill('input[placeholder="请输入公告标题"]', '新版本-e2e');
+      await fill('input[placeholder="例如: 1.2.0"]', '2.0');
+      await fill('textarea', '内容-e2e');
+
+      await page.evaluate(`${dialogButton('发布新公告', '发布公告')}.click()`);
+      await page.waitFor(`${dialog}?.innerText.includes('请求参数错误')`, '弹窗里显示失败原因').catch(async (error) => {
+        throw new Error(`${error.message}\n页面：${(await page.evaluate('document.body.innerText')).slice(0, 300)}`);
+      });
+      assert(await page.evaluate(`${dialog}.querySelector('input[placeholder="请输入公告标题"]').value === '新版本-e2e'`), '失败后填好的标题应留着');
+
+      await page.evaluate(`${dialogButton('发布新公告', '发布公告')}.click()`);
+      await page.waitFor(`!${dialog} && document.body.innerText.includes('公告创建成功')`, '发布成功后弹窗关掉并提示成功');
+      const sent = page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === '/api/announcements');
+      assert(sent.length === 2 && JSON.parse(sent[1].postData).title === '新版本-e2e', `应发出 2 次发布请求且带上标题，实际 ${sent.length} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '公告管理：编辑公告改标题后点“更新公告”，PUT 带上改过的标题与原来的其他内容，弹窗关掉并提示更新成功',
+    async run({ chrome, app }) {
+      const a1 = { id: 'a1', title: '旧标题-e2e', content: '原来的内容', version: '1.0', type: 'warning', isRead: false, createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' };
+      const page = await openAnnouncementManager(chrome, app, [
+        { urlPattern: '*/api/announcements/a1', body: { success: true, data: { ...a1, title: '新标题-e2e' } } },
+        { urlPattern: '*/api/announcements', body: { success: true, data: [a1] } },
+      ]);
+      await page.evaluate(`document.querySelector('button[title="编辑公告"]').click()`);
+      await page.waitFor(`!!${announcementDialog('编辑公告')}`, '编辑弹窗打开');
+      const dialog = announcementDialog('编辑公告');
+      await page.evaluate(`(() => { const input = ${dialog}.querySelector('input[placeholder="请输入公告标题"]'); input.focus(); input.select(); })()`);
+      await page.send('Input.insertText', { text: '新标题-e2e' });
+      await page.evaluate(`${dialogButton('编辑公告', '更新公告')}.click()`);
+      await page.waitFor(`!${dialog} && document.body.innerText.includes('公告更新成功')`, '更新成功后弹窗关掉并提示成功');
+      const put = page.requests.find((r) => r.method === 'PUT' && new URL(r.url).pathname === '/api/announcements/a1');
+      const body = put && JSON.parse(put.postData);
+      assert(body && body.title === '新标题-e2e' && body.content === '原来的内容' && body.version === '1.0' && body.type === 'warning',
+        `PUT 应带上改过的标题与原来的其他内容，实际 ${put?.postData}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

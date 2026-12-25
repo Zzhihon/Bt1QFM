@@ -6427,3 +6427,34 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回 HEAD 的 `ChatChannel.tsx` 并重新构建，FAIL：“聊天记录回来后第一句和回复不应被冲掉，位置 85,-1,-1”。
 
 **验证**：本机（1 分钟负载约 7.8）`make web-check web-e2e` 退出码 0，e2e 131/131。
+
+## 批次 216：公告管理的发布与编辑合成一个弹窗，错误显示在弹窗里，提交按钮放进表单（T-WEB-105）（2026-12-25）
+
+**问题**：
+- 错误横幅渲染在页面上，被弹窗和遮罩盖住：发布或更新失败时弹窗里什么也不出现。
+- “发布公告”“更新公告”按钮在 `</form>` 之外，直接绑 `onClick`，所以 `required` 不起作用。标题留空点发布时，弹窗里同样什么也不出现。
+- 发布与编辑两个弹窗是复制出来的两份（各约 80 行），`createAnnouncement` 与 `updateAnnouncement` 也几乎一样。只修一份，另一份会继续带着同样的问题。
+
+**改法**：
+- 新增模块级的 `AnnouncementDialog`（`editing` 为 null 时是发布新公告），两处共用。
+  - `<form>` 包住表单项和底部按钮，提交按钮是 `type="submit"`，浏览器先按 `required` 校验。
+  - 错误放在弹窗里（`role="alert"`），在滚动区域之外，始终可见。
+- 状态：`showCreateForm`/`showEditForm`/`editingAnnouncement` 合成 `dialog: { editing } | null`，`creating`/`updating` 合成 `saving`。弹窗错误用单独的 `formError`，页面上的 `error` 只放加载与删除失败。
+- `save()` 按 `editing` 选择更新或发布接口。失败时弹窗与填好的内容都留着；成功后关掉弹窗、提示成功、重新加载。
+- 三处“3 秒后清除成功提示”合成 `flashSuccess`。`emptyForm` 只写一次。类型下拉的 `as any` 改成 `as CreateAnnouncementRequest['type']`。
+- 保留原来的行为：关掉编辑弹窗清空表单；关掉发布弹窗时草稿留着。
+
+**测试**：`openAnnouncementManager`、`announcementDialog`、`dialogButton` 三个辅助函数，新增 3 条 e2e：
+- 标题留空点“发布公告”：标题输入框触发 `invalid`，不发请求，弹窗留着。
+- 发布第一次回 400“请求参数错误”：原因显示在弹窗里，填好的标题留着。再点发布成功：弹窗关掉，提示“公告创建成功”，共 2 次 POST 且带上标题。
+- 编辑一条公告、只改标题后更新：PUT 带上新标题和原来的内容、版本号、类型，弹窗关掉并提示更新成功（为这次合并加的保护）。
+
+**复跑**：换回 HEAD 的 `AnnouncementManageView.tsx` 并重新构建，前两条 FAIL：
+- “标题输入框应触发 invalid”；
+- “等待超时：弹窗里显示失败原因”。
+
+编辑那条 PASS，符合预期。
+
+**验证**：本机（1 分钟负载约 3.4）`make web-check web-e2e` 退出码 0，e2e 134/134。
+
+**发现**：本机第一次跑 `E2E_ONLY=公告管理` 时，收尾删除临时目录报 `ENOTEMPTY`，汇总行没有打印。重跑通过，记为 T-TOOL-14。
