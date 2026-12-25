@@ -3,6 +3,7 @@ import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
 import { closeQuietly, wsUrl } from '../utils/socket';
 import { trackToRoomSong } from '../utils/stream';
+import { responseErrorMessage } from '../utils/http';
 import { useListenSync } from './roomListenSync';
 import type { SongCardData } from '../components/common/SongCard';
 import {
@@ -659,8 +660,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (!response.ok) {
-        const errorData = await response.text();
-        throw new Error(errorData || '创建房间失败');
+        throw new Error(await responseErrorMessage(response, '创建房间失败'));
       }
 
       const data = await response.json();
@@ -693,8 +693,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (!response.ok) {
-        const errorData = await response.text();
-        throw new Error(errorData || '加入房间失败');
+        throw new Error(await responseErrorMessage(response, '加入房间失败'));
       }
 
       const data = await response.json();
@@ -765,8 +764,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       if (!response.ok) {
-        const errorData = await response.text();
-        throw new Error(errorData || '解散房间失败');
+        throw new Error(await responseErrorMessage(response, '解散房间失败'));
       }
     } catch (err) {
       // 没解散成：房间与连接都还在，断线时照常重连

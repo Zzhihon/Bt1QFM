@@ -224,6 +224,10 @@ func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w h
 // maxPlaylistBatch 是批量加入一次最多带的歌数；前端按它分批（web/ui/src/contexts/PlayerContext.tsx 的 PLAYLIST_BATCH_SIZE）
 const maxPlaylistBatch = 500
 
+// maxPlaylistBatchBody 是批量加入的请求体上限：每首只带 ID、歌名、歌手、专辑，500 首远小于 1 MiB。
+// 原来不设上限，整个请求体解码完才检查首数
+const maxPlaylistBatchBody = 1 << 20
+
 // playlistBatchResult 是批量加入里一首歌的结果，与请求的 items 一一对应：
 // added 为 true 是新加的；为 false 且没有 error 是已在列表里；error 是不能加入的原因（与单首接口的错误文案相同）
 type playlistBatchResult struct {
@@ -242,7 +246,13 @@ func (h *APIHandler) AddBatchToPlaylistHandler(w http.ResponseWriter, r *http.Re
 	var body struct {
 		Items []playlistRequestItem `json:"items"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPlaylistBatchBody)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -254,10 +264,19 @@ func (h *APIHandler) AddBatchToPlaylistHandler(w http.ResponseWriter, r *http.Re
 	results := make([]playlistBatchResult, len(body.Items))
 	var items []cache.PlaylistItem
 	var positions []int // items[j] 对应请求里的第 positions[j] 首
+	// 查库出错（5xx）后其余的歌不再逐首去查，按同样的原因失败：库挂了时每首都要等一次驱动超时，500 首就是 500 次
+	var outage *playlistItemProblem
 	for i, req := range body.Items {
+		if outage != nil {
+			results[i].Error = outage.message
+			continue
+		}
 		item, problem := h.resolvePlaylistItem(caller.UserID, req)
 		if problem != nil {
 			results[i].Error = problem.message
+			if problem.status >= http.StatusInternalServerError {
+				outage = problem
+			}
 			continue
 		}
 		items = append(items, item)

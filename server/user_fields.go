@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,18 @@ func tooLongField(fields ...userField) string {
 	for _, f := range fields {
 		if utf8.RuneCountInString(f.value) > f.max {
 			return fmt.Sprintf("%s is too long (at most %d characters)", f.name, f.max)
+		}
+	}
+	return ""
+}
+
+// paddedField 返回第一个首尾带空白的字段的提示，都不带时返回 ""。用于用户名与邮箱：
+// 登录按填的原样找人，用户名能注册成 " victim@example.com" 时按邮箱查不到、落到这个用户名上，
+// 受害人在登录框里多打一个空格就可能登进攻击者的账号（与 identityTaken 挡住的是同一类）
+func paddedField(fields ...userField) string {
+	for _, f := range fields {
+		if f.value != strings.TrimSpace(f.value) {
+			return fmt.Sprintf("%s must not start or end with spaces", f.name)
 		}
 	}
 	return ""

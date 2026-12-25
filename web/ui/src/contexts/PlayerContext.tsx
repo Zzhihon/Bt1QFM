@@ -7,6 +7,7 @@ import { HlsAttachment } from '../utils/hls';
 import { waitUntilPlayable } from '../utils/media';
 import { PlayerProgress, PlayerProgressContext, createProgressStore } from './playerProgress';
 import { SongMeta, getSongMeta, lacksSongMeta, withSongMeta } from '../utils/songMeta';
+import { responseErrorMessage } from '../utils/http';
 
 interface PlayerContextType {
   playerState: PlayerState;
@@ -133,8 +134,7 @@ function playlistItemBody(track: Track, meta: Map<string, SongMeta>) {
 type PlaylistAddResult = 'added' | 'listed' | Error;
 
 async function responseError(response: Response): Promise<Error> {
-  const text = await response.text().catch(() => '');
-  return new Error(text.trim() || `HTTP error ${response.status}`);
+  return new Error(await responseErrorMessage(response, `HTTP error ${response.status}`));
 }
 
 // 单首 POST /api/playlist：只在后端还没有批量接口时用（见 postPlaylistItems）

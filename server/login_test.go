@@ -78,11 +78,14 @@ func (p *profileUpdates) UpdateUserProfile(_ int64, update repository.ProfileUpd
 
 // 注册与改资料挡住“同一个登录名对应两个账号”：用户名等于别人的邮箱、邮箱等于别人的用户名都回 409，不写库
 // （testrepo.Users 的 CreateUser 被调用即 panic）。改资料只查改了的那一项：此前已经撞上的老用户只改手机号照常保存。
-// 超过 72 字节的密码回 400：bcrypt 拒绝它，原来回 500
+// 超过 72 字节的密码回 400：bcrypt 拒绝它，原来回 500。
+// 首尾带空白的用户名、邮箱回 400：登录按原样找人，" carol@example.com" 这样的用户名按邮箱查不到、会落到它上面。
+// 把用户名改成自己的邮箱照常保存：撞上的只是自己
 func TestRegisterAndProfileRejectLoginNameOfAnotherUser(t *testing.T) {
 	users := &profileUpdates{Users: testrepo.NewUsers()}
 	users.Put(model.User{ID: 2, Username: "carol", Email: "carol@example.com"})
 	users.Put(model.User{ID: 3, Username: "carol@example.com", Email: "other@example.com"}) // 改动前留下的
+	users.Put(model.User{ID: 4, Username: "dave", Email: "dave@example.com"})
 	authH := NewAuthHandler(users, auth.NewTokens("test-secret"))
 	userH := NewUserHandler(users)
 	call := func(handler http.HandlerFunc, userID int64, body string) int {
@@ -105,12 +108,16 @@ func TestRegisterAndProfileRejectLoginNameOfAnotherUser(t *testing.T) {
 		{"注册：密码超过 72 字节", authH.RegisterHandler, 0, `{"username":"x","email":"x@example.com","password":"` + strings.Repeat("p", 73) + `"}`, http.StatusBadRequest},
 		{"改资料：用户名改成别人的邮箱", userH.UpdateUserProfileHandler, 2, `{"username":"other@example.com","email":"carol@example.com"}`, http.StatusConflict},
 		{"改资料：老用户只改手机号", userH.UpdateUserProfileHandler, 3, `{"username":"carol@example.com","email":"other@example.com","phone":"123"}`, http.StatusOK},
+		{"注册：用户名前面带空格", authH.RegisterHandler, 0, `{"username":" carol@example.com","email":"x@example.com","password":"pw"}`, http.StatusBadRequest},
+		{"注册：邮箱后面带空格", authH.RegisterHandler, 0, `{"username":"x","email":"x@example.com ","password":"pw"}`, http.StatusBadRequest},
+		{"改资料：用户名改成带空格的", userH.UpdateUserProfileHandler, 2, `{"username":"carol ","email":"carol@example.com"}`, http.StatusBadRequest},
+		{"改资料：用户名改成自己的邮箱", userH.UpdateUserProfileHandler, 4, `{"username":"dave@example.com","email":"dave@example.com"}`, http.StatusOK},
 	} {
 		if status := call(c.handler, c.userID, c.body); status != c.status {
 			t.Errorf("%s：回 %d，want %d", c.name, status, c.status)
 		}
 	}
-	if len(users.updated) != 1 || users.updated[0].Phone != "123" {
-		t.Errorf("只有老用户改手机号那一次应写库，实际 %+v", users.updated)
+	if len(users.updated) != 2 || users.updated[0].Phone != "123" || users.updated[1].Username != "dave@example.com" {
+		t.Errorf("只有老用户改手机号、用户名改成自己的邮箱这两次应写库，实际 %+v", users.updated)
 	}
 }

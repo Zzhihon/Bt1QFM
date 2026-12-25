@@ -274,9 +274,11 @@ class Page {
   #closed;
 
   // blockedUrls：拦下这些 URL（CDP 通配符，* 匹配任意串），请求以 BlockedByClient 失败；
-  // responses：[{ urlPattern, body, status, delay, fail }]，匹配的请求直接以 body 的 JSON 应答（替身后端接口），优先于 blockedUrls；
+  // responses：[{ urlPattern, body, status, delay, fail, contentType }]，匹配的请求直接以 body 应答（替身后端接口），优先于 blockedUrls；
+  // body 是字符串时原样以 text/plain 应答（与后端 http.Error 回的错误一样），否则以 JSON 应答；contentType 另行指定类型
+  // （如 nginx 的 502 页面是 text/html），这时字符串原样发出。
   // status 默认 200，delay（推迟应答的毫秒数）默认 0；fail 为真时请求以断网失败（fetch 抛错），默认 false。
-  // 四者都可以是函数，按请求的 URL 与方法返回：delay 在请求到达时求值，其余在应答时求值。
+  // 都可以是函数，按请求的 URL 与方法返回：delay 在请求到达时求值，其余在应答时求值。
   // 带令牌的跨源请求先发 OPTIONS 预检，同样经过这里。
   // 两者都经 Fetch 域实现：Network.setBlockedURLs 会在 Fetch 之前拦下请求，替身就无从应答。
   static async open(cdp, { initScript, blockedUrls = [], responses = [] } = {}) {
@@ -297,7 +299,7 @@ class Page {
     this.cdp = cdp;
     this.sessionId = sessionId;
     this.browserContextId = browserContextId;
-    const stubs = responses.map(({ urlPattern, body, status = 200, delay = 0, fail = false }) => ({ match: wildcard(urlPattern), body, status, delay, fail }));
+    const stubs = responses.map(({ urlPattern, body, status = 200, delay = 0, fail = false, contentType }) => ({ match: wildcard(urlPattern), body, status, delay, fail, contentType }));
     cdp.onEvent(sessionId, ({ method, params }) => {
       if (method === 'Fetch.requestPaused') {
         const stub = stubs.find(({ match }) => match.test(params.request.url));
@@ -311,17 +313,19 @@ class Page {
             this.#answerPaused('Fetch.failRequest', { requestId: params.requestId, errorReason: 'InternetDisconnected' });
             return;
           }
+          const body = answer(stub.body);
+          const text = typeof body === 'string';
           this.#answerPaused('Fetch.fulfillRequest', {
             requestId: params.requestId,
             responseCode: answer(stub.status),
             // 与后端的 CORS 中间件一致：应用与后端不同源，带令牌的请求还要先过预检
             responseHeaders: [
-              { name: 'Content-Type', value: 'application/json' },
+              { name: 'Content-Type', value: answer(stub.contentType) ?? (text ? 'text/plain; charset=utf-8' : 'application/json') },
               { name: 'Access-Control-Allow-Origin', value: '*' },
               { name: 'Access-Control-Allow-Methods', value: 'GET, POST, PUT, DELETE, OPTIONS, HEAD' },
               { name: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization, Range' },
             ],
-            body: Buffer.from(JSON.stringify(answer(stub.body))).toString('base64'),
+            body: Buffer.from(text ? body : JSON.stringify(body)).toString('base64'),
           });
         };
         setTimeout(respond, answer(stub.delay));

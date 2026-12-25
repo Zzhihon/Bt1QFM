@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +25,17 @@ type tracksByID struct {
 }
 
 func (r tracksByID) GetTrackByID(id int64) (*model.Track, error) { return r.tracks[id], nil }
+
+// brokenTracks 的 GetTrackByID 一律出错（库挂了），并记下被调用的次数
+type brokenTracks struct {
+	repository.TrackRepository
+	calls *int
+}
+
+func (r brokenTracks) GetTrackByID(int64) (*model.Track, error) {
+	*r.calls++
+	return nil, errors.New("connection refused")
+}
 
 // 只能把自己的曲目加进播放列表。别人的曲目回 404（与不存在一样，不透露它在不在）：
 // 原来按 ID 就能加，GET /api/playlist 随后读回它的标题、歌手与封面
@@ -122,5 +134,21 @@ func TestAddBatchToPlaylistReportsEachTrack(t *testing.T) {
 		if code, _ := post(body); code != http.StatusBadRequest {
 			t.Errorf("items 为空或超过 %d 首应回 400，实际 %d", maxPlaylistBatch, code)
 		}
+	}
+	// 请求体超过上限：解码到一半就停，回 413（原来整个读完，再按首数回 400）
+	if code, _ := post(`{"items":[{"trackId":1,"title":"` + strings.Repeat("x", maxPlaylistBatchBody) + `"}]}`); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("请求体超过 %d 字节应回 413，实际 %d", maxPlaylistBatchBody, code)
+	}
+
+	// 查库出错后其余的歌不再逐首去查：每首都按同样的原因失败，库只查了一次
+	calls := 0
+	h.trackRepo = brokenTracks{calls: &calls}
+	code, body = post(`{"items":[{"trackId":1},{"trackId":3},{"trackId":5}]}`)
+	failed := `{"added":false,"error":"Failed to get track information"}`
+	if want := `{"results":[` + failed + `,` + failed + `,` + failed + `]}`; code != http.StatusOK || body != want {
+		t.Errorf("库出错时应回 200 与\n%s\n实际 %d：\n%s", want, code, body)
+	}
+	if calls != 1 {
+		t.Errorf("库出错后不应再逐首去查，实际查了 %d 次", calls)
 	}
 }

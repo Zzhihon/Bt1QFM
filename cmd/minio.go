@@ -70,6 +70,7 @@ var minioCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("列出文件失败: %w", err)
 		}
+		objects = files(objects)
 		// 概况总是打印；-s 加上按扩展名的统计，-r 加上目录树，两者都没给时逐个列出文件
 		out := cmd.OutOrStdout()
 		writeSummary(out, cfg.MinioBucket, minioPrefix, objects)
@@ -86,6 +87,12 @@ var minioCmd = &cobra.Command{
 		fmt.Println("\nMinIO操作完成！")
 		return nil
 	},
+}
+
+// files 去掉目录占位对象（键以 / 结尾，控制台建空目录时留下）：它们不是文件，
+// 原来被算进对象数量、按“（无扩展名）”统计，逐个列出时还占一行
+func files(objects []minio.ObjectInfo) []minio.ObjectInfo {
+	return slices.DeleteFunc(objects, func(object minio.ObjectInfo) bool { return strings.HasSuffix(object.Key, "/") })
 }
 
 func megabytes(size int64) string {
@@ -150,9 +157,6 @@ func writeTree(w io.Writer, objects []minio.ObjectInfo) {
 	for _, object := range sorted {
 		parts := strings.Split(object.Key, "/")
 		dirs, name := parts[:len(parts)-1], parts[len(parts)-1]
-		if name == "" {
-			continue // 目录占位对象（键以 / 结尾）：目录本身会随其中的对象打印，没有对象时不单独列出
-		}
 		same := 0
 		for same < len(dirs) && same < len(prev) && dirs[same] == prev[same] {
 			same++

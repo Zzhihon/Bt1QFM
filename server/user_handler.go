@@ -145,6 +145,10 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	if newEmail == current.Email {
 		newEmail = ""
 	}
+	if problem := paddedField(userField{"username", newUsername, maxUsernameLength}, userField{"email", newEmail, maxEmailLength}); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
 	taken, err := identityTaken(h.userRepo, caller.UserID, newUsername, newEmail)
 	if err != nil {
 		logger.Error("查询用户失败", logger.Int64("userID", caller.UserID), logger.ErrorField(err))

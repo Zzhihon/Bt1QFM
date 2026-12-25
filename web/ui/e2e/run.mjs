@@ -517,14 +517,16 @@ const tests = [
     },
   },
   {
-    name: '登录或注册失败：表单留在原处，显示服务端给的错误',
+    name: '登录或注册失败：表单留在原处，显示服务端给的错误；后端重启时 nginx 回的 502 页面不原样显示',
     async run({ chrome, app }) {
-      // 与后端 http.Error 一样，错误是一段文字（替身按 JSON 序列化，多一对引号，不影响断言）
+      // 与后端 http.Error 一样，错误是一段 text/plain 文字；后端重启期间 nginx 回一整页 HTML
+      let gatewayDown = false;
+      const nginx502 = '<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>';
       const page = await chrome.newPage({
         blockedUrls,
         responses: [
-          { urlPattern: '*/api/auth/login', status: 401, body: 'Invalid username/email or password' },
-          { urlPattern: '*/api/auth/register', status: 409, body: 'Username or email already exists' },
+          { urlPattern: '*/api/auth/login', status: () => (gatewayDown ? 502 : 401), contentType: () => (gatewayDown ? 'text/html' : undefined), body: () => (gatewayDown ? nginx502 : 'Invalid username/email or password\n') },
+          { urlPattern: '*/api/auth/register', status: 409, body: 'Username or email already exists\n' },
         ],
       });
       for (const [path, fields, error] of [
@@ -542,6 +544,19 @@ const tests = [
         assert(await page.evaluate(`location.pathname === '${BASE}/${path}' && document.querySelector('#${fields[0]}').value === 'e2e'`),
           `${path} 失败后应留在表单上并保留输入`);
       }
+
+      // 后端重启：nginx 回 502 的 HTML 页面，显示通用的失败文案，不把整页 HTML 当错误信息
+      gatewayDown = true;
+      await page.goto(`${app}${BASE}/login`);
+      await page.waitFor(`!!document.querySelector('#username')`, '登录表单渲染');
+      for (const id of ['username', 'password']) {
+        await page.evaluate(`document.querySelector('#${id}').focus()`);
+        await page.send('Input.insertText', { text: 'e2e' });
+      }
+      await page.evaluate(`document.querySelector('button[type="submit"]').click()`);
+      await page.waitFor(`document.body.innerText.includes('Login failed')`, '502 时显示通用的登录失败');
+      const shown = await page.evaluate(`document.body.innerText`);
+      assert(!shown.includes('502 Bad Gateway') && !shown.includes('<html>'), `502 时不应显示 nginx 的页面，实际页面文字：${shown}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
@@ -923,6 +938,7 @@ const tests = [
       assert(await page.evaluate(`${submit}.disabled && ${submit}.innerText.includes('创建中')`), '专辑请求进行中提交按钮应禁用并显示“创建中…”');
       // 请求照样完成并跳到新专辑页，这时能取消只会让人以为没建
       assert(await page.evaluate(`[...document.querySelectorAll('form button')].find((b) => b.innerText.trim() === '取消').disabled`), '专辑请求进行中“取消”应禁用');
+      assert(await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.includes('创建新专辑')).disabled`), '专辑请求进行中“创建新专辑”（收起表单）应禁用');
       await page.evaluate(`${submit}.click()`);
       await page.waitFor(`location.pathname === '${BASE}/album/9'`, '创建成功后进入新专辑页');
       await sleep(300);

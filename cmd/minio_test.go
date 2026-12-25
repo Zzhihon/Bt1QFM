@@ -20,7 +20,7 @@ func objectsWithKeys(keys ...string) []minio.ObjectInfo {
 func TestWriteTreeShowsEveryObjectUnderItsDirectory(t *testing.T) {
 	var out strings.Builder
 	// music/ 与 empty/ 是目录占位对象（键以 / 结尾）：不打印成没有名字的文件，空目录不单独列出
-	writeTree(&out, objectsWithKeys("music/b/2.mp3", "music/", "music/a.mp3", "music/b/1.mp3", "music/b.txt", "empty/"))
+	writeTree(&out, files(objectsWithKeys("music/b/2.mp3", "music/", "music/a.mp3", "music/b/1.mp3", "music/b.txt", "empty/")))
 
 	want := `
 目录结构:
@@ -36,10 +36,11 @@ func TestWriteTreeShowsEveryObjectUnderItsDirectory(t *testing.T) {
 	}
 }
 
-// 按扩展名统计时只看文件名：目录名里的点不算扩展名；多的在前，个数相同按扩展名排，输出稳定
+// 按扩展名统计时只看文件名：目录名里的点不算扩展名；多的在前，个数相同按扩展名排，输出稳定。
+// 目录占位对象 covers/ 不是文件，不算进“（无扩展名）”
 func TestWriteTypeStatsCountsFileExtensions(t *testing.T) {
 	var out strings.Builder
-	writeTypeStats(&out, objectsWithKeys("streams/1/a.ts", "streams/1/b.ts", "streams/1/playlist.m3u8", "v1.2/README", "covers/x.png"))
+	writeTypeStats(&out, files(objectsWithKeys("streams/1/a.ts", "streams/1/b.ts", "streams/1/playlist.m3u8", "v1.2/README", "covers/", "covers/x.png")))
 
 	want := `
 文件类型统计:

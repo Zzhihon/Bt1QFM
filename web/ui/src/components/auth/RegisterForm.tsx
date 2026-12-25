@@ -18,8 +18,9 @@ const RegisterForm: React.FC = () => {
     setError(null);
     setIsLoading(true);
     try {
-      // 注册成功即已登录（服务端随注册返回令牌），与登录一样进曲库页
-      await register(username, email, password, phone || undefined);
+      // 注册成功即已登录（服务端随注册返回令牌），与登录一样进曲库页。
+      // 首尾的空白去掉再交给服务端：用户名、邮箱带首尾空白会被拒绝（登录按原样找人）
+      await register(username.trim(), email.trim(), password, phone.trim() || undefined);
       navigate('/music-library');
     } catch (err: any) {
       setError(err.message || 'Registration failed. Please try again.');
@@ -42,6 +43,9 @@ const RegisterForm: React.FC = () => {
               maxLength={USER_FIELD_MAX_LENGTH.username}
               name="username"
               type="text"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}

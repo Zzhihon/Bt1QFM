@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useState, useEffect, ReactNode } from 'react';
 import { User } from '../types';
 import { getSessionToken, setSessionToken } from '../utils/authInterceptor';
+import { responseErrorMessage } from '../utils/http';
 
 interface AuthContextType {
   currentUser: User | null;
@@ -48,7 +49,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      throw new Error((await response.text()) || fallbackError);
+      throw new Error(await responseErrorMessage(response, fallbackError));
     }
     const { token, user } = await response.json();
     localStorage.setItem('currentUser', JSON.stringify(user));

@@ -178,9 +178,11 @@ const AlbumsView: React.FC = () => {
       </header>
 
       <div className="flex justify-end mb-6">
+        {/* 与表单里的“取消”一样，创建中不能收起表单：请求照样完成并跳到新专辑页 */}
         <button
           onClick={() => setShowCreateForm(!showCreateForm)}
-          className="flex items-center bg-cyber-primary text-cyber-bg-darker px-4 py-2 rounded-lg hover:bg-cyber-hover-primary transition-colors"
+          disabled={isSubmitting}
+          className="flex items-center bg-cyber-primary text-cyber-bg-darker px-4 py-2 rounded-lg hover:bg-cyber-hover-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="mr-2 h-5 w-5" /> 创建新专辑
         </button>

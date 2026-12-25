@@ -38,6 +38,10 @@ const LoginForm: React.FC = () => {
               name="username"
               type="text"
               autoComplete="username"
+              // 登录名按原样匹配：手机键盘默认把首字母变成大写，邮箱、用户名就对不上了
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
