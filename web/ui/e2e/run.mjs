@@ -1964,26 +1964,28 @@ const tests = [
     },
   },
   {
-    name: '进房时聊天记录晚到：之前收到的广播不丢，记录里已有的那条只显示一次，按时间先后排列',
+    name: '进房时聊天记录晚到：之前收到的广播不丢，记录里已有的只显示一次（广播早到、晚到都一样），按时间先后排列',
     async run({ chrome, app, wsSend, openSockets }) {
       const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
       const stored = (id, content) => ({ id, roomId: ROOM_ID, userId: 2, username: 'owner', content, messageType: 'text', createdAt: new Date().toISOString() });
-      // 服务端查记录时 stored-msg 已入库（它的广播也先到了前端），live-msg 还没有
+      // 服务端查记录时 stored-msg、late-bc 已入库（stored-msg 的广播先到了前端，late-bc 的晚于记录），live-msg 还没有
       const page = await enterRoom(chrome, app, {
-        responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, delay: 1500, body: [stored(6, 'history-only'), stored(7, 'stored-msg')] }],
+        responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, delay: 1500, body: [stored(6, 'history-only'), stored(7, 'stored-msg'), stored(8, 'late-bc')] }],
       });
       await until(() => openSockets().filter(isRoom).length === 1, '进房后连着一条房间连接');
       const shown = (text) => `document.body.textContent.split('${text}').length - 1`;
-      for (const [id, content] of [[7, 'stored-msg'], [8, 'live-msg']]) {
-        wsSend({ type: 'chat', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { id, content } });
-      }
+      const broadcast = (id, content) => wsSend({ type: 'chat', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { id, content } });
+      broadcast(7, 'stored-msg');
+      broadcast(9, 'live-msg');
       await page.waitFor(`${shown('live-msg')} === 1`, '记录回来之前显示广播');
       await page.waitFor(`${shown('history-only')} === 1`, '聊天记录回来');
-      await sleep(200);
-      const counts = await page.evaluate(`[${['history-only', 'stored-msg', 'live-msg'].map(shown).join(', ')}]`);
-      assert(counts.join() === '1,1,1', `每条应只显示一次（history-only、stored-msg、live-msg），实际 ${counts.join()}`);
-      const order = await page.evaluate(`['history-only', 'stored-msg', 'live-msg'].map((t) => document.body.textContent.indexOf(t))`);
-      assert(order[0] < order[1] && order[1] < order[2], `应按时间先后排列，实际位置 ${order.join()}`);
+      broadcast(8, 'late-bc');
+      await sleep(300);
+      const texts = ['history-only', 'stored-msg', 'late-bc', 'live-msg'];
+      const counts = await page.evaluate(`[${texts.map(shown).join(', ')}]`);
+      assert(counts.join() === '1,1,1,1', `每条应只显示一次（${texts.join('、')}），实际 ${counts.join()}`);
+      const order = await page.evaluate(`${JSON.stringify(texts)}.map((t) => document.body.textContent.indexOf(t))`);
+      assert(order.every((at, i) => i === 0 || order[i - 1] < at), `应按时间先后排列，实际位置 ${order.join()}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

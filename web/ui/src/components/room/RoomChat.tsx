@@ -89,7 +89,9 @@ const RoomChat: React.FC = () => {
   // 同一账号在另一个标签页发的也被滤掉
   useEffect(() => {
     const handleRoomMessage = (event: CustomEvent<ChatMessage>) => {
-      setMessages((prev) => [...prev, event.detail]);
+      const message = event.detail;
+      // 广播晚于取回的记录到达时，记录里已经有它：按 id 去重
+      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
     };
 
     window.addEventListener('room-chat-message', handleRoomMessage as EventListener);

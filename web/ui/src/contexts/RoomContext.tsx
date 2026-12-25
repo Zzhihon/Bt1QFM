@@ -121,6 +121,11 @@ function applyMemberEvent(members: RoomMemberOnline[], message: RoomWSMessage): 
   }
 }
 
+// 旧版后端的聊天广播不带记录里的 id（后端上线后删掉）：给一个不会与记录里的 id（正数）相撞、彼此也不重复的负数。
+// 原来用毫秒时间戳，同一毫秒的两条 id 相同
+let lastUnsavedId = 0;
+const unsavedMessageId = () => --lastUnsavedId;
+
 export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser, authToken } = useAuth();
   const { addToast } = useToast();
@@ -312,10 +317,10 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       case 'chat':
         // 聊天消息 - 通过自定义事件分发给 RoomChat 组件
         if (message.userId && message.username && message.data) {
-          // id 是聊天记录里的消息 id（RoomChat 据此与取回的记录去重）；旧版后端的广播没有，退回时间戳
+          // id 是聊天记录里的消息 id（RoomChat 据此与取回的记录去重）
           const chatData = message.data as { id?: number; content: string };
           const chatMessage = {
-            id: chatData.id ?? message.timestamp,
+            id: chatData.id ?? unsavedMessageId(),
             userId: message.userId,
             username: message.username,
             content: chatData.content,
@@ -358,7 +363,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           // 歌曲卡片原样交给 RoomChat：与聊天记录里的同一形状（服务端 model.SongCard）
           const searchData = message.data as { id?: number; query: string; songs?: SongCardData[] };
           const chatMessage = {
-            id: searchData.id ?? (message.timestamp || Date.now()),
+            id: searchData.id ?? unsavedMessageId(),
             userId: message.userId,
             username: message.username,
             content: `搜索「${searchData.query}」的结果：`,

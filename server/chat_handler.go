@@ -215,7 +215,7 @@ func readChatRequests(conn *websocket.Conn, out *chatConn, userID int64, request
 		}
 		requests <- req
 		// 主循环取消上一次回复、等它退出期间这里阻塞着，pong 没人处理；读超时从交出去之后重新算，
-		// 否则那次回复正处在搜歌这类取消不掉的阶段时，下一次读会因为超时直接失败、断开连接
+		// 否则那次回复正处在存聊天记录这类不看 ctx 的阶段时，下一次读会因为超时直接失败、断开连接
 		conn.SetReadDeadline(time.Now().Add(pongWait))
 	}
 }
