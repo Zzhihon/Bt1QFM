@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { Track } from '../../types';
@@ -136,8 +136,12 @@ const MusicLibraryView: React.FC = () => {
   } = usePlayer();
 
   const [tracks, setTracks] = useState<Track[]>([]);
+  // 首次加载：期间显示加载页，失败时显示错误页。之后的重取（删歌、上传、切换专辑歌曲）保留原列表：
+  // 原来每次重取都把整个网格换成加载页，滚动位置跳回顶部、卡片全部重新挂载；重取失败也整页换成错误页
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 最近一次重取的序号：先发的请求后回来时丢掉它的结果（快速切换“显示专辑歌曲”时）
+  const fetchSeq = useRef(0);
 
   // Upload form state
   const [showUploadForm, setShowUploadForm] = useState(false);
@@ -167,8 +171,8 @@ const MusicLibraryView: React.FC = () => {
       setTracks([]);
       return;
     }
-    setIsLoading(true);
-    setError(null);
+    const seq = ++fetchSeq.current;
+    const firstLoad = isLoading;
     try {
       // 添加includeAlbum参数
       const url = `/api/tracks?includeAlbum=${includeAlbumTracks}`;
@@ -194,14 +198,19 @@ const MusicLibraryView: React.FC = () => {
         ...track,
         coverArtPath: track.coverArtPath === "" ? undefined : track.coverArtPath,
       }));
+      if (seq !== fetchSeq.current) return;
       setTracks(fetchedTracks);
-
+      setError(null);
     } catch (err: any) {
+      if (seq !== fetchSeq.current) return;
       console.error("Failed to fetch tracks:", err);
-      setError(err.message || 'Failed to load tracks. Please try again later.');
-      setTracks([]);
+      if (firstLoad) {
+        setError(err.message || 'Failed to load tracks. Please try again later.');
+      } else {
+        addToast({ type: 'error', message: '刷新曲库失败，列表可能不是最新的', duration: 3000 });
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === fetchSeq.current) setIsLoading(false);
     }
   };
 

@@ -630,6 +630,54 @@ const tests = [
     },
   },
   {
+    name: '曲库在底部删一首：重取期间保留原列表，不换成加载页，滚动位置不跳回顶部；重取失败时提示，列表留着',
+    async run({ chrome, app }) {
+      const deleted = new Set();
+      let refetchFails = false;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{
+          urlPattern: '*/api/tracks*',
+          delay: (url, method) => (method === 'GET' && deleted.size > 0 ? 500 : 0), // 删歌后的重取慢一些
+          status: (url, method) => (method === 'GET' && refetchFails ? 500 : 200),
+          body: (url, method) => {
+            if (method === 'DELETE') {
+              deleted.add(Number(url.pathname.split('/').pop()));
+              return {};
+            }
+            return Array.from({ length: 300 }, (_, i) => ({ id: 100 + i, title: `scroll-${i}`, artist: 'e2e', source: 'local' })).filter(({ id }) => !deleted.has(id));
+          },
+        }],
+        initScript: loggedIn('') + 'window.confirm = () => true;',
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('scroll-299')`, '曲库渲染');
+      // 记下加载页是否出现过
+      await page.evaluate(`window.__loadingShown = false; new MutationObserver(() => {
+        if (document.body.innerText.includes('Loading music library')) window.__loadingShown = true;
+      }).observe(document.body, { childList: true, subtree: true })`);
+      const deleteButton = (title) => `[...document.querySelectorAll('h3')].find((h) => h.innerText === ${JSON.stringify(title)}).closest('div.rounded-lg').querySelector('button[title="删除"]')`;
+      for (const [title, fails] of [['scroll-290', false], ['scroll-280', true]]) {
+        refetchFails = fails;
+        await page.evaluate(`${deleteButton(title)}.scrollIntoView({ block: 'center' })`);
+        await sleep(200);
+        const before = await page.evaluate(`window.scrollY`);
+        assert(before > 2000, `应已滚到曲库底部，实际 scrollY=${before}`);
+        await page.evaluate(`${deleteButton(title)}.click()`);
+        await page.waitFor(`document.body.innerText.includes('歌曲已删除')`, `${title} 删除成功`);
+        if (fails) await page.waitFor(`document.body.innerText.includes('刷新曲库失败')`, '重取失败时提示');
+        else await page.waitFor(`![...document.querySelectorAll('h3')].some((h) => h.innerText === ${JSON.stringify(title)})`, `${title} 从列表消失`, 5000);
+        await sleep(700);
+        const after = await page.evaluate(`window.scrollY`);
+        assert(!(await page.evaluate(`window.__loadingShown`)), `${title}：重取期间不应换成加载页`);
+        assert(Math.abs(after - before) < 600, `${title}：滚动位置应留在原处，${before} → ${after}`);
+        assert(await page.evaluate(`document.body.innerText.includes('scroll-299')`), `${title}：列表应还在`);
+      }
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '曲库批量删除：服务端回 404 的歌（别的标签页刚删过）算已删除，不报失败；逐首发出删除请求',
     async run({ chrome, app }) {
       const tracks = [1, 2, 3].map((id) => ({ id, title: `lib-${id}`, artist: 'e2e', source: 'local' }));

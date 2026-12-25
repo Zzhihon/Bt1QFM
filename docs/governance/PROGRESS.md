@@ -6130,3 +6130,25 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - 新用例 FAIL：“等待超时：文件传完后显示服务端处理中”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 124/124。第一次 web-check 被约定检查拦下：`PostFormOptions` 导出了却没人导入，去掉 `export` 后通过。
+
+## 批次 201：曲库重取时保留原列表，不再整页换成加载页（T-WEB-99）（2026-12-25）
+
+**问题**：曲库页删一首或上传成功后都会重取曲目，`fetchTracks` 每次都把 `isLoading` 置真，“Loading music library...” 替换掉整个网格。300 首的曲库在底部删一首，页面高度塌下来，滚动位置被浏览器夹回顶部，所有卡片重新挂载。重取失败时还 `setTracks([])`，列表换成错误页。
+
+**改法**（`web/ui/src/components/views/MusicLibraryView.tsx`）：
+- 只有首次加载显示加载页与错误页。之后的重取保留原列表，失败时提示“刷新曲库失败，列表可能不是最新的”，列表留着。
+- `fetchSeq` 给每次重取编号，过期的响应（成功或失败）直接丢弃，`isLoading` 只由最新一次请求复位。
+
+**测试**：新增 e2e“曲库在底部删一首：重取期间保留原列表…”。300 首，删除后的重取延迟 500 ms，用 MutationObserver 记录加载页是否出现过。删两次：
+- 删 scroll-290，重取成功；
+- 删 scroll-280，重取回 500，等到“刷新曲库失败”提示。
+
+每次都断言：加载页没出现过，滚动位置移动不到 600 px，列表里仍有 scroll-299。
+
+**复跑**：换回上一版 `MusicLibraryView.tsx`，新用例 FAIL：“scroll-290：重取期间不应换成加载页”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 125/125。
+
+**任务池**：批次 200 之后的前后端扫描各报 10 条，写进 TASKS：
+- 前端：T-WEB-99（本批）、T-WEB-100–106（TODO）、T-WEB-D3（听歌模式下在别的页面点歌，待产品决定）、T-SEC-D7（WebSocket 查询参数里的 JWT，先核对 nginx 日志格式）。
+- 后端：T-SEC-19–23、T-ROOM-18、T-ROOM-19、T-API-07、T-AUD-08、T-DEAD-09、T-TOOL-11。T-SEC-19、T-SEC-23、T-ROOM-18、T-AUD-08 已核对代码，其余是扫描时追代码得出的，动手前再核实。
