@@ -238,6 +238,24 @@ const tests = [
     },
   },
   {
+    name: '登出后打开的登录页（还留着上一位用户的播放状态）不下载 hls.js、不预缓冲他的歌',
+    async run({ chrome, app }) {
+      const track = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 7, duration: 0, playMode: 'sequential', playlist: [track] };
+      // 登出只清登录态，playerState 留在 localStorage 里
+      const page = await chrome.newPage({ blockedUrls, initScript: `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` });
+      await page.goto(`${app}${BASE}/login`);
+      await page.waitFor(`document.body.innerText.includes('Login to 1QFM')`, '登录表单渲染');
+      await sleep(500);
+      const streams = page.requests.filter((r) => r.url.includes('/streams/')).map((r) => r.url);
+      assert(streams.length === 0, `登录页不应请求上一位用户的歌：${streams.join(', ')}`);
+      const hls = await scriptsContainingHls(page.scripts().filter((u) => u.startsWith(app)));
+      assert(hls.length === 0, `登录页加载的脚本里含有 hls.js：${hls.join(', ')}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '懒加载路由按需拉取视图代码并渲染',
     async run({ chrome, app }) {
       const page = await chrome.newPage({ blockedUrls, initScript: loggedIn() });

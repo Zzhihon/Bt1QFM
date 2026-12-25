@@ -5977,3 +5977,19 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、test -race、deadcode、archtest）。
 
 **防回归**：archtest 新增 `TestOutboundHTTPCarriesContext`。生产代码不许引用 `http.NewRequest`、`http.Get`、`http.Head`、`http.Post`、`http.PostForm`，测试与 `internal/test*` 除外。`http.Client` 的同名方法要类型信息才认得出，没有查；生产代码目前没有用到。把 `getJSON` 临时改回 `http.NewRequest`，这条测试 FAIL 并指出 `core/netease/client.go:54`。
+
+## 批次 194：登出后的登录页不再加载上一位用户的歌（T-PERF-17）（2026-12-25）
+
+**问题**：`PlayerProvider` 挂载时只要有保存的 `playerState`，就 `hlsAttachment.attach`，不看是否登录。登出只清登录态，`playerState` 留在 localStorage。之后打开的登录页（401 跳转、刷新）照样下载 hls.js（约 523 kB）、请求上一位用户那首歌的 `playlist.m3u8` 与 5 个分片。T-WEB-06 要的“登录页不加载 hls”在这条最常见的路径上没做到。
+
+**改法**：把挂载时的恢复拆成两个 effect。
+- 音量、静音照旧在挂载时设置。
+- 挂音源改为等 `AuthContext` 读出登录态（`isLoading` 为假）后运行一次（`restoredRef`），没登录就不挂。登录态在 `AuthProvider` 的 effect 里才读出，首次渲染时总是未登录，所以不能只看挂载时的 `currentUser`。
+- 没登录时没挂上的歌，登录后点播放由 `resumeTrack` 的 `HAVE_NOTHING` 分支按显示的歌与进度加载。已有 e2e“刷新后音源没挂上……点播放重新加载这首歌”覆盖这条路径。
+- 代价：这种情况下第一次播放没有预缓冲。登录状态下刷新照旧预缓冲。
+
+**测试**：新增 e2e“登出后打开的登录页不下载 hls.js、不预缓冲他的歌”。只留 `playerState`、不留登录态，打开登录页；断言没有 `/streams/` 请求，加载的脚本里也没有 hls.js。
+
+**复跑**：换回上一版 `PlayerContext.tsx`，FAIL：登录页请求了 `/streams/3/playlist.m3u8` 与 5 个分片。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 119/119。

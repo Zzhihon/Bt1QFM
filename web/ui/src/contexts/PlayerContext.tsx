@@ -272,7 +272,7 @@ function loadSavedPlayer(): { state: PlayerState; progress: PlayerProgress } {
 }
 
 export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { currentUser } = useAuth();
+  const { currentUser, isLoading: authLoading } = useAuth();
   const { addToast } = useToast();
   // 整个应用只有这一个播放元素，生命周期与 Provider 相同。它不挂进 DOM（脱离文档的 <audio> 照常播放），
   // 因此不会被 React 的 ref 挂载/卸载替换或置空。
@@ -357,16 +357,22 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [playerState.isPlaying, persistPlayer]);
 
   
-  // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）；只在挂载时运行一次
   useEffect(() => {
-    const audio = audioRef.current;
     audio.volume = playerState.volume;
     audio.muted = playerState.muted;
+  }, []);
 
-    const url = playerState.currentTrack && trackStreamUrl(playerState.currentTrack);
+  // 刷新页面后恢复上次的歌曲与进度（只挂音源，不自动播放）：启动时读出登录态后运行一次。
+  // 没登录时不挂（登出后打开的登录页）：原来照样下载 hls.js（约 523 kB）、预缓冲上一位用户的歌。
+  // 之后登录再点播放，元素上没有媒体数据，resumeTrack 按显示的歌与进度加载
+  const restoredRef = React.useRef(false);
+  useEffect(() => {
+    if (authLoading || restoredRef.current) return;
+    restoredRef.current = true;
+    const url = currentUser && playerState.currentTrack && trackStreamUrl(playerState.currentTrack);
     if (!url) return;
     hlsAttachment.attach(audio, url, progress.get().currentTime).catch((error) => console.warn('恢复播放失败:', error));
-  }, []);
+  }, [authLoading, currentUser]);
   
   // 补全缺封面或歌手的网易云歌曲：后端的歌单接口不返回网易云歌曲的封面，房间歌单、搜索结果也可能不带。
   // 详情按 ID 去重缓存、一次批量请求（utils/songMeta）；查不到的歌保持原样
