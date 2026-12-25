@@ -151,26 +151,7 @@ func Start() {
 	roomHandler := NewRoomHandler(roomManager, userRepo)
 	logger.Info("房间系统初始化完成")
 
-	// 使用 gorilla/mux 创建路由器
-	router := mux.NewRouter()
-
-	// 添加 CORS 中间件
-	router.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
-			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
-			w.Header().Set("Access-Control-Max-Age", "86400") // 24 hours
-
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
-	})
+	router := newRouter()
 
 	// 网易云音乐相关的API端点
 	router.HandleFunc("/api/netease/search", neteaseHandler.search).Methods(http.MethodGet)
@@ -230,9 +211,7 @@ func Start() {
 	uploadsFileServer := http.FileServer(http.Dir(cfg.UploadDir))
 	router.PathPrefix("/uploads/").Handler(http.StripPrefix("/uploads/", uploadsFileServer))
 
-	// Frontend UI serving
-	uiFileServer := http.FileServer(http.Dir(cfg.WebAppDir))
-	router.PathPrefix("/").Handler(uiFileServer)
+	addFallback(router) // 必须是最后一条路由
 
 	server.Handler = router
 
@@ -244,7 +223,6 @@ func Start() {
 	go func() {
 		logger.Info("🚀 Bt1QFM 服务器启动中...",
 			logger.String("port", "8080"),
-			logger.String("ui_url", "http://localhost:8080/"),
 			logger.String("api_base", "http://localhost:8080/api/"),
 			logger.String("announcements_api", "http://localhost:8080/api/announcements"),
 			logger.String("upload_url", "http://localhost:8080/api/upload"),
@@ -275,6 +253,40 @@ func Start() {
 	}
 
 	logger.Info("服务器已停止")
+}
+
+// newRouter 建路由器并装上 CORS 中间件。gorilla/mux 只给匹配到的路由套中间件：
+// 路由都注册完后要调用 addFallback，OPTIONS 预检才都能经过中间件
+func newRouter() *mux.Router {
+	router := mux.NewRouter()
+	router.Use(cors)
+	return router
+}
+
+// cors 允许任意源访问，OPTIONS 预检直接回 200
+func cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range")
+		w.Header().Set("Access-Control-Max-Age", "86400") // 24 hours
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// addFallback 注册最后一条路由：没有路由接的请求回 404。
+// 它也是 OPTIONS 预检的落脚点：API 路由大多限定了方法，预检对不上方法，落到这里才经过 CORS 中间件拿到 200；
+// 没有它，预检回 405、不带 CORS 头。
+// 原来这里是指向 web/ui 源码目录的文件服务：生产镜像里没有这个目录（一律 404），本地开发时带目录列表暴露 src/、node_modules/
+func addFallback(router *mux.Router) {
+	router.PathPrefix("/").Handler(http.NotFoundHandler())
 }
 
 func ensureDirExists(path string) {

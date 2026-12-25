@@ -6497,3 +6497,26 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - 本机 `make go-check` 退出码 0。
 
 这一批是删除与合并，行为不变（区域此前由 minio-go 按桶位置自动探测，所以对 MinIO 看不出差别），没有新增会在旧代码上失败的测试。
+
+## 批次 219：兜底路由不再发出 web/ui 源码目录，只负责 404 与 OPTIONS 预检（T-DEAD-09）（2026-12-25）
+
+**问题**：`Start()` 最后一条路由是 `http.FileServer(http.Dir(cfg.WebAppDir))`，`WebAppDir` 固定为相对路径 `web/ui`。
+- 生产镜像里没有这个目录，一律 404。
+- 本地在仓库根目录 `go run .` 时，它带目录列表发出 `web/ui` 的源码、`node_modules/` 与可能存在的 `.env*`。服务监听所有网卡，局域网也能访问。
+- 它又不能直接删。核对 gorilla/mux v1.8.1 的源码：`Router.Match` 只在匹配到路由、且 `MatchErr == nil` 时套中间件。API 路由大多用 `.Methods(...)` 限定方法，OPTIONS 预检对不上方法，记为 `ErrMethodMismatch` 后继续往下找。落到不限方法的兜底路由时，`Route.Match` 清掉这个错误，CORS 中间件才应答 200。没有兜底路由时，预检回 405、不带 CORS 头。
+
+**改法**：
+- CORS 中间件从 `Start()` 里的匿名函数抽成 `cors`，与 `newRouter()` 一起建路由器。
+- 兜底路由抽成 `addFallback(router)`，处理函数改为 `http.NotFoundHandler()`，注释写明它为什么必须是最后一条路由。
+- 删掉 `config.WebAppDir` 与启动日志里的 `ui_url`（这个地址从来打不开应用：浏览器跑不了 `src/main.tsx`）。
+
+**测试**：新增 `server/router_test.go` 的 `TestFallbackAnswersPreflightAndServesNoFiles`。在临时目录下建 `web/ui/src/main.tsx` 并 `t.Chdir` 过去，用 `newRouter` 加一条限定 GET 的路由，再调 `addFallback`。断言：
+- OPTIONS 回 200 且带 `Access-Control-Allow-Origin: *`；
+- GET 交给注册的路由；
+- `/`、`/src/`、`/src/main.tsx` 都回 404。
+
+**复跑**：把 `addFallback` 换回 `http.FileServer(http.Dir("web/ui"))`，FAIL：`/` 与 `/src/` 回 200 目录列表，`/src/main.tsx` 回 200 源码。
+
+**验证**：本机 `make go-check` 退出码 0。
+
+**发现**：README 写的 `/health`、`/health/db`、`/health/redis` 没有路由，记为 T-API-08。

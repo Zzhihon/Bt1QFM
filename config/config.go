@@ -20,7 +20,6 @@ type Config struct {
 	LogLevel       string
 	FFmpegPath     string
 	StaticDir      string // 本地临时文件的根目录：转码中与刚转完的 HLS 流在 <StaticDir>/transcode 下；/static/ 由 MinIO 提供，不读这里
-	WebAppDir      string // Path to the web application's UI files
 	DBHost         string
 	DBPort         string
 	DBUser         string
@@ -105,7 +104,6 @@ func Load() *Config {
 		LogLevel:       getEnv("LOG_LEVEL", "info"),
 		FFmpegPath:     ffmpegPath,
 		StaticDir:      staticBase,
-		WebAppDir:      filepath.Join("web", "ui"),
 		DBHost:         getEnv("DB_HOST", "127.0.0.1"), // Default to localhost if not set
 		DBPort:         getEnv("DB_PORT", "3306"),      // Default to standard MySQL port
 		DBUser:         getEnv("DB_USER", "root"),
