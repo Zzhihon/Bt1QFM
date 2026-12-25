@@ -329,6 +329,31 @@ const tests = [
     },
   },
   {
+    name: '聊天助手断线后等重连时点发送：提示还没连上、输入留着，不把发不出去的消息加进列表；连上时不弹提示',
+    async run({ chrome, app, wsMessages, openSockets, closeSockets }) {
+      const page = await openChat(chrome, app, openSockets);
+      const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
+      await page.waitFor(`!!${input} && !!document.querySelector('[title="已连接"]')`, '连上聊天助手');
+      await sleep(300);
+      assert(!(await page.evaluate(`document.body.innerText.includes('已连接到聊天助手')`)), '连上时不应弹提示（圆点已显示连接状态）');
+
+      // 断线：3 秒后才重连，这期间点发送
+      closeSockets(isChat, { abrupt: true });
+      await page.waitFor(`!!document.querySelector('[title="未连接"]')`, '显示未连接');
+      const sentBefore = wsMessages.filter((m) => isChat(m.path)).length;
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: '断线时的消息-e2e' });
+      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+      await page.waitFor(`document.body.innerText.includes('还没连上聊天助手')`, '提示还没连上');
+      assert(await page.evaluate(`${input}.value === '断线时的消息-e2e' && !${input}.disabled`), '输入应留着、输入框可用');
+      const listed = await page.evaluate(`[...document.querySelectorAll('p, div')].some((el) => el.children.length === 0 && el.innerText === '断线时的消息-e2e')`);
+      assert(!listed, '发不出去的消息不应加进列表');
+      assert(wsMessages.filter((m) => isChat(m.path)).length === sentBefore, '断线时不应发出消息');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '聊天助手回复途中断线：提示这条回复没收完，输入框恢复可用，半截回复不留在界面上',
     async run({ chrome, app, wsSend, openSockets, closeSockets }) {
       const page = await openChat(chrome, app, openSockets);

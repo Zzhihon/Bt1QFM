@@ -5896,3 +5896,26 @@ basename 的取值与原来相同（`/1qfm`），由已有的 e2e 全部在 `/1q
 **复跑**：换回上一版两个文件，FAIL 在“专辑里的歌带‘移出专辑’按钮”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 116/116。
+
+## 批次 191：聊天助手没连上时点发送（T-WEB-95）（2026-12-25）
+
+**问题**（批次 184 之后的前端扫描，e2e 复现了第一条）：
+- **断线后 3 秒内点发送，什么也不发生**：`onclose` 把 `wsRef` 置空，3 秒后才重连；`handleSendMessage` 开头 `!wsRef.current` 直接返回。输入框留着文字、没有任何提示。
+- **连接中（CONNECTING）时点发送，留下一条没发出去的消息**：先把消息加进列表、清空输入框，然后才提示“连接已断开”。
+- **每次连上都弹“已连接到聊天助手”**：进页面、每次重连都弹，输入框旁的圆点已经显示连接状态。
+
+**改法**：
+- `handleSendMessage` 在改任何状态之前统一判断 `!ws || ws.readyState !== WebSocket.OPEN`：提示“还没连上聊天助手，请稍后再发”，输入留着，不加进列表。
+- 之后的发送不再分支，`finishReply` 也不再是它的依赖。
+- 连上时不再弹提示。
+
+**测试**：新增 e2e“聊天助手断线后等重连时点发送”：
+- 连上时不弹提示；
+- 断线后、重连前点发送，提示还没连上，输入留着、输入框可用；
+- 列表里没有这条，也没有经 WebSocket 发出。
+
+**复跑**：换回上一版 `ChatChannel.tsx`：
+- 原样复跑，FAIL 在“连上时不应弹提示”。
+- 再临时去掉这条断言复跑，FAIL 在“等待超时：提示还没连上”（点发送什么也没发生）。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 117/117。

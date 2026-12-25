@@ -99,15 +99,11 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     const ws = new WebSocket(wsUrl(`/ws/chat?token=${authToken}`));
     wsRef.current = ws;
 
+    // 连上不弹提示：输入框旁的圆点已经显示连接状态，原来每次进页面、每次重连都弹一次“已连接到聊天助手”
     ws.onopen = () => {
       console.log('WebSocket connected');
       isConnectingRef.current = false;
       setIsConnected(true);
-      addToast({
-        type: 'success',
-        message: '已连接到聊天助手',
-        duration: 2000,
-      });
     };
 
     ws.onmessage = (event) => {
@@ -222,7 +218,14 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
 
   // 发送消息
   const handleSendMessage = useCallback(async () => {
-    if (!inputValue.trim() || !wsRef.current || isLoading) return;
+    if (!inputValue.trim() || isLoading) return;
+    // 没连上（断线后等重连的 3 秒里 wsRef 为空，或正在连接）：提示并留着输入，不把发不出去的消息加进列表。
+    // 原来 wsRef 为空时点发送什么也不发生；正在连接时先加进列表、清空输入框，才提示连接已断开
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      addToast({ type: 'error', message: '还没连上聊天助手，请稍后再发', duration: 3000 });
+      return;
+    }
 
     const content = inputValue.trim();
     setInputValue('');
@@ -240,19 +243,8 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
       createdAt: new Date().toISOString(),
     };
     setMessages(prev => [...prev, userMessage]);
-
-    // 通过WebSocket发送消息
-    if (wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ content }));
-    } else {
-      addToast({
-        type: 'error',
-        message: '连接已断开，请稍后重试',
-        duration: 3000,
-      });
-      finishReply();
-    }
-  }, [inputValue, isLoading, addToast, finishReply]);
+    ws.send(JSON.stringify({ content }));
+  }, [inputValue, isLoading, addToast]);
 
   // 重试：服务端取消还没回完的那次，重新回答刚才那条消息（不再存一份）；那次已经回完时什么也不做
   const handleRetry = useCallback(() => {
