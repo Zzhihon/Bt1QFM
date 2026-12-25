@@ -1338,6 +1338,33 @@ const tests = [
     },
   },
   {
+    name: '公告管理：保存途中点遮罩或“取消”关不掉弹窗，失败原因仍显示在弹窗里',
+    async run({ chrome, app }) {
+      const page = await openAnnouncementManager(chrome, app, [{
+        urlPattern: '*/api/announcements',
+        delay: (_url, method) => (method === 'POST' ? 1500 : 0),
+        body: (_url, method) => (method === 'POST' ? { success: false, message: '请求参数错误' } : { success: true, data: [] }),
+        status: (_url, method) => (method === 'POST' ? 400 : 200),
+      }]);
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '发布公告').click()`);
+      await page.waitFor(`!!${announcementDialog('发布新公告')}`, '弹窗打开');
+      const dialog = announcementDialog('发布新公告');
+      for (const [selector, text] of [['input[placeholder="请输入公告标题"]', '标题-e2e'], ['input[placeholder="例如: 1.2.0"]', '2.0'], ['textarea', '内容-e2e']]) {
+        await page.evaluate(`${dialog}.querySelector(${JSON.stringify(selector)}).focus()`);
+        await page.send('Input.insertText', { text });
+      }
+      await page.evaluate(`${dialogButton('发布新公告', '发布公告')}.click()`);
+      await page.waitFor(`!!${dialogButton('发布新公告', '发布中...')}`, '保存中');
+      await page.evaluate(`${dialog}.click()`); // 点遮罩
+      assert(await page.evaluate(`!!${dialog}`), '保存途中点遮罩不应关掉弹窗');
+      await page.evaluate(`${dialogButton('发布新公告', '取消')}.click()`);
+      assert(await page.evaluate(`!!${dialog}`), '保存途中点“取消”不应关掉弹窗');
+      await page.waitFor(`${dialog}?.innerText.includes('请求参数错误')`, '弹窗里显示失败原因', 8000);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '公告管理：编辑公告改标题后点“更新公告”，PUT 带上改过的标题与原来的其他内容，弹窗关掉并提示更新成功',
     async run({ chrome, app }) {
       const a1 = { id: 'a1', title: '旧标题-e2e', content: '原来的内容', version: '1.0', type: 'warning', isRead: false, createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' };

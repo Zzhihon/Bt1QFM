@@ -98,7 +98,8 @@ const AnnouncementDialog: React.FC<AnnouncementDialogProps> = ({ editing, form, 
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-cyber-secondary hover:text-cyber-text transition-colors"
+              disabled={saving}
+              className="px-4 py-2 text-cyber-secondary hover:text-cyber-text transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               取消
             </button>
@@ -244,8 +245,10 @@ const AnnouncementManageView: React.FC = () => {
     setSuccess(null);
   };
 
-  // 编辑时表单里是那条公告的内容，关掉就清空；发布新公告的草稿留着，下次打开接着写
+  // 编辑时表单里是那条公告的内容，关掉就清空；发布新公告的草稿留着，下次打开接着写。
+  // 保存途中不能关：关掉后失败原因无处显示，保存成功时的收尾还会关掉、清空随后打开的弹窗
   const closeDialog = () => {
+    if (saving) return;
     if (dialog?.editing) setForm(emptyForm);
     setDialog(null);
     setFormError(null);
