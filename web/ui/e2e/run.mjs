@@ -1776,6 +1776,43 @@ const tests = [
     },
   },
   {
+    name: '收藏页打开 300 首的歌单时暂停：歌单里的行不随播放状态重渲染',
+    async run({ chrome, app }) {
+      const songs = Array.from({ length: 300 }, (_, i) => ({ id: 1000 + i, name: `fav-${i}`, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] }));
+      const summary = { id: 78, name: '大歌单-e2e', coverImgUrl: '', playCount: 0, description: '', trackCount: songs.length, updateTime: 0 };
+      const track = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 2, duration: 0, playMode: 'sequential', playlist: [track] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: { ...user, neteaseUID: '123' } } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
+          { urlPattern: '*/api/netease/playlist/detail*', body: { success: true, data: { playlist: { ...summary, createTime: 0, creator: { nickname: 'e2e' }, tracks: songs } } } },
+          { urlPattern: '*/api/netease/song/details*', body: { data: [] } },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
+        ],
+        initScript: countRenders + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/collections`);
+      const card = `[...document.querySelectorAll('div.cursor-pointer')].find((el) => el.innerText.includes('大歌单-e2e'))`;
+      await page.waitFor(`!!${card}`, '显示收藏的歌单');
+      await page.evaluate(`${card}.click()`);
+      await page.waitFor(`document.body.innerText.includes('fav-299') && ${storedPlayer}?.duration > 19`, '300 首都列出、恢复的音源就绪');
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      await page.waitFor(`${storedPlayer}?.isPlaying`, '开始播放');
+      await sleep(500);
+      const before = await page.evaluate(`window.__renders.components`);
+      await page.evaluate(`document.querySelector('button[aria-label="暂停"]').click()`);
+      await page.waitFor(`!${storedPlayer}?.isPlaying`, '暂停');
+      await sleep(300);
+      const rendered = (await page.evaluate(`window.__renders.components`)) - before;
+      // 行写在收藏页的 map 里时，暂停一次渲染 3682 个组件（每行约 12 个）；现在约 80 个
+      assert(rendered < 150, `暂停一次渲染了 ${rendered} 个组件，歌单里的行在随播放状态重渲染`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '歌词页按播放器的进度高亮；进度至多每秒保存一次，暂停后跳转立即保存',
     async run({ chrome, app }) {
       const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', position: 0 };

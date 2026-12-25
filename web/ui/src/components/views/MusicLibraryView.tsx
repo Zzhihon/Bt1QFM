@@ -222,9 +222,7 @@ const MusicLibraryView: React.FC = () => {
     refreshPlaylist();
   }, [addToast, fetchTracks, refreshPlaylist]);
 
-  // 交给 memo 卡片的回调：身份不变，调用时执行最新的（这几个处理函数每次渲染都换身份）
-  const toggleChecked = useStableCallback(selection.toggleSelected);
-  const openAddMenu = useStableCallback(selection.openAddMenu);
+  // 交给 memo 卡片的删除回调：身份不变，调用时执行最新的 handleDeleteTrack（它随 fetchTracks、refreshPlaylist 每次渲染都换身份）
   const deleteOne = useStableCallback(handleDeleteTrack);
 
   // 批量删除歌曲
@@ -388,8 +386,8 @@ const MusicLibraryView: React.FC = () => {
               isSelectMode={isSelectMode}
               isChecked={selection.isSelected(track)}
               onPlay={playOrToggle}
-              onToggleChecked={toggleChecked}
-              onAdd={openAddMenu}
+              onToggleChecked={selection.toggleSelected}
+              onAdd={selection.openAddMenu}
               onDelete={deleteOne}
             />
           );

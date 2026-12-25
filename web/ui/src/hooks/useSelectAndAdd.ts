@@ -3,6 +3,7 @@ import type { Track } from '../types';
 import { usePlayer } from '../contexts/PlayerContext';
 import { useRoom } from '../contexts/RoomContext';
 import { useToast } from '../contexts/ToastContext';
+import { useStableCallback } from './useStableCallback';
 
 type ItemId = string | number;
 
@@ -39,7 +40,8 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
 
   const toggleSelectMode = () => (isSelectMode ? exitSelectMode() : setIsSelectMode(true));
 
-  const toggleSelected = (item: T) => {
+  // toggleSelected、openAddMenu 身份不变：列表行是 memo 组件，可以直接交给它们
+  const toggleSelected = useStableCallback((item: T) => {
     const id = idOf(item);
     setSelectedIds(prev => {
       const next = new Set(prev);
@@ -47,14 +49,14 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
       else next.add(id);
       return next;
     });
-  };
+  });
 
   const toggleSelectAll = () => setSelectedIds(allSelected ? new Set() : new Set(items.map(idOf)));
 
-  const openAddMenu = (e: React.MouseEvent<HTMLElement>, item: T) => {
+  const openAddMenu = useCallback((e: React.MouseEvent<HTMLElement>, item: T) => {
     e.stopPropagation();
     setMenu({ anchor: e.currentTarget, single: item });
-  };
+  }, []);
 
   const openBatchAddMenu = (e: React.MouseEvent<HTMLElement>) => {
     e.stopPropagation();

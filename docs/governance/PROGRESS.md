@@ -6064,3 +6064,17 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `RoomChat.tsx`，FAIL：“实际 1,1,2,1”（晚到的那条显示两次）。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 121/121。`server/chat_handler.go` 只改了注释，`gofmt -l` 无输出。
+
+## 批次 198：收藏页的歌单行不再随播放状态重渲染（T-PERF-14 的收藏页部分）（2026-12-25）
+
+**问题**：收藏页只用 `PlayerContext` 的 `playTrack`、`addTracksToPlaylist`，但仍订阅整个 context。歌单里的行写在 `map` 里，播放器任何状态变化都重渲染每一行。300 首的歌单暂停一次渲染 3682 个组件（每行约 12 个）。
+
+**改法**：
+- 行提成 `React.memo` 的 `CollectionSongRow`，只收 `isSelectMode`、`isChecked`、`isLoading` 与三个回调。`handlePlaySong` 本来就是 `useCallback([playTrack])`。
+- `useSelectAndAdd` 返回的 `toggleSelected` 改用 `useStableCallback`（它读调用方传入的 `idOf`），`openAddMenu` 改用 `useCallback([])`，两者身份都不变。批次 196 曲库页里为这两个各包的一层 `useStableCallback` 随之删掉，只留删除回调那一层。
+
+**测试**：新增 e2e“收藏页打开 300 首的歌单时暂停”，断言暂停一次渲染的组件少于 150 个（现在约 80 个）。曲库页的同类用例照常通过，`toggleSelected`、`openAddMenu` 的身份变化没有让卡片重渲染。
+
+**复跑**：换回上一版 `Collections.tsx`，FAIL：“暂停一次渲染了 3682 个组件”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 122/122。

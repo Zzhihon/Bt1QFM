@@ -83,6 +83,127 @@ const neteaseSongToTrack = (song: NeteaseSong): Track => {
   };
 };
 
+interface CollectionSongRowProps {
+  song: NeteaseSong;
+  index: number;
+  isSelectMode: boolean;
+  isChecked: boolean;
+  isLoading: boolean; // 点了播放、还在加载
+  onPlay: (song: NeteaseSong) => void;
+  onToggleChecked: (song: NeteaseSong) => void;
+  onAdd: (e: React.MouseEvent<HTMLElement>, song: NeteaseSong) => void;
+}
+
+// 歌单里的一首歌。memo 且只收布尔值与身份不变的回调：收藏页消费 PlayerContext，播放器任何状态变化都重渲染收藏页，
+// 原来写在 map 里时每一行跟着重渲染（300 首的歌单暂停一次渲染 3682 个组件）
+const CollectionSongRow = React.memo(function CollectionSongRow({
+  song, index, isSelectMode, isChecked, isLoading, onPlay, onToggleChecked, onAdd,
+}: CollectionSongRowProps) {
+  const songTitle = song.mainTitle || song.name;
+  const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
+  return (
+    <div
+      className={`flex items-center px-6 py-4 hover:bg-cyber-bg transition-colors group ${isChecked ? 'bg-cyber-bg/50' : ''} ${isSelectMode ? 'cursor-pointer' : ''}`}
+      onClick={isSelectMode ? () => onToggleChecked(song) : undefined}
+    >
+      {/* 复选框 */}
+      {isSelectMode && (
+        <div className="w-10 flex-shrink-0">
+          <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${isChecked ? 'bg-cyber-primary border-cyber-primary' : 'bg-cyber-bg/80 border-cyber-secondary'}`}>
+            {isChecked && <Check className="h-3 w-3 text-cyber-bg-darker" />}
+          </div>
+        </div>
+      )}
+
+      <div className="w-12 text-center text-cyber-secondary text-sm">
+        {!isSelectMode && (
+          <>
+            <span className="group-hover:hidden">{index + 1}</span>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlay(song);
+              }}
+              className="hidden group-hover:block p-1 text-cyber-primary hover:text-cyber-hover-primary transition-colors"
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+            </button>
+          </>
+        )}
+        {isSelectMode && <span>{index + 1}</span>}
+      </div>
+
+      <div className="w-16 h-16 rounded-lg mr-4 overflow-hidden flex-shrink-0 shadow-sm">
+        <img
+          loading="lazy"
+          src={song.al?.picUrl || ''}
+          alt={song.al?.name || 'Unknown Album'}
+          className="w-full h-full object-cover"
+          onError={(e) => {
+            e.currentTarget.style.display = 'none';
+          }}
+        />
+      </div>
+
+      <div className="flex-1 min-w-0 pr-4">
+        <div className="text-cyber-primary font-medium truncate text-base mb-1">
+          {fullTitle}
+        </div>
+        <div className="text-cyber-secondary text-sm truncate mb-1">
+          {song.ar?.map(a => a.name).join(', ') || 'Unknown Artist'}
+        </div>
+        <div className="text-cyber-secondary text-xs truncate">
+          专辑: {song.al?.name || 'Unknown Album'}
+        </div>
+        {/* 显示别名信息 */}
+        {song.alia && song.alia.length > 0 && (
+          <div className="text-cyber-secondary text-xs truncate mt-1 opacity-75">
+            别名: {song.alia.join(' · ')}
+          </div>
+        )}
+      </div>
+
+      <div className="w-20 text-center text-cyber-secondary text-sm">
+        {formatDuration((song.dt || 0) / 1000)}
+      </div>
+
+      <div className="w-24 flex items-center justify-center space-x-2">
+        {!isSelectMode && (
+          <>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlay(song);
+              }}
+              className="p-2 text-cyber-secondary hover:text-cyber-primary transition-colors opacity-0 group-hover:opacity-100"
+              title="播放"
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              onClick={(e) => onAdd(e, song)}
+              className="p-2 text-cyber-secondary hover:text-cyber-primary transition-colors opacity-0 group-hover:opacity-100"
+              title="添加到..."
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
+
 const Collections: React.FC = () => {
   const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
@@ -443,115 +564,19 @@ const Collections: React.FC = () => {
           {/* 歌曲列表内容 */}
           <div className="divide-y divide-cyber-bg">
             {selectedPlaylist.playlist.tracks && selectedPlaylist.playlist.tracks.length > 0 ? (
-              selectedPlaylist.playlist.tracks.map((song, index) => {
-                // 处理歌曲名称显示
-                const songTitle = song.mainTitle || song.name;
-                const fullTitle = song.additionalTitle ? `${songTitle} ${song.additionalTitle}` : songTitle;
-                const isChecked = selection.isSelected(song);
-
-                return (
-                  <div
-                    key={song.id}
-                    className={`flex items-center px-6 py-4 hover:bg-cyber-bg transition-colors group ${isChecked ? 'bg-cyber-bg/50' : ''} ${isSelectMode ? 'cursor-pointer' : ''}`}
-                    onClick={isSelectMode ? () => selection.toggleSelected(song) : undefined}
-                  >
-                    {/* 复选框 */}
-                    {isSelectMode && (
-                      <div className="w-10 flex-shrink-0">
-                        <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center transition-all ${isChecked ? 'bg-cyber-primary border-cyber-primary' : 'bg-cyber-bg/80 border-cyber-secondary'}`}>
-                          {isChecked && <Check className="h-3 w-3 text-cyber-bg-darker" />}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="w-12 text-center text-cyber-secondary text-sm">
-                      {!isSelectMode && (
-                        <>
-                          <span className="group-hover:hidden">{index + 1}</span>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handlePlaySong(song);
-                            }}
-                            className="hidden group-hover:block p-1 text-cyber-primary hover:text-cyber-hover-primary transition-colors"
-                            disabled={retryingTrack === song.id}
-                          >
-                            {retryingTrack === song.id ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                              <Play className="h-4 w-4" />
-                            )}
-                          </button>
-                        </>
-                      )}
-                      {isSelectMode && <span>{index + 1}</span>}
-                    </div>
-
-                    <div className="w-16 h-16 rounded-lg mr-4 overflow-hidden flex-shrink-0 shadow-sm">
-                      <img
-                        loading="lazy"
-                        src={song.al?.picUrl || ''}
-                        alt={song.al?.name || 'Unknown Album'}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                      />
-                    </div>
-
-                    <div className="flex-1 min-w-0 pr-4">
-                      <div className="text-cyber-primary font-medium truncate text-base mb-1">
-                        {fullTitle}
-                      </div>
-                      <div className="text-cyber-secondary text-sm truncate mb-1">
-                        {song.ar?.map(a => a.name).join(', ') || 'Unknown Artist'}
-                      </div>
-                      <div className="text-cyber-secondary text-xs truncate">
-                        专辑: {song.al?.name || 'Unknown Album'}
-                      </div>
-                      {/* 显示别名信息 */}
-                      {song.alia && song.alia.length > 0 && (
-                        <div className="text-cyber-secondary text-xs truncate mt-1 opacity-75">
-                          别名: {song.alia.join(' · ')}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="w-20 text-center text-cyber-secondary text-sm">
-                      {formatDuration((song.dt || 0) / 1000)}
-                    </div>
-
-                    <div className="w-24 flex items-center justify-center space-x-2">
-                      {!isSelectMode && (
-                        <>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handlePlaySong(song);
-                            }}
-                            className="p-2 text-cyber-secondary hover:text-cyber-primary transition-colors opacity-0 group-hover:opacity-100"
-                            title="播放"
-                            disabled={retryingTrack === song.id}
-                          >
-                            {retryingTrack === song.id ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                              <Play className="h-4 w-4" />
-                            )}
-                          </button>
-                          <button
-                            onClick={(e) => selection.openAddMenu(e, song)}
-                            className="p-2 text-cyber-secondary hover:text-cyber-primary transition-colors opacity-0 group-hover:opacity-100"
-                            title="添加到..."
-                          >
-                            <Plus className="h-4 w-4" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
+              selectedPlaylist.playlist.tracks.map((song, index) => (
+                <CollectionSongRow
+                  key={song.id}
+                  song={song}
+                  index={index}
+                  isSelectMode={isSelectMode}
+                  isChecked={selection.isSelected(song)}
+                  isLoading={retryingTrack === song.id}
+                  onPlay={handlePlaySong}
+                  onToggleChecked={selection.toggleSelected}
+                  onAdd={selection.openAddMenu}
+                />
+              ))
             ) : (
               <div className="p-12 text-center text-cyber-secondary">
                 <Music className="h-12 w-12 mx-auto mb-4 opacity-50" />
