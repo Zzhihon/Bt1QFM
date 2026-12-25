@@ -4,6 +4,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { isAbortError, useFormUpload } from '../../hooks/useFormUpload';
 import UploadActions from './UploadActions';
 import { AUDIO_ACCEPT, COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isAudioFile, isCoverImage } from '../../utils/upload';
+import { MEDIA_FIELD_MAX_LENGTH } from '../../utils/mediaFields';
 
 interface UploadFormProps {
   onUploadSuccess?: () => void;
@@ -145,6 +146,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
             <input
               type="text"
               value={trackMetadata.title}
+              maxLength={MEDIA_FIELD_MAX_LENGTH.text}
               onChange={(e) => setTrackMetadata(prev => ({ ...prev, title: e.target.value }))}
               className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
               required
@@ -155,6 +157,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
             <input
               type="text"
               value={trackMetadata.artist}
+              maxLength={MEDIA_FIELD_MAX_LENGTH.text}
               onChange={(e) => setTrackMetadata(prev => ({ ...prev, artist: e.target.value }))}
               className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
             />
@@ -164,6 +167,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
             <input
               type="text"
               value={trackMetadata.album}
+              maxLength={MEDIA_FIELD_MAX_LENGTH.text}
               onChange={(e) => setTrackMetadata(prev => ({ ...prev, album: e.target.value }))}
               className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
             />

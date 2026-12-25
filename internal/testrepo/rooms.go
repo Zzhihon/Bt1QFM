@@ -40,6 +40,23 @@ func (r *Rooms) AddRoom(roomID string, ownerID int64, maxMembers int) {
 	})
 }
 
+// Create 存入新建的房间（RoomManager.CreateRoom 随后另调 AddMember 加入房主）
+func (r *Rooms) Create(_ context.Context, room *model.Room) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copied := *room
+	r.rooms[room.ID] = &copied
+	return nil
+}
+
+// ExistsByID 与 MySQL 实现一样不看状态：已解散的房间号也算占用
+func (r *Rooms) ExistsByID(_ context.Context, id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.rooms[id]
+	return ok, nil
+}
+
 // AddMessage 放入一条聊天记录
 func (r *Rooms) AddMessage(msg *model.RoomMessageWithUser) {
 	r.mu.Lock()

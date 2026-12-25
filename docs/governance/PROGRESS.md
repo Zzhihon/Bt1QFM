@@ -6624,3 +6624,41 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：
 - `go test -race ./core/room` 通过；限速与搜歌相关的 4 条测试 `-count=30` 全部通过。
 - 本机 `make go-check` 退出码 0。
+
+## 批次 225：专辑、曲目、房间名按列宽检查长度（T-API-07 前半）（2026-12-25）
+
+**问题**：这些写进 VARCHAR 列的字段都不查长度：
+- 创建专辑的 `artist`、`name`、`coverPath`（255）与 `genre`（100）；
+- 上传曲目的 `title`、`artist`、`album`（255）；
+- 房间名（`rooms.name` 100）。
+
+严格模式下 Error 1406，接口回 500。另外：
+- 专辑简介是 TEXT（65535 字节），请求体上限 256 KiB，也能超出。
+- 不带房间名时默认“用户名的房间”，用户名 98 个字符以上就超出列宽。
+- 专辑批量上传用文件名当标题，文件名长了同样超出。
+
+**改法**：
+- 通用的 `textField`（原 `userField`，现在不只用于 users 表）与 `tooLongField` 挪进新文件 `server/text_fields.go`。新增：
+  - 常量 `maxMediaTextLength`、`maxGenreLength`、`maxDescriptionBytes`、`maxRoomNameLength`；
+  - `truncateRunes`，按字符截断服务端生成的值。
+- `CreateAlbumHandler` 检查 4 个字段，简介另按字节检查；`UploadTrackHandler` 检查 3 个字段。超长都回 400，并说明是哪个字段。
+- 专辑批量上传：文件名当标题时截到 255 个字符，不因此让这一首失败。
+- `CreateRoomHandler`：房间名超长回 400；默认房间名截断用户名，让总长不超过 100。
+- 前端新增 `utils/mediaFields.ts`。专辑表单的歌手、专辑名、风格、简介，上传表单的标题、歌手、专辑都加了 `maxLength`。简介按 21845 个 UTF-16 码元：每个码元最多 3 个 UTF-8 字节，一定放得下。
+- `testrepo.Rooms` 补上 `Create` 与 `ExistsByID`（与 MySQL 实现一样不看状态），本机可以走真实的 `RoomManager.CreateRoom`。
+
+**测试**（`server/text_fields_test.go`）：
+- `TestCreateAlbumChecksColumnWidths`：各字段正好到列宽时创建成功；逐个超出时回 400 且不交给仓库（简介用 21846 个汉字，即 65538 字节）。
+- `TestUploadTrackRejectsTooLongMetadata`：3 个字段逐个超长回 400，不建曲目记录。
+- `TestAlbumUploadTruncatesLongFileNameTitle`：275 个汉字的文件名建成的曲目，标题是前 255 个字。
+- `TestCreateRoomNameFitsTheColumn`：101 个字的房间名回 400；用户名 100 个字时，默认房间名是 97 个字加“的房间”。
+
+**复跑**：三个处理函数文件换回 HEAD，四条都 FAIL：
+- 专辑：genre 超长时“实际 201”；
+- 曲目：3 个字段都“实际 201”，“建了 3 条”；
+- 专辑上传：“标题应截到 255 个字符”；
+- 房间：“实际 200”。
+
+**验证**：本机 `make check` 退出码 0，e2e 137/137。
+
+**没有做的**：创建专辑失败时前端固定提示“创建专辑失败”，不显示服务端原因。服务端的原因是英文，直接显示反而在中文界面里冒出英文；有了 `maxLength`，正常使用碰不到。

@@ -61,8 +61,8 @@ func (h *UserHandler) UpdateNeteaseInfoHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if problem := tooLongField(
-		userField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
-		userField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
+		textField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
+		textField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
 	); problem != "" {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
@@ -110,11 +110,11 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if problem := tooLongField(
-		userField{"username", req.Username, maxUsernameLength},
-		userField{"email", req.Email, maxEmailLength},
-		userField{"phone", req.Phone, maxPhoneLength},
-		userField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
-		userField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
+		textField{"username", req.Username, maxUsernameLength},
+		textField{"email", req.Email, maxEmailLength},
+		textField{"phone", req.Phone, maxPhoneLength},
+		textField{"neteaseUsername", req.NeteaseUsername, maxNeteaseUsernameLength},
+		textField{"neteaseUID", req.NeteaseUID, maxNeteaseUIDLength},
 	); problem != "" {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
@@ -142,7 +142,7 @@ func (h *UserHandler) UpdateUserProfileHandler(w http.ResponseWriter, r *http.Re
 	if newEmail == current.Email {
 		newEmail = ""
 	}
-	if problem := paddedField(userField{"username", newUsername, maxUsernameLength}, userField{"email", newEmail, maxEmailLength}); problem != "" {
+	if problem := paddedField(textField{"username", newUsername, maxUsernameLength}, textField{"email", newEmail, maxEmailLength}); problem != "" {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}

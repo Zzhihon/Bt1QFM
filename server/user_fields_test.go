@@ -15,12 +15,12 @@ import (
 
 // 按字符计（VARCHAR(n) 的 n 是字符数）：100 个汉字是 300 字节，仍在用户名的列宽之内
 func TestTooLongFieldCountsCharacters(t *testing.T) {
-	if problem := tooLongField(userField{"username", strings.Repeat("周", maxUsernameLength), maxUsernameLength}); problem != "" {
+	if problem := tooLongField(textField{"username", strings.Repeat("周", maxUsernameLength), maxUsernameLength}); problem != "" {
 		t.Errorf("%d 个汉字不应超长：%s", maxUsernameLength, problem)
 	}
 	got := tooLongField(
-		userField{"username", "ok", maxUsernameLength},
-		userField{"phone", strings.Repeat("1", maxPhoneLength+1), maxPhoneLength},
+		textField{"username", "ok", maxUsernameLength},
+		textField{"phone", strings.Repeat("1", maxPhoneLength+1), maxPhoneLength},
 	)
 	if want := "phone is too long (at most 20 characters)"; got != want {
 		t.Errorf("tooLongField = %q，应为 %q", got, want)

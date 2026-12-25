@@ -163,7 +163,8 @@ func (h *APIHandler) addUploadedAlbumTrack(userID int64, album *model.Album, fil
 
 	trackID, err := h.trackRepo.CreateTrack(&model.Track{
 		UserID: userID,
-		Title:  strings.TrimSuffix(fileHeader.Filename, filepath.Ext(fileHeader.Filename)),
+		// 文件名当标题：浏览器给的文件名可以很长，截到列宽（tracks.title），不因此让整首上传失败
+		Title:  truncateRunes(strings.TrimSuffix(fileHeader.Filename, filepath.Ext(fileHeader.Filename)), maxMediaTextLength),
 		Artist: album.Artist,
 		Album:  album.Name,
 		Source: "album",
@@ -227,6 +228,19 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		Description string    `json:"description"`
 	}
 	if !decodeJSON(w, r, &input, maxJSONBody) {
+		return
+	}
+	if problem := tooLongField(
+		textField{"artist", input.Artist, maxMediaTextLength},
+		textField{"name", input.Name, maxMediaTextLength},
+		textField{"coverPath", input.CoverPath, maxMediaTextLength},
+		textField{"genre", input.Genre, maxGenreLength},
+	); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
+	if len(input.Description) > maxDescriptionBytes {
+		http.Error(w, fmt.Sprintf("description is too long (at most %d bytes)", maxDescriptionBytes), http.StatusBadRequest)
 		return
 	}
 	// 没带发行时间时取今天，与专辑页的默认值一致：零值时间被 MySQL 8 默认的 NO_ZERO_DATE 拒绝，原来回 500

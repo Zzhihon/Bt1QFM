@@ -126,9 +126,9 @@ func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Username, password and email are required", http.StatusBadRequest)
 		return
 	}
-	username := userField{"username", req.Username, maxUsernameLength}
-	email := userField{"email", req.Email, maxEmailLength}
-	if problem := tooLongField(username, email, userField{"phone", req.Phone, maxPhoneLength}); problem != "" {
+	username := textField{"username", req.Username, maxUsernameLength}
+	email := textField{"email", req.Email, maxEmailLength}
+	if problem := tooLongField(username, email, textField{"phone", req.Phone, maxPhoneLength}); problem != "" {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}

@@ -135,6 +135,15 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	artist := r.FormValue("artist")
 	album := r.FormValue("album")
+	if problem := tooLongField(
+		textField{"title", title, maxMediaTextLength},
+		textField{"artist", artist, maxMediaTextLength},
+		textField{"album", album, maxMediaTextLength},
+	); problem != "" {
+		logger.Warn("元数据超长", logger.String("problem", problem))
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
 	logger.Info("获取元数据完成",
 		logger.String("title", title),
 		logger.String("artist", artist),

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"Bt1QFM/core/room"
 	"Bt1QFM/logger"
@@ -78,12 +79,18 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if problem := tooLongField(textField{"name", req.Name, maxRoomNameLength}); problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
+		return
+	}
 	if req.Name == "" {
 		username, ok := h.displayName(w, userID)
 		if !ok {
 			return
 		}
-		req.Name = username + "的房间"
+		// 用户名最长 100 个字符，加上后缀会超出 rooms.name 的列宽：截断用户名
+		const suffix = "的房间"
+		req.Name = truncateRunes(username, maxRoomNameLength-utf8.RuneCountInString(suffix)) + suffix
 	}
 
 	room, err := h.manager.CreateRoom(ctx, userID, req.Name)

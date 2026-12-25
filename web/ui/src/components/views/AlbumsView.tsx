@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, CreateAlbumRequest } from '../../types';
 import { COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isCoverImage } from '../../utils/upload';
+import { MEDIA_FIELD_MAX_LENGTH } from '../../utils/mediaFields';
 import { Plus, Disc, Music2, Trash2, UploadCloud } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
@@ -197,6 +198,7 @@ const AlbumsView: React.FC = () => {
               <input
                 type="text"
                 value={newAlbum.artist}
+                maxLength={MEDIA_FIELD_MAX_LENGTH.text}
                 onChange={(e) => setNewAlbum(prev => ({ ...prev, artist: e.target.value }))}
                 className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
                 required
@@ -207,6 +209,7 @@ const AlbumsView: React.FC = () => {
               <input
                 type="text"
                 value={newAlbum.name}
+                maxLength={MEDIA_FIELD_MAX_LENGTH.text}
                 onChange={(e) => setNewAlbum(prev => ({ ...prev, name: e.target.value }))}
                 className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
                 required
@@ -217,6 +220,7 @@ const AlbumsView: React.FC = () => {
               <input
                 type="text"
                 value={newAlbum.genre}
+                maxLength={MEDIA_FIELD_MAX_LENGTH.genre}
                 onChange={(e) => setNewAlbum(prev => ({ ...prev, genre: e.target.value }))}
                 className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
               />
@@ -266,6 +270,7 @@ const AlbumsView: React.FC = () => {
               <label className="block text-cyber-secondary mb-2">描述</label>
               <textarea
                 value={newAlbum.description}
+                maxLength={MEDIA_FIELD_MAX_LENGTH.description}
                 onChange={(e) => setNewAlbum(prev => ({ ...prev, description: e.target.value }))}
                 className="w-full p-2 bg-cyber-bg border-2 border-cyber-secondary rounded text-cyber-text"
                 rows={3}
