@@ -24,6 +24,19 @@ interface ChatChannelProps {
   className?: string;
 }
 
+// 取这个账号的聊天记录；取不到时返回空列表，不影响继续聊
+async function fetchChatHistory(): Promise<ChatMessage[]> {
+  try {
+    const response = await fetch('/api/chat/history');
+    if (!response.ok) return [];
+    const data = await response.json();
+    return data.messages ?? [];
+  } catch (error) {
+    console.error('Failed to load chat history:', error);
+    return [];
+  }
+}
+
 const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   const { authToken } = useAuth();
   const { addToast } = useToast();
@@ -52,24 +65,6 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   useEffect(() => {
     scrollToBottom();
   }, [messages, streamingContent, scrollToBottom]);
-
-  // 加载聊天历史
-  const loadChatHistory = useCallback(async () => {
-    if (!authToken) return;
-
-    try {
-      const response = await fetch('/api/chat/history');
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.messages) {
-          setMessages(data.messages);
-        }
-      }
-    } catch (error) {
-      console.error('Failed to load chat history:', error);
-    }
-  }, [authToken]);
 
   // 用 ref 保存累积的流式内容，避免闭包问题
   const streamingContentRef = useRef('');
@@ -195,14 +190,22 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     };
   }, [authToken, addToast, finishReply]);
 
-  // 初始化 - 只在 authToken 变化时执行一次
+  // 初始化：authToken 变化时换成这个账号的聊天记录并重连。
+  // 聊天记录排在取回前已经加进列表的消息之前：原来直接替换，记录回得比用户的第一句晚时把这句和它的回复冲掉。
+  // 服务端收到 WebSocket 消息时才存这句，记录请求在连上之前就已发出，所以记录里一般不会已有它。
+  // 过期的响应（StrictMode 下第一次的 effect、换账号前的请求）不用
   useEffect(() => {
+    let stale = false;
+    setMessages([]);
     if (authToken) {
-      loadChatHistory();
+      fetchChatHistory().then(history => {
+        if (!stale) setMessages(sent => [...history, ...sent]);
+      });
       connectWebSocket();
     }
 
     return () => {
+      stale = true;
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }

@@ -191,11 +191,12 @@ async function enterRoom(chrome, app, { asOwner = true, saved, roomPlaylist, res
 const isChat = (path) => path.startsWith('/ws/chat');
 
 // 打开 Bot 页的聊天助手（聊天记录为空），等连上聊天 WebSocket；saved 是打开前的个人播放状态（localStorage 里的 playerState）
-async function openChat(chrome, app, openSockets, { saved } = {}) {
+// responses：额外的替身接口，排在默认的空聊天记录之前，可以覆盖它
+async function openChat(chrome, app, openSockets, { saved, responses = [] } = {}) {
   const seed = saved ? `localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});` : '';
   const page = await chrome.newPage({
     blockedUrls,
-    responses: [{ urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
+    responses: [...responses, { urlPattern: '*/api/chat/history*', body: { session: null, messages: [] } }],
     initScript: loggedIn(seed),
   });
   await page.goto(`${app}${BASE}/bot`);
@@ -388,6 +389,33 @@ const tests = [
       await page.waitFor(`document.body.innerText.includes('这条回复没有收完')`, '提示回复没收完');
       assert(!(await page.evaluate(`${input}.disabled`)), '断线后输入框应恢复可用');
       assert(!(await page.evaluate(`document.body.innerText.includes('半截回复-e2e')`)), '没收完的回复不应留在界面上');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '聊天助手：聊天记录回得比第一句晚时排在前面，不把这句和它的回复冲掉',
+    async run({ chrome, app, wsSend, openSockets }) {
+      const old = { id: 7, sessionId: 1, role: 'assistant', content: '历史回复-e2e', createdAt: '2026-01-01T00:00:00Z' };
+      const page = await openChat(chrome, app, openSockets, {
+        responses: [{ urlPattern: '*/api/chat/history*', delay: 4000, body: { session: { id: 1 }, messages: [old] } }],
+      });
+      const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
+      await page.waitFor(`!!${input} && !!document.querySelector('[title="已连接"]')`, '连上聊天助手');
+      await page.evaluate(`${input}.focus()`);
+      await page.send('Input.insertText', { text: '先发的一句-e2e' });
+      await page.evaluate(`${input}.parentElement.querySelector('button').click()`);
+      await page.waitFor(`${input}.disabled`, '发出消息后等回复');
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '先到的回复-e2e' });
+      wsSend({ type: 'end' });
+      await page.waitFor(`document.body.innerText.includes('先到的回复-e2e') && !${input}.disabled`, '收到回复');
+      assert(!(await page.evaluate(`document.body.innerText.includes('历史回复-e2e')`)), '用例前提：聊天记录应还没回来');
+
+      await page.waitFor(`document.body.innerText.includes('历史回复-e2e')`, '聊天记录回来', 8000);
+      const at = await page.evaluate(`['历史回复-e2e', '先发的一句-e2e', '先到的回复-e2e'].map((s) => document.body.innerText.indexOf(s))`);
+      assert(at[1] >= 0 && at[2] >= 0, `聊天记录回来后第一句和回复不应被冲掉，位置 ${at}`);
+      assert(at[0] < at[1] && at[1] < at[2], `应按 聊天记录、第一句、回复 排列，位置 ${at}`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

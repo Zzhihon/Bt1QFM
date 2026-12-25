@@ -6405,3 +6405,25 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - Docker Image CI 的 build-and-push 成功，新镜像已在 Docker Hub 的 `zzhihong/1qfm:latest`；deploy 步骤 `dial tcp …: i/o timeout`。
 - Frontend Deploy 在 `ssh-keyscan` 失败。
 - 两者都是 GitHub runner 连不上部署机，线上前后端都没变。
+
+**推送后**：用户同意后推到 origin（`5b48c98..e3a51a1`）。CI 全部通过：
+- go 任务 4 分 42 秒，“Install ffmpeg and MinIO”成功。`go test -race -count=1 ./...` 的 13 个有测试的包全部 ok，其中 `repository` 包的 MySQL 测试第一次在 CI 里执行。
+- web 任务 6 分 3 秒。
+- Docker Image CI 与 Frontend Deploy 仍失败在连部署机这一步（T-TOOL-D1）。
+
+## 批次 215：聊天助手的聊天记录不再冲掉先发的消息（T-WEB-104）（2026-12-25）
+
+**问题**：`ChatChannel` 取回聊天记录后直接 `setMessages(data.messages)`。记录回得比用户的第一句晚时，这句和它的回复都被冲掉。另外，换账号时如果新账号的记录取不到，上一个账号的消息会留在界面上。
+
+**改法**：
+- 取记录挪到模块级的 `fetchChatHistory()`，取不到时返回空列表。删掉组件里的 `loadChatHistory`。
+- 初始化 effect 先清空列表，记录回来后 `setMessages(sent => [...history, ...sent])`，排在取回前已经加进列表的消息之前。cleanup 把 `stale` 置真，过期的响应（StrictMode 下第一次的 effect、换账号前的请求）不用。
+- 没有和 `RoomChat` 共用 `mergeChat`：聊天助手的本地消息 id 是 `Date.now()`，与服务端 id 不能比较，按 id 排序会排错。服务端收到 WebSocket 消息时才存这句，记录请求在连上之前就已发出，记录里一般不会已有它。
+
+**测试**：
+- `openChat` 加 `responses` 参数，可以覆盖默认的空聊天记录。
+- 新增 e2e“聊天助手：聊天记录回得比第一句晚时排在前面…”：记录推迟 4 秒回来，先发一句、收到回复，再等记录回来。断言三者都在，按“聊天记录、第一句、回复”排列。
+
+**复跑**：换回 HEAD 的 `ChatChannel.tsx` 并重新构建，FAIL：“聊天记录回来后第一句和回复不应被冲掉，位置 85,-1,-1”。
+
+**验证**：本机（1 分钟负载约 7.8）`make web-check web-e2e` 退出码 0，e2e 131/131。
