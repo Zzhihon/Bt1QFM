@@ -5815,3 +5815,29 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - “没转完的：状态 "transcoding"……want "failed"、true”。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。MySQL 测试本机跳过（本机 mysqld 坏了），在 CI 运行。
+
+## 批次 188：Redis 出错时分片缓存不再睡眠重试、吞掉错误（T-REL-47）（2026-12-25）
+
+**问题**（批次 184 之后的后端扫描，追代码与 go-redis 源码）：
+- `GetSegmentCache` 遇到 Redis 错误时，睡 100 ms 重试一次，最后把错误吞成“未命中”。
+- Redis 不健康期间，每个分片请求都多等 100 ms。`StreamGet` 接着从 MinIO 读，再起一个注定失败的回填协程。日志里看不出 MinIO 读得多的原因。
+- 判断键不存在的 `err.Error() == "redis: nil"` 本身没错：go-redis v8.11.5 的 `redis.Nil` 就是这段文字。这里改用 `errors.Is(err, redis.Nil)`。
+
+**改法**：
+- `GetSegmentCache`：键不存在回 nil, nil，其他错误原样返回。
+- `StreamGet`：Redis 出错时记一条 Warn，降级到 MinIO，读到了也不回填。MinIO 读不到时日志带上错误。
+- `SetSegmentCache` 不再自己记一条 Error：调用方都已记 Warn。
+
+**测试**：
+- 新增 `TestGetSegmentCacheReportsRedisErrors`（真实 Redis）：键不存在为未命中，能读到写进去的，`testredis.Unreachable` 时返回错误。
+- 新增 `TestStreamGetFallsBackToMinIOWhenRedisIsDown`（真实 MinIO）：Redis 连不上时照样从 MinIO 读到分片。这是防回归的守卫，改动前也通过。
+- archtest `TestRedisClientsCreatedInOnePlace` 拦下了测试里自己拼的 `redis.NewClient`，改用 `testredis.Unreachable`。
+
+**复跑**：换回上一版 `cache/segment_cache.go`，FAIL 在“Redis 连不上时应返回错误，实际 ""、nil”。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+**暂缓 T-PERF-13**（`interpolateParams`、去掉显式 `Prepare`、播放列表的批量查询）：
+- 本机 mysqld 坏了；`neo-hs` 连不上；mac-air 的 colima 没在运行，启动它要先征得同意。
+- 还没推送，CI 也没跑过。批次 179、187 的 MySQL 测试同样一次都没有真跑过。
+- 这几项都只能在真实 MySQL 上验证，先不做。已核对驱动源码（go-sql-driver v1.9.3）：插值只对 big5、gbk、sjis 等多字节排序规则拒绝，没指定排序规则时握手用 `defaultCollationID`（utf8mb4）；时间参数在预处理与插值两条路径上都按 `cfg.Loc` 编码。

@@ -320,51 +320,40 @@ func (sp *StreamProcessor) StreamGet(key model.StreamKey, fileName string) ([]by
 		logger.String("fileName", fileName),
 		logger.String("tempPath", tempPath))
 
-	// 第二级：从Redis缓存获取
+	// 第二级：Redis 缓存。出错时降级到 MinIO，读到了也不回填（Redis 不可用，回填注定失败）
 	cacheKey := segmentCacheKey(key, fileName)
-	if data, err := cache.GetSegmentCache(cacheKey); err == nil && len(data) > 0 {
-		logger.Debug("从Redis缓存获取成功",
+	data, err := cache.GetSegmentCache(cacheKey)
+	if err == nil && len(data) > 0 {
+		return data, streamContentType(fileName), nil
+	}
+	redisUp := err == nil
+	if !redisUp {
+		logger.Warn("读Redis缓存失败，改从MinIO读",
 			logger.String("stream", key.Dir()),
-			logger.String("fileName", fileName))
-		contentType := streamContentType(fileName)
-		return data, contentType, nil
+			logger.String("fileName", fileName),
+			logger.ErrorField(err))
 	}
 
-	// Redis未命中或获取失败，继续尝试从MinIO获取
-	logger.Debug("Redis缓存未命中，尝试从MinIO获取",
-		logger.String("stream", key.Dir()),
-		logger.String("fileName", fileName))
-
-	// 第三级：从MinIO获取
-	minioPath := key.ObjectKey(fileName)
-
-	if data, contentType, err := sp.getFromMinIO(minioPath, fileName); err == nil {
-		logger.Debug("从MinIO获取成功",
+	// 第三级：MinIO
+	data, contentType, err := sp.getFromMinIO(key.ObjectKey(fileName), fileName)
+	if err != nil {
+		logger.Warn("所有存储层都未找到分片文件",
 			logger.String("stream", key.Dir()),
-			logger.String("fileName", fileName))
-
-		// 异步回填到Redis缓存（仅在Redis可用时）
+			logger.String("fileName", fileName),
+			logger.ErrorField(err))
+		return nil, "", fmt.Errorf("未找到分片文件: %s", fileName)
+	}
+	if redisUp {
 		go func() {
-			if setErr := cache.SetSegmentCache(cacheKey, data, segmentCacheTTL); setErr != nil {
+			if err := cache.SetSegmentCache(cacheKey, data, segmentCacheTTL); err != nil {
 				logger.Warn("异步回填Redis缓存失败",
 					logger.String("stream", key.Dir()),
 					logger.String("fileName", fileName),
-					logger.ErrorField(setErr))
-			} else {
-				logger.Debug("异步回填Redis缓存成功",
-					logger.String("stream", key.Dir()),
-					logger.String("fileName", fileName))
+					logger.ErrorField(err))
 			}
 		}()
-
-		return data, contentType, nil
 	}
-
-	logger.Warn("所有存储层都未找到分片文件",
-		logger.String("stream", key.Dir()),
-		logger.String("fileName", fileName))
-
-	return nil, "", fmt.Errorf("未找到分片文件: %s", fileName)
+	return data, contentType, nil
 }
 
 // getFromTemp 从temp目录获取文件

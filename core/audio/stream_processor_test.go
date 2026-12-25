@@ -384,3 +384,17 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 		}
 	}
 }
+
+// Redis 连不上时照样从 MinIO 读（不报错、不把 Redis 的错误当成找不到）
+func TestStreamGetFallsBackToMinIOWhenRedisIsDown(t *testing.T) {
+	cfg := testminio.Use(t)
+	cfg.StaticDir = t.TempDir()
+	sp := NewStreamProcessor(cfg, nil)
+	key := model.LocalStream(time.Now().UnixNano()) // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
+	testminio.Put(t, key.ObjectKey("segment_000.ts"), []byte("ts"), "video/MP2T")
+
+	testredis.Unreachable(t, &cache.RedisClient)
+	if data, _, err := sp.StreamGet(key, "segment_000.ts"); err != nil || string(data) != "ts" {
+		t.Fatalf("Redis 连不上时应从 MinIO 读到 ts，实际 %q（%v）", data, err)
+	}
+}
