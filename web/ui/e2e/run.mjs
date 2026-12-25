@@ -992,7 +992,7 @@ const tests = [
     },
   },
   {
-    name: '上传进行中点“取消”中止请求：提示服务端可能已经收下、重取一次列表，之后不再弹出“歌曲上传成功”（曲库上传与专辑上传）',
+    name: '文件还没传完时点“取消”中止上传：提示已取消、不重取列表，之后不再弹出“歌曲上传成功”（曲库上传与专辑上传）',
     async run({ chrome, app }) {
       const album = { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' };
       const page = await chrome.newPage({
@@ -1031,16 +1031,76 @@ const tests = [
         await until(() => requestsTo(endpoint) === 1, `${path} 发出 POST ${endpoint}`);
         const listLoads = requestsTo(list);
 
+        // CDP 拦截下 XHR 只触发 upload.loadstart、不触发 upload.load：表单一直处在“文件还在传”
         await page.evaluate(`${button('取消')}.click()`);
-        await page.waitFor(`document.body.innerText.includes('已取消上传；已经传完的文件服务端可能仍会保存')`, `${path} 提示已取消上传、服务端可能仍会保存`);
+        await page.waitFor(`document.body.innerText.includes('已取消上传')`, `${path} 提示已取消上传`);
         await sleep(2000);
         assert(!(await page.evaluate(`document.body.innerText.includes('歌曲上传成功')`)), `${path} 取消后替身应答到了也不应提示“歌曲上传成功”`);
-        // 文件可能已经传完、服务端照样收下：重取一次列表，收下了就能看到
-        assert(requestsTo(list) === listLoads + 1, `${path} 取消后应重取一次 ${list}，实际 ${requestsTo(list) - listLoads} 次`);
+        // 文件没传完，服务端什么也不建：不用重取列表
+        assert(requestsTo(list) === listLoads, `${path} 取消后不应重取 ${list}，实际 ${requestsTo(list) - listLoads} 次`);
         assert(abortedRequests() === index + 1, `${path} 点取消应中止 POST ${endpoint}，替身照常应答了它`);
       }
       const exceptions = page.exceptions.filter((e) => !e.includes('Invalid InterceptionId'));
       assert(exceptions.length === 0, `页面异常：${exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '上传经真实的本地服务：文件传完、等服务端处理时“取消”禁用并显示“服务端处理中”，处理完提示成功；请求带本页的令牌，收到 401 跳到登录页（曲库上传与专辑上传）',
+    async run({ chrome, app, backendLog, fixtureStatuses, fixtureDelays }) {
+      const album = { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' };
+      // 上传接口不拦截：经 preview 代理发到夹具服务器，XHR 的 upload.load 才会触发（CDP 拦截下不触发）
+      const page = await chrome.newPage({
+        responses: [
+          { urlPattern: '*/api/tracks*', body: [] },
+          { urlPattern: '*/api/albums/7', body: album },
+          { urlPattern: '*/api/albums/7/tracks', body: [] },
+        ],
+        initScript: loggedIn(''),
+      });
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)})`;
+      const forms = [
+        { path: '/music-library', open: '上传音乐', endpoint: '/api/upload', status: 201 },
+        { path: '/album/7', open: '添加单曲', endpoint: '/api/albums/upload-tracks', status: 200 },
+      ];
+      const startUpload = async (path, open) => {
+        await page.goto(`${app}${BASE}${path}`);
+        await page.waitFor(`!!${button(open)}`, `${path} 渲染`);
+        await page.evaluate(`${button(open)}.click()`);
+        await page.waitFor(`!!document.querySelector('#track-upload')`, `${path} 上传表单展开`);
+        await page.evaluate(`(() => {
+          const input = document.querySelector('#track-upload');
+          const files = new DataTransfer();
+          files.items.add(new File([new Uint8Array(64 * 1024)], 'song.mp3', { type: 'audio/mpeg' }));
+          input.files = files.files;
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await page.waitFor(`${button('上传')} && !${button('上传')}.disabled`, `${path} 选好文件后可以上传`);
+        await page.evaluate(`${button('上传')}.click()`);
+      };
+      try {
+        for (const { path, open, endpoint, status } of forms) {
+          fixtureStatuses.set(endpoint, status);
+          fixtureDelays.set(endpoint, 1500); // 服务端处理 1.5 秒
+          const since = backendLog.length;
+          await startUpload(path, open);
+          await page.waitFor(`${button('服务端处理中…')}?.disabled && ${button('取消')}?.disabled`, `${path} 文件传完后显示服务端处理中，“取消”禁用`);
+          await page.waitFor(`document.body.innerText.includes('歌曲上传成功')`, `${path} 处理完提示上传成功`);
+          const posted = backendLog.slice(since).find((r) => r.method === 'POST' && r.path === endpoint);
+          assert(posted?.headers.authorization === 'Bearer e2e-token', `${path} 上传应带本页的令牌，实际 ${posted?.headers.authorization}`);
+          fixtureDelays.delete(endpoint);
+        }
+        fixtureStatuses.set('/api/upload', 401);
+        await startUpload('/music-library', '上传音乐');
+        await page.waitFor(`location.pathname === '${BASE}/login'`, '上传收到 401 跳到登录页');
+        assert(await page.evaluate(`localStorage.getItem('authToken') === null`), '收到 401 应清除登录态');
+      } finally {
+        for (const { endpoint } of forms) {
+          fixtureStatuses.delete(endpoint);
+          fixtureDelays.delete(endpoint);
+        }
+      }
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },
   },
@@ -3930,10 +3990,12 @@ async function main() {
       }));
       return `http://127.0.0.1:${server.httpServer.address().port}`;
     };
-    // 夹具服务器在两条路径上充当后端：/streams 的 HLS 文件与 /ws 的房间 WebSocket
+    // 夹具服务器充当后端：/streams 的 HLS 文件、/ws 的房间 WebSocket，以及没被替身应答、也没被拦下的 /api 请求
+    // （上传：XHR 的 upload.load 只在请求真的发出去时触发，CDP 拦截下不触发）
     const app = await serveBuild('app', undefined, {
       '/streams': { target: fixtureServer.origin },
       '/ws': { target: fixtureServer.origin, ws: true },
+      '/api': { target: fixtureServer.origin },
     });
     const harness = await serveBuild('harness', join(webDir, 'e2e', 'hls-harness.html'));
 

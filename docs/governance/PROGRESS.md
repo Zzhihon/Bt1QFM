@@ -6097,3 +6097,36 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `useSelectAndAdd.ts`、`MusicLibraryView.tsx`，FAIL：“等待超时：加入期间批量按钮禁用并显示进度”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 123/123。
+
+## 批次 200：上传改用 XHR，分清“文件还在传”与“已传完、等服务端处理”（T-WEB-98）（2026-12-25）
+
+**问题**：`fetch` 不报告请求体是否传完。文件已传完、响应回来前点取消，服务端照样收下（专辑上传在全部文件处理完后才挂进专辑），前端却提示已取消。批次 183 取消后立刻重取列表，这时还看不到新歌，用户就再传一份。上传期间也没有进度。
+
+**改法**：
+- `utils/authInterceptor.ts`：导出 `authorizationFor(url)`（本站且已登录时的 `Authorization` 头）与 `handleUnauthorized(url)`（401 时清登录态、跳登录页，登录与注册接口除外）。`window.fetch` 的包装改用这两个函数，`fetch` 与 XHR 共用同一份规则。
+- `utils/http.ts` 新增 `postForm(url, form, { signal, onProgress, onSent })`：用 XHR 发出表单。
+  - `upload.progress` 报告已发出的比例，`upload.load` 时调用 `onSent`。
+  - 中止时以 `AbortError` 结束。
+  - 收到 401 跳走时一直不结束，与 `fetch` 一样。
+- `hooks/useAbortableUpload` 改为 `hooks/useFormUpload`，有三个阶段：`idle`、`sending`、`processing`。
+  - 只有 `sending` 时，“取消”或表单卸载才会中止上传。
+  - 传完后不再中止：这时中止拦不住服务端保存。表单被关掉也让请求跑完，成功提示照常出现。
+- 新增 `upload/UploadActions`：两个表单原来各写一份完全相同的“取消”“上传”按钮，合成一份。
+  - 上传按钮依次显示“上传中 n%”“服务端处理中…”。
+  - `processing` 时“取消”禁用，`title` 说明取消不了。
+- 曲库上传与专辑上传的表单改用 `upload.send`。被取消（只可能在传完之前）时提示“已取消上传”，不再重取列表。专辑上传的响应体用 `parseUploadSummary` 解析，读不出来按成功处理。
+- e2e 夹具：preview 代理新增 `/api` → 夹具服务器，没被替身应答、也没被拦下的 `/api` 请求真的发出去。原来只代理 `/streams`、`/ws`。
+
+**测试**：
+- 改写“文件还没传完时点‘取消’中止上传”：CDP 拦截下 XHR 只触发 `upload.loadstart`，表单一直处在 `sending`。断言提示“已取消上传”、不重取列表，替身之后应答也不提示成功。
+- 新增“上传经真实的本地服务”：上传接口不拦截，经 preview 代理到夹具服务器，处理 1.5 秒。对曲库上传与专辑上传分别断言：
+  - 文件传完后上传按钮显示“服务端处理中…”，“取消”禁用；
+  - 处理完提示“歌曲上传成功”；
+  - 夹具收到的请求带 `Bearer e2e-token`。
+  - 最后上传接口回 401：跳到 `/1qfm/login`，`authToken` 已清除。
+
+**复跑**：换回上一版两个表单与 `useAbortableUpload`：
+- 改写的用例 FAIL：“取消后不应重取 /api/tracks，实际 1 次”。
+- 新用例 FAIL：“等待超时：文件传完后显示服务端处理中”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 124/124。第一次 web-check 被约定检查拦下：`PostFormOptions` 导出了却没人导入，去掉 `export` 后通过。

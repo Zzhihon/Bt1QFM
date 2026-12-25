@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { UploadCloud, Loader2, Image } from 'lucide-react';
+import { UploadCloud, Image } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
-import { useAbortableUpload } from '../../hooks/useAbortableUpload';
+import { isAbortError, useFormUpload } from '../../hooks/useFormUpload';
+import UploadActions from './UploadActions';
 import { AUDIO_ACCEPT, COVER_IMAGE_ACCEPT, COVER_IMAGE_HINT, isAudioFile, isCoverImage } from '../../utils/upload';
 
 interface UploadFormProps {
@@ -21,8 +22,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
   const { addToast } = useToast();
   
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
-  const [isUploading, setIsUploading] = useState(false);
-  const upload = useAbortableUpload();
+  const upload = useFormUpload();
   const [trackMetadata, setTrackMetadata] = useState<TrackMetadata>({
     title: '',
     artist: '',
@@ -68,9 +68,7 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
   // 处理上传
   const handleUpload = async () => {
     if (selectedFiles.length === 0) return;
-    
-    setIsUploading(true);
-    const signal = upload.begin();
+
     const formData = new FormData();
     
     // 添加音频文件
@@ -89,17 +87,11 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
     }
 
     try {
-      const response = await fetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-        signal
-      });
-
+      const response = await upload.send('/api/upload', formData);
       if (!response.ok) {
         throw new Error('上传失败');
       }
 
-      // 响应到了就是上传成功：不读响应体（用不上），这之后点取消也不会把成功当成取消
       addToast({ type: 'success', message: '歌曲上传成功', duration: 3000 });
       setSelectedFiles([]);
       setTrackMetadata({
@@ -110,17 +102,13 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
       });
       onUploadSuccess?.();
     } catch (error) {
-      if (signal.aborted) {
-        // 中止时请求还没回来：文件若已传完，服务端照样处理完、收下这首歌，前端分不清。
-        // 照实提示，并照上传成功时一样让父组件重取列表，收下了就能看到，不用再传一份
-        addToast({ type: 'info', message: '已取消上传；已经传完的文件服务端可能仍会保存', duration: 5000 });
-        onUploadSuccess?.();
+      if (isAbortError(error)) {
+        // 只可能在文件传完之前被取消（传完后“取消”禁用）：服务端收不到完整的表单，什么也不建
+        addToast({ type: 'info', message: '已取消上传', duration: 3000 });
         return;
       }
       console.error('Error uploading tracks:', error);
       addToast({ type: 'error', message: '上传失败', duration: 3000 });
-    } finally {
-      setIsUploading(false);
     }
   };
 
@@ -218,32 +206,16 @@ const UploadForm: React.FC<UploadFormProps> = ({ onUploadSuccess, onCancel }) =>
           </div>
         )}
 
-        {/* 操作按钮 */}
-        <div className="flex justify-end space-x-4">
-          <button
-            onClick={() => {
-              upload.abort();
-              onCancel?.();
-            }}
-            className="px-4 py-2 bg-cyber-bg text-cyber-secondary rounded hover:bg-cyber-hover-secondary transition-colors"
-          >
-            取消
-          </button>
-          <button
-            onClick={handleUpload}
-            disabled={isUploading || selectedFiles.length === 0 || !trackMetadata.title}
-            className={`px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors ${
-              (isUploading || selectedFiles.length === 0 || !trackMetadata.title) ? 'opacity-50 cursor-not-allowed' : ''
-            }`}
-          >
-            {isUploading ? (
-              <>
-                <Loader2 className="inline-block animate-spin mr-2" />
-                上传中...
-              </>
-            ) : '上传'}
-          </button>
-        </div>
+        <UploadActions
+          phase={upload.phase}
+          progress={upload.progress}
+          canUpload={selectedFiles.length > 0 && !!trackMetadata.title}
+          onUpload={handleUpload}
+          onCancel={() => {
+            upload.abort();
+            onCancel?.();
+          }}
+        />
       </div>
     </div>
   );

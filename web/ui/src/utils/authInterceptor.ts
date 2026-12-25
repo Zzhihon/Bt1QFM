@@ -1,4 +1,4 @@
-// 认证拦截器：应用里所有 fetch 都经过它（main.tsx 在渲染前安装一次）。
+// 认证拦截器：应用里所有 fetch 都经过它（main.tsx 在渲染前安装一次）；XHR 上传（utils/http.ts 的 postForm）按同样的规则处理。
 // - 给发往本站（后端与页面同源，见 utils/socket.ts 的 wsUrl）的请求附上本标签页的令牌，调用方不用自己写 Authorization 头；
 // - 收到 401 时清除登录态并整页跳到登录页，调用方不用自己处理 401。
 // 本标签页的登录令牌，由 AuthContext 在加载、登录、登出时设置。localStorage 由所有标签页共用：
@@ -43,6 +43,21 @@ const redirectToLogin = (): boolean => {
   return true;
 };
 
+/** 发往 url 的请求要带的 Authorization 头：本标签页已登录、且发往本站时才有 */
+export const authorizationFor = (url: string): string | null =>
+  sessionToken && carriesToken(url) ? `Bearer ${sessionToken}` : null;
+
+/**
+ * 发往 url 的请求收到了 401：清除登录态、整页跳到登录页（登录、注册接口的 401 除外，交给调用方）。
+ * 跳走了返回 true：页面马上离开，这次请求的结果已经没有用了，调用方不必再处理
+ */
+export const handleUnauthorized = (url: string): boolean => {
+  if (ownsUnauthorized(url)) return false;
+  console.log('[Auth] 检测到401响应，清除登录态并跳转到登录页面');
+  clearSession();
+  return redirectToLogin();
+};
+
 // 页面跳走前一直不结束；调用方中止请求（如探测超时）时照常以中止的原因结束
 const untilAborted = (signal: AbortSignal | null | undefined): Promise<Response> =>
   new Promise((_, reject) => {
@@ -61,21 +76,19 @@ export function installAuthInterceptor(): void {
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = requestUrl(input);
-    const token = sessionToken;
-    if (token && carriesToken(url)) {
+    const authorization = authorizationFor(url);
+    if (authorization) {
       // 用 Headers 合并：调用方传入的 Headers 实例、数组、对象都保留；调用方自己设置的 Authorization 优先
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-      if (!headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+      if (!headers.has('Authorization')) headers.set('Authorization', authorization);
       init = { ...init, headers };
     }
 
     const response = await originalFetch(input, init);
-    if (response.status !== 401 || ownsUnauthorized(url)) return response;
-
-    console.log('[Auth] 检测到401响应，清除登录态并跳转到登录页面');
-    clearSession();
-    // 页面马上整页跳走，这次请求的结果已经没有用了：不交还给调用方，免得它们在跳走前提示“加载失败”
-    if (redirectToLogin()) return untilAborted(init?.signal ?? (input instanceof Request ? input.signal : undefined));
+    // 跳去登录页时不把结果交还给调用方，免得它们在跳走前提示“加载失败”
+    if (response.status === 401 && handleUnauthorized(url)) {
+      return untilAborted(init?.signal ?? (input instanceof Request ? input.signal : undefined));
+    }
     return response;
   };
 }
