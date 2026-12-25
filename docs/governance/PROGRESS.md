@@ -6078,3 +6078,22 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `Collections.tsx`，FAIL：“暂停一次渲染了 3682 个组件”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 122/122。
+
+## 批次 199：多选加到房间时显示进度、防止重复提交（T-WEB-94 的前端部分）（2026-12-25）
+
+**问题**：曲库、收藏页多选后“加到…房间”，菜单立刻关闭，`useSelectAndAdd` 逐首串行 `addSongToRoom`，期间没有任何反馈。选择没有退出，批量“添加 N 首”按钮仍可点，再点一次就把这批再加一份（房间歌单不查重）。
+
+**改法**：
+- `useSelectAndAdd` 新增 `roomProgress`（`{ done, total }`），逐首加入时更新，结束（含出错）后清空。
+- 进行中 `openBatchAddMenu` 不打开菜单。
+- 曲库页与收藏页的批量按钮在进行中禁用，显示“加入房间中 done/total”。
+- 房间歌单要不要查重、要不要批量接口是产品问题，记为 T-ROOM-D3。
+
+**测试**：新增 e2e“曲库多选加到房间”。加歌接口每次延迟 0.5 秒，全选 3 首加到房间。断言：
+- 批量按钮禁用并显示进度；
+- 期间再点它不打开菜单；
+- 最后提示“已添加 3 首歌曲到房间”，一共只发了 3 个加歌请求。
+
+**复跑**：换回上一版 `useSelectAndAdd.ts`、`MusicLibraryView.tsx`，FAIL：“等待超时：加入期间批量按钮禁用并显示进度”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 123/123。

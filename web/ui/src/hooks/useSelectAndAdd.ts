@@ -29,6 +29,9 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
   const [selectedIds, setSelectedIds] = useState<Set<ItemId>>(new Set());
   // 菜单打开时要加的歌：单首（点某一行的加号）或 null（批量，加选中的）
   const [menu, setMenu] = useState<{ anchor: HTMLElement; single: T | null } | null>(null);
+  // 正在逐首加入房间歌单时的进度。期间批量“添加”按钮禁用、显示进度：原来菜单一关就没有任何反馈，
+  // 再点一次就把这批再加一份（房间歌单不查重）
+  const [roomProgress, setRoomProgress] = useState<{ done: number; total: number } | null>(null);
 
   const selectedItems = items.filter(item => selectedIds.has(idOf(item)));
   const allSelected = items.length > 0 && selectedItems.length === items.length;
@@ -60,6 +63,7 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
 
   const openBatchAddMenu = (e: React.MouseEvent<HTMLElement>) => {
     e.stopPropagation();
+    if (roomProgress) return;
     setMenu({ anchor: e.currentTarget, single: null });
   };
 
@@ -78,8 +82,14 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
   // 逐首加入房间歌单（服务端没有批量接口），按实际结果提示一次
   const addToRoom = async (roomId: string) => {
     let added = 0;
-    for (const item of targets) {
-      if (await addSongToRoom(roomId, toTrack(item))) added++;
+    setRoomProgress({ done: 0, total: targets.length });
+    try {
+      for (const [index, item] of targets.entries()) {
+        if (await addSongToRoom(roomId, toTrack(item))) added++;
+        setRoomProgress({ done: index + 1, total: targets.length });
+      }
+    } finally {
+      setRoomProgress(null);
     }
     const failed = targets.length - added;
     addToast(added
@@ -110,6 +120,7 @@ export function useSelectAndAdd<T>({ items, idOf, toTrack }: Options<T>) {
     toggleSelectAll,
     openAddMenu,
     openBatchAddMenu,
+    roomProgress,
     menuProps,
   };
 }

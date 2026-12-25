@@ -313,10 +313,13 @@ const MusicLibraryView: React.FC = () => {
                     <>
                       <button
                         onClick={selection.openBatchAddMenu}
-                        className="flex items-center bg-cyber-secondary text-cyber-bg-darker hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300"
+                        disabled={selection.roomProgress !== null}
+                        className="flex items-center bg-cyber-secondary text-cyber-bg-darker hover:bg-cyber-hover-secondary font-semibold py-2 px-4 rounded-lg shadow-md transition-all duration-300 disabled:opacity-60 disabled:cursor-not-allowed"
                       >
                         <Plus className="mr-2 h-5 w-5" />
-                        添加 {selectedItems.length} 首
+                        {selection.roomProgress
+                          ? `加入房间中 ${selection.roomProgress.done}/${selection.roomProgress.total}`
+                          : `添加 ${selectedItems.length} 首`}
                       </button>
                       <button
                         onClick={handleBatchDelete}

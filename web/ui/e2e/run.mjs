@@ -2650,6 +2650,44 @@ const tests = [
     },
   },
   {
+    name: '曲库多选加到房间：逐首加入期间批量按钮禁用并显示进度，再点不会把这批再加一份',
+    async run({ chrome, app }) {
+      const library = [1, 2, 3].map((id) => ({ id, title: `to-room-${id}`, artist: 'e2e', source: 'local', duration: 60 }));
+      const myRoom = { id: ROOM_ID, name: 'e2e-room', ownerId: 2, ownerName: 'owner', memberCount: 2, isOwner: false, joinedAt: '2026-12-24T00:00:00Z', status: 'active' };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/tracks?*', body: library },
+          { urlPattern: '*/api/rooms/my', body: [myRoom] },
+          { urlPattern: `*/api/rooms/${ROOM_ID}/playlist`, delay: 500, body: { message: 'ok' } },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('to-room-3')`, '曲库渲染');
+      const button = (text) => `[...document.querySelectorAll('button')].find((b) => b.innerText.includes(${JSON.stringify(text)}))`;
+      const click = (text) => page.evaluate(`${button(text)}.click()`);
+      await click('批量操作');
+      await page.waitFor(`!!${button('全选')}`, '进入批量操作');
+      await click('全选');
+      await page.waitFor(`!!${button('添加 3 首')}`, '选中 3 首');
+      await click('添加 3 首');
+      await page.waitFor(`!!${button('多人聊天室')}`, '打开添加菜单');
+      await click('多人聊天室');
+      await page.waitFor(`!!${button('e2e-room')}`, '列出我的房间');
+      await click('e2e-room');
+      await page.waitFor(`${button('加入房间中')}?.disabled === true`, '加入期间批量按钮禁用并显示进度');
+      await page.evaluate(`${button('加入房间中')}.click()`);
+      await sleep(200);
+      assert(!(await page.evaluate(`!!${button('多人聊天室')}`)), '加入期间再点批量按钮不应再打开添加菜单');
+      await page.waitFor(`document.body.innerText.includes('已添加 3 首歌曲到房间')`, '按结果提示一次', 8000);
+      const adds = page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === `/api/rooms/${ROOM_ID}/playlist`).length;
+      assert(adds === 3, `应只加一份，3 个请求，实际 ${adds} 个`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间歌单的时长是秒：聊天里的搜歌卡片（毫秒）经 HTTP 加进房间时换算成秒，按结果提示，歌单与卡片都显示 4:00',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages);
