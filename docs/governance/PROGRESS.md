@@ -6022,3 +6022,23 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - 换回上一版 `RoomChat.tsx`、`RoomContext.tsx`：e2e FAIL，“每条应只显示一次，实际 1,2,0”。live-msg 被记录替换掉了；stored-msg 出现两次，是同一毫秒的两条广播 key 相同，替换列表时留下了旧节点。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（go-check 全部通过，e2e 120/120）。
+
+## 批次 196：曲库页暂停时不再重渲染每一张卡片（T-PERF-14 的曲库页部分）（2026-12-25）
+
+**问题**：曲库页的卡片直接写在 `tracks.map` 里，曲库页消费整个 `PlayerContext`。暂停、切歌、加载、静音等任何播放器状态变化，都会重渲染每一张卡片。实测暂停一次渲染的组件数：
+
+| 曲库歌曲数 | 改前 | 改后 |
+|---|---|---|
+| 30 首 | 550 | — |
+| 300 首 | 4870（每张卡片约 16 个） | 约 70 |
+
+**改法**：
+- 卡片提成 `React.memo` 的 `LibraryTrackCard`，只收 `isCurrent`、`isPlaying`、`isChecked`、`isSelectMode` 四个布尔值与四个回调。暂停时只有当前那张卡片的 `isPlaying` 变了；调音量时一张都不动。
+- 新增 `hooks/useStableCallback`：返回身份不变、调用时执行最新传入函数的回调。曲库页的删除、勾选、“加到…”三个处理函数每次渲染都换身份（`fetchTracks`、`refreshPlaylist`、`useSelectAndAdd` 返回的都是普通函数），经它交给卡片。`playOrToggle` 本身就是稳定的 `useCallback`，直接传。
+- 专辑页的 `TrackListItem`、收藏页、聊天助手的 `SongCard` 还订阅整个 context，留在 T-PERF-14。
+
+**测试**：新增 e2e“曲库页 300 首歌时暂停”。经 React DevTools 钩子统计（与批次 189 的方法相同），断言暂停一次渲染的组件少于 150 个。
+
+**复跑**：换回上一版 `MusicLibraryView.tsx`，FAIL：“暂停一次渲染了 4870 个组件”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 121/121。

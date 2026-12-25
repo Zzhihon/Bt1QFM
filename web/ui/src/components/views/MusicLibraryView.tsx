@@ -8,6 +8,7 @@ import UploadForm from '../upload/UploadForm';
 import AddToTargetMenu from '../common/AddToTargetMenu';
 import { sameStream, trackStreamUrl } from '../../utils/stream';
 import { useSelectAndAdd } from '../../hooks/useSelectAndAdd';
+import { useStableCallback } from '../../hooks/useStableCallback';
 
 // 删除一首曲目，返回它是否已不在曲库里。404 也算：别的标签页刚删过它，列表还没刷新
 const deleteTrack = async (trackId: number | string): Promise<boolean> => {
@@ -19,6 +20,110 @@ const deleteTrack = async (trackId: number | string): Promise<boolean> => {
     return false;
   }
 };
+
+interface LibraryTrackCardProps {
+  track: Track;
+  isCurrent: boolean; // 播放器当前的歌（不论在放还是暂停）
+  isPlaying: boolean; // 当前的歌正在放
+  isSelectMode: boolean;
+  isChecked: boolean;
+  onPlay: (track: Track) => void;
+  onToggleChecked: (track: Track) => void;
+  onAdd: (e: React.MouseEvent<HTMLElement>, track: Track) => void;
+  onDelete: (trackId: number | string) => void;
+}
+
+// 曲库里的一张卡片。memo 且只收布尔值与身份不变的回调：暂停、切歌、调音量时只有状态变了的那一两张重渲染。
+// 原来写在曲库页的 map 里，播放器任何状态变化都重渲染每一张（300 首时暂停一次渲染 4870 个组件）
+const LibraryTrackCard = React.memo(function LibraryTrackCard({
+  track, isCurrent, isPlaying, isSelectMode, isChecked, onPlay, onToggleChecked, onAdd, onDelete,
+}: LibraryTrackCardProps) {
+  const isPlayable = trackStreamUrl(track) !== null;
+  return (
+    <div
+      className={`bg-cyber-bg-darker border-2 ${isCurrent ? 'border-cyber-primary' : isChecked ? 'border-cyber-secondary' : 'border-cyber-secondary/30'} rounded-lg overflow-hidden shadow-lg transition-all duration-300 hover:shadow-xl hover:scale-[1.02] ${isSelectMode ? 'cursor-pointer' : ''}`}
+      onClick={isSelectMode ? () => onToggleChecked(track) : undefined}
+    >
+      <div className="aspect-[4/5] bg-cyber-bg relative overflow-hidden">
+        {track.coverArtPath ? (
+          <img
+            loading="lazy"
+            src={track.coverArtPath}
+            alt={track.title}
+            className="w-full h-full object-cover"
+            onError={(e) => { e.currentTarget.style.display = 'none'; e.currentTarget.nextElementSibling?.classList.remove('hidden'); }}
+          />
+        ) : null}
+        <div className={`absolute inset-0 flex items-center justify-center bg-cyber-bg bg-opacity-60 ${track.coverArtPath ? 'hidden' : ''}`}>
+          <Music2 className="w-16 h-16 text-cyber-primary opacity-70" />
+        </div>
+
+        {/* 选择模式下的复选框 */}
+        {isSelectMode && (
+          <div className="absolute top-2 left-2 z-10">
+            <div className={`w-6 h-6 rounded-md border-2 flex items-center justify-center transition-all ${isChecked ? 'bg-cyber-primary border-cyber-primary' : 'bg-cyber-bg/80 border-cyber-secondary'}`}>
+              {isChecked && <Check className="h-4 w-4 text-cyber-bg-darker" />}
+            </div>
+          </div>
+        )}
+
+        {/* Play/Pause Overlay */}
+        {!isSelectMode && (
+          <div
+            className="absolute inset-0 bg-cyber-bg-darker bg-opacity-40 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer"
+            onClick={() => isPlayable && onPlay(track)}
+          >
+            {isPlaying ? (
+              <PauseCircle className="h-16 w-16 text-cyber-primary" />
+            ) : (
+              <PlayCircle className="h-16 w-16 text-cyber-primary" />
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="p-4">
+        <h3 className="text-lg font-semibold text-cyber-primary truncate">{track.title}</h3>
+        <p className="text-sm text-cyber-secondary truncate">{track.artist || 'Unknown Artist'}</p>
+        <p className="text-xs text-cyber-muted truncate">{track.album || 'Unknown Album'}</p>
+
+        {!isSelectMode && (
+          <div className="mt-4 flex justify-between items-center">
+            <button
+              onClick={() => isPlayable && onPlay(track)}
+              disabled={!isPlayable}
+              className={`flex items-center px-3 py-1 rounded-full text-sm font-medium transition-colors ${isPlayable ? 'bg-cyber-primary text-cyber-bg-darker hover:bg-cyber-hover-primary' : 'bg-cyber-bg text-cyber-muted cursor-not-allowed'}`}
+            >
+              {isPlaying ? 'Now Playing' : 'Play'}
+            </button>
+
+            <div className="flex items-center space-x-2">
+              <button
+                onClick={(e) => onAdd(e, track)}
+                disabled={!isPlayable}
+                className={`flex items-center p-1 rounded-full transition-colors ${isPlayable ? 'text-cyber-secondary hover:text-cyber-primary' : 'text-cyber-muted cursor-not-allowed'}`}
+                title="添加到..."
+              >
+                <Plus className="h-5 w-5" />
+              </button>
+
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(track.id);
+                }}
+                className="flex items-center p-1 rounded-full transition-colors text-cyber-red hover:text-red-500"
+                title="删除"
+              >
+                <Trash2 className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 const MusicLibraryView: React.FC = () => {
   const { currentUser } = useAuth();
@@ -116,6 +221,11 @@ const MusicLibraryView: React.FC = () => {
     fetchTracks();
     refreshPlaylist();
   }, [addToast, fetchTracks, refreshPlaylist]);
+
+  // 交给 memo 卡片的回调：身份不变，调用时执行最新的（这几个处理函数每次渲染都换身份）
+  const toggleChecked = useStableCallback(selection.toggleSelected);
+  const openAddMenu = useStableCallback(selection.openAddMenu);
+  const deleteOne = useStableCallback(handleDeleteTrack);
 
   // 批量删除歌曲
   const handleBatchDelete = useCallback(async () => {
@@ -267,96 +377,21 @@ const MusicLibraryView: React.FC = () => {
         )}
 
         {tracks.map((track) => {
-          const isPlayable = trackStreamUrl(track) !== null;
           // 按来源与 ID 判断：只比 ID 时，正在放的网易云歌曲 N 会点亮曲库里的本地歌 N
-          const isTrackSelected = sameStream(playerState.currentTrack, track);
-          const isCurrentlyPlaying = isTrackSelected && playerState.isPlaying;
-          const isChecked = selection.isSelected(track);
-
+          const isCurrent = sameStream(playerState.currentTrack, track);
           return (
-            <div
+            <LibraryTrackCard
               key={track.id}
-              className={`bg-cyber-bg-darker border-2 ${isTrackSelected ? 'border-cyber-primary' : isChecked ? 'border-cyber-secondary' : 'border-cyber-secondary/30'} rounded-lg overflow-hidden shadow-lg transition-all duration-300 hover:shadow-xl hover:scale-[1.02] ${isSelectMode ? 'cursor-pointer' : ''}`}
-              onClick={isSelectMode ? () => selection.toggleSelected(track) : undefined}
-            >
-              <div className="aspect-[4/5] bg-cyber-bg relative overflow-hidden">
-                {track.coverArtPath ? (
-                  <img
-                    loading="lazy"
-                    src={track.coverArtPath}
-                    alt={track.title}
-                    className="w-full h-full object-cover"
-                    onError={(e) => { e.currentTarget.style.display = 'none'; e.currentTarget.nextElementSibling?.classList.remove('hidden'); }}
-                  />
-                ) : null}
-                <div className={`absolute inset-0 flex items-center justify-center bg-cyber-bg bg-opacity-60 ${track.coverArtPath ? 'hidden' : ''}`}>
-                  <Music2 className="w-16 h-16 text-cyber-primary opacity-70" />
-                </div>
-
-                {/* 选择模式下的复选框 */}
-                {isSelectMode && (
-                  <div className="absolute top-2 left-2 z-10">
-                    <div className={`w-6 h-6 rounded-md border-2 flex items-center justify-center transition-all ${isChecked ? 'bg-cyber-primary border-cyber-primary' : 'bg-cyber-bg/80 border-cyber-secondary'}`}>
-                      {isChecked && <Check className="h-4 w-4 text-cyber-bg-darker" />}
-                    </div>
-                  </div>
-                )}
-
-                {/* Play/Pause Overlay */}
-                {!isSelectMode && (
-                  <div
-                    className="absolute inset-0 bg-cyber-bg-darker bg-opacity-40 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity cursor-pointer"
-                    onClick={() => isPlayable && playOrToggle(track)}
-                  >
-                    {isCurrentlyPlaying ? (
-                      <PauseCircle className="h-16 w-16 text-cyber-primary" />
-                    ) : (
-                      <PlayCircle className="h-16 w-16 text-cyber-primary" />
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="p-4">
-                <h3 className="text-lg font-semibold text-cyber-primary truncate">{track.title}</h3>
-                <p className="text-sm text-cyber-secondary truncate">{track.artist || 'Unknown Artist'}</p>
-                <p className="text-xs text-cyber-muted truncate">{track.album || 'Unknown Album'}</p>
-
-                {!isSelectMode && (
-                  <div className="mt-4 flex justify-between items-center">
-                    <button
-                      onClick={() => isPlayable && playOrToggle(track)}
-                      disabled={!isPlayable}
-                      className={`flex items-center px-3 py-1 rounded-full text-sm font-medium transition-colors ${isPlayable ? 'bg-cyber-primary text-cyber-bg-darker hover:bg-cyber-hover-primary' : 'bg-cyber-bg text-cyber-muted cursor-not-allowed'}`}
-                    >
-                      {isCurrentlyPlaying ? 'Now Playing' : 'Play'}
-                    </button>
-
-                    <div className="flex items-center space-x-2">
-                      <button
-                        onClick={(e) => selection.openAddMenu(e, track)}
-                        disabled={!isPlayable}
-                        className={`flex items-center p-1 rounded-full transition-colors ${isPlayable ? 'text-cyber-secondary hover:text-cyber-primary' : 'text-cyber-muted cursor-not-allowed'}`}
-                        title="添加到..."
-                      >
-                        <Plus className="h-5 w-5" />
-                      </button>
-
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteTrack(track.id);
-                        }}
-                        className="flex items-center p-1 rounded-full transition-colors text-cyber-red hover:text-red-500"
-                        title="删除"
-                      >
-                        <Trash2 className="h-5 w-5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
+              track={track}
+              isCurrent={isCurrent}
+              isPlaying={isCurrent && playerState.isPlaying}
+              isSelectMode={isSelectMode}
+              isChecked={selection.isSelected(track)}
+              onPlay={playOrToggle}
+              onToggleChecked={toggleChecked}
+              onAdd={openAddMenu}
+              onDelete={deleteOne}
+            />
           );
         })}
       </div>

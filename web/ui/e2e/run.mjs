@@ -1749,6 +1749,33 @@ const tests = [
     },
   },
   {
+    name: '曲库页 300 首歌时暂停：只有当前那张卡片重渲染，其余卡片不动',
+    async run({ chrome, app }) {
+      const library = Array.from({ length: 300 }, (_, i) => ({ id: 100 + i, title: `library-${i}`, artist: 'e2e' }));
+      const track = { ...LOCAL_LONG, position: 0 };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 2, duration: 0, playMode: 'sequential', playlist: [track] };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/tracks?*', body: library }],
+        initScript: countRenders + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`document.body.innerText.includes('library-299') && ${storedPlayer}?.duration > 19`, '曲库渲染、恢复的音源就绪');
+      await page.evaluate(`document.querySelector('button[aria-label="播放"]').click()`);
+      await page.waitFor(`${storedPlayer}?.isPlaying`, '开始播放');
+      await sleep(500);
+      const before = await page.evaluate(`window.__renders.components`);
+      await page.evaluate(`document.querySelector('button[aria-label="暂停"]').click()`);
+      await page.waitFor(`!${storedPlayer}?.isPlaying`, '暂停');
+      await sleep(300);
+      const rendered = (await page.evaluate(`window.__renders.components`)) - before;
+      // 卡片写在曲库页的 map 里时，暂停一次渲染 4870 个组件（每张卡片约 16 个）；现在约 70 个：播放器、曲库页本身与当前那张卡片
+      assert(rendered < 150, `暂停一次渲染了 ${rendered} 个组件，曲库的卡片在随播放状态重渲染`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '歌词页按播放器的进度高亮；进度至多每秒保存一次，暂停后跳转立即保存',
     async run({ chrome, app }) {
       const track = { id: 2, neteaseId: 2, title: 'room-netease', artist: 'e2e', source: 'netease', position: 0 };
