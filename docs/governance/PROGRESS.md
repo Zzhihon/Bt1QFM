@@ -6599,3 +6599,28 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - “等待超时：等聊天记录时输入框禁用”。
 
 **验证**：本机 `make web-check web-e2e` 退出码 0，e2e 137/137。
+
+## 批次 224：聊天限速与“同时只跑一个搜歌”按用户算，重连不重置（T-SEC-24）（2026-12-25）
+
+**问题**：批次 208 的令牌桶 `chat` 与 `searching` 挂在 `Client` 上，每次 WebSocket 升级都 `NewClient` 一个新的。
+- 断线重连就拿回 10 条连发额度。
+- 发 `/netease a` 后立刻重连再发 `/netease b`：旧连接的搜歌协程只在旧 `Client` 上 `Store(false)`，新连接照样能搜。连着重连，就能同时有任意多个搜歌请求上游。T-SEC-20 要防的“上游把代理出口限流”仍能被触发。
+
+**改法**：
+- `chat_limit.go` 新增 `chatLimits`：带锁的 `map[userID]*userChat`，`userChat` 里是令牌桶与 `searching`。提供 `take(userID, now)`、`startSearch(userID)`、`endSearch(userID)` 三个方法。
+- `RoomManager` 持有一份 `chat chatLimits`（零值可用），`handleChat` 改用它。`Client` 删掉 `chat`、`searching` 两个字段，`hub.go` 不再引入 `sync/atomic`。
+- 同一账号同时在几个房间里时共用一份。条目不删：每个发过聊天的用户一条，几十字节。
+
+**测试**：新增两条：
+- `TestChatRateLimitSurvivesReconnect`：用完 10 个令牌后重连，新连接发的一条收到“发得太快”和原文。
+- `TestOneSearchPerUserAcrossReconnects`：旧连接的搜歌在等上游时重连，新连接再搜收到“上一次搜索还没完成”，上游只收到 1 次搜索。
+
+原有的 `TestOnlyOneRoomSearchAtATime` 改用 `waitSearchDone(t, m, userID)` 等搜歌结束。
+
+**复跑**：三个源文件换回 HEAD，测试里的 `waitSearchDone` 临时改成等 200 毫秒（旧代码没有 `m.chat`）。两条新用例都 FAIL：
+- “实际 chat 重连后的一条”；
+- “用户 1 等不到下一条消息”（新连接又起了一次搜歌）。
+
+**验证**：
+- `go test -race ./core/room` 通过；限速与搜歌相关的 4 条测试 `-count=30` 全部通过。
+- 本机 `make go-check` 退出码 0。

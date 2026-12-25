@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"Bt1QFM/logger"
@@ -187,9 +186,6 @@ type Client struct {
 	lastHeartbeat int64  // 最后心跳时间（毫秒时间戳）
 	closed        bool
 	closeFrame    []byte // 关闭时 WritePump 发出的关闭帧内容；nil 为不带关闭码
-
-	chat      chatBucket  // 这条连接发聊天的令牌桶，只在读循环里用（见 chat_limit.go）
-	searching atomic.Bool // 这条连接发起的 /netease 搜歌还没完成：同时只跑一个
 }
 
 // clientSendBuffer 是每个连接的待发送消息缓冲。缓冲写满说明客户端消费不过来，会被断开。

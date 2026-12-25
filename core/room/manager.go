@@ -30,6 +30,8 @@ type RoomManager struct {
 	// playlistMu 把歌单的每次改动与随后的广播串在一起：广播按提交顺序发出，后提交的那份不会先到、
 	// 让各端停在较早的歌单上；本进程内的并发改动也不会在 WATCH 上互相冲突到重试用尽
 	playlistMu sync.Mutex
+
+	chat chatLimits // 每个用户发聊天的速度与正在跑的 /netease 搜歌（见 chat_limit.go）
 }
 
 // NewRoomManager 创建房间管理器；streams 用于在房主的歌快放完时预热下一首，neteaseClient 用于房间内的 /netease 搜歌
@@ -760,7 +762,7 @@ func (m *RoomManager) broadcastPlaylist(roomID string, playlist []cache.Playlist
 // handleChat 处理一条聊天：“/netease 关键词”是搜歌命令，其余存进聊天记录再广播。
 // 发得太快（见 chat_limit.go）、或上一次搜歌还没完成又搜的，不处理，提示发送者并把原文还给他（前端放回输入框）
 func (m *RoomManager) handleChat(ctx context.Context, client *Client, content string) {
-	if !client.chat.take(time.Now()) {
+	if !m.chat.take(client.UserID, time.Now()) {
 		m.notify(client.RoomID, client.UserID, NoticeData{Content: "发得太快了，请稍后再发", Draft: content})
 		return
 	}
@@ -777,7 +779,7 @@ func (m *RoomManager) handleChat(ctx context.Context, client *Client, content st
 	if keyword == "" {
 		return
 	}
-	if !client.searching.CompareAndSwap(false, true) {
+	if !m.chat.startSearch(client.UserID) {
 		m.notify(client.RoomID, client.UserID, NoticeData{Content: "上一次搜索还没完成，请稍候", Draft: content})
 		return
 	}
@@ -785,7 +787,7 @@ func (m *RoomManager) handleChat(ctx context.Context, client *Client, content st
 	// ctx 不随连接结束（room_handler 给 ReadPump 的是 context.Background()）：发起人搜完前离开，
 	// 搜到的结果照样广播给房间、存进聊天记录；只发给他的提示找不到人就作废
 	go func() {
-		defer client.searching.Store(false)
+		defer m.chat.endSearch(client.UserID)
 		m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
 	}()
 }

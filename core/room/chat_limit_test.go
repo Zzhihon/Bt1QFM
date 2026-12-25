@@ -106,7 +106,69 @@ func TestChatBucketRefills(t *testing.T) {
 	}
 }
 
-// 一条连接同时只跑一个 /netease：上一次还在等上游时再搜，不请求上游，提示发送者并还回原文；搜完后可以再搜。
+// waitSearchDone 等 userID 正在跑的搜歌结束：结果广播出去之后，协程还要一会儿才记下结束
+func waitSearchDone(t *testing.T, m *RoomManager, userID int64) {
+	t.Helper()
+	searching := func() bool {
+		m.chat.mu.Lock()
+		defer m.chat.mu.Unlock()
+		return m.chat.user(userID).searching
+	}
+	deadline := time.Now().Add(blockedAfter)
+	for searching() {
+		if time.Now().After(deadline) {
+			t.Fatalf("用户 %d 的搜歌一直没结束", userID)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 限速按用户算：断线重连拿不回令牌。原来令牌桶挂在连接上，每次重连都是满的（T-SEC-24）
+func TestChatRateLimitSurvivesReconnect(t *testing.T) {
+	r := newPresenceRoom(t, 10)
+	owner := r.connect(1, "owner")
+	for i := range chatBurst {
+		sendChat(r, owner, fmt.Sprintf("m%d", i))
+	}
+	for i := range chatBurst {
+		if msg := nextMessage(t, owner); msg.Type != MsgTypeChat {
+			t.Fatalf("第 %d 条应照常广播，实际 %s %s", i, msg.Type, msg.Data)
+		}
+	}
+
+	again := r.connect(1, "owner") // 重连：新连接替换旧连接
+	sendChat(r, again, "重连后的一条")
+	expectNotice(t, again, "发得太快", "重连后的一条")
+}
+
+// “同时只跑一个搜歌”按用户算：旧连接的搜歌还在等上游时，重连后的新连接也不能再搜（T-SEC-24）
+func TestOneSearchPerUserAcrossReconnects(t *testing.T) {
+	release := make(chan struct{})
+	var searches atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/search" {
+			searches.Add(1)
+			<-release
+		}
+		w.Write([]byte(`{"code":200,"result":{"songs":[]},"songs":[]}`))
+	}))
+	defer upstream.Close()
+	defer close(release) // 先放行还在等的请求，upstream.Close 才不会一直等下去
+
+	r := newPresenceRoom(t, 10)
+	r.m.neteaseClient = netease.NewClient(upstream.URL, "")
+	owner := r.connect(1, "owner")
+	sendChat(r, owner, "/netease 晴天")
+
+	again := r.connect(1, "owner")
+	sendChat(r, again, "/netease 七里香")
+	expectNotice(t, again, "上一次搜索还没完成", "/netease 七里香")
+	if n := searches.Load(); n > 1 {
+		t.Fatalf("旧连接的搜歌没完成时，新连接不应再请求上游，实际 %d 次", n)
+	}
+}
+
+// 一个用户同时只跑一个 /netease：上一次还在等上游时再搜，不请求上游，提示发送者并还回原文；搜完后可以再搜。
 // 原来每条都另起一个协程，连发就有任意多个同时请求上游（T-SEC-20）
 func TestOnlyOneRoomSearchAtATime(t *testing.T) {
 	release := make(chan struct{})
@@ -136,10 +198,7 @@ func TestOnlyOneRoomSearchAtATime(t *testing.T) {
 	if msg := nextMessage(t, owner); msg.Type != MsgTypeSongSearch {
 		t.Fatalf("第一次搜索的结果应发到房间，实际 %s %s", msg.Type, msg.Data)
 	}
-	deadline := time.Now().Add(blockedAfter)
-	for owner.searching.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitSearchDone(t, r.m, owner.UserID)
 	sendChat(r, owner, "/netease 七里香")
 	release <- struct{}{}
 	if msg := nextMessage(t, owner); msg.Type != MsgTypeSongSearch {
