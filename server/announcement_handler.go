@@ -54,7 +54,13 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) (uint, bool) {
 // decodeAnnouncementRequest 解析并校验创建/更新请求。
 func decodeAnnouncementRequest(w http.ResponseWriter, r *http.Request) (model.CreateAnnouncementRequest, bool) {
 	var req model.CreateAnnouncementRequest
-	if !decodeJSON(w, r, &req, maxJSONBody) {
+	// 公告接口的错误都是 JSON（前端 api/announcement.ts 读其中的 message），不用回纯文本的 decodeJSON
+	if status, ok := readJSON(w, r, &req, maxJSONBody); !ok {
+		message := "请求参数错误"
+		if status == http.StatusRequestEntityTooLarge {
+			message = "公告内容太长"
+		}
+		announcementFail(w, status, message)
 		return req, false
 	}
 	if req.Title == "" || req.Content == "" || req.Version == "" || req.Type == "" {

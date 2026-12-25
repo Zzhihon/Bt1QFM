@@ -383,7 +383,7 @@ func TestServerWritesJSONOnlyThroughWriteJSON(t *testing.T) {
 	})
 }
 
-// TestServerDecodesJSONOnlyThroughDecodeJSON：server 包的 JSON 请求体只经 decodeJSON（server/request_json.go）解码。
+// TestServerDecodesJSONOnlyThroughDecodeJSON：server 包的 JSON 请求体只经 server/request_json.go 的 readJSON / decodeJSON 解码。
 // 原来 17 处各自 json.NewDecoder(r.Body).Decode，只有批量加歌套了 MaxBytesReader：
 // 一个不闭合的超长字符串整段读进内存才报错，不登录就能让进程 OOM（T-SEC-19，批次 202）
 func TestServerDecodesJSONOnlyThroughDecodeJSON(t *testing.T) {
@@ -393,7 +393,7 @@ func TestServerDecodesJSONOnlyThroughDecodeJSON(t *testing.T) {
 		}
 		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
 			if importPath == "encoding/json" && name == "NewDecoder" {
-				t.Errorf("%s: json.NewDecoder in server; decode request bodies with decodeJSON", fset.Position(pos))
+				t.Errorf("%s: json.NewDecoder in server; decode request bodies with decodeJSON or readJSON", fset.Position(pos))
 			}
 		})
 	})

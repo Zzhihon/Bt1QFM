@@ -6287,3 +6287,23 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `room_cache.go`，新用例 FAIL：“房主上报不应让 WATCH 着歌单的改动作废，实际 redis: transaction failed”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+## 批次 210：公告接口请求体不合法时仍回 JSON（批次 202 的审查）（2026-12-25）
+
+**问题**：批次 202 统一用 `decodeJSON` 解码，它失败时回纯文本。公告接口的错误原来都是 JSON `{success:false, message}`，前端 `api/announcement.ts` 显示其中的 message。请求体格式不对、或管理员粘贴超过 256 KiB 的正文时，前端只能显示“公告接口请求失败：HTTP 400/413”。
+
+**改法**：`server/request_json.go` 拆成两层：
+- `readJSON` 负责限长、解码、记 Warn，只返回该回的状态码（413 或 400）；
+- `decodeJSON` 在它之上回纯文本错误。
+
+公告的 `decodeAnnouncementRequest` 用 `readJSON`，经 `announcementFail` 回 JSON：400 是原来的“请求参数错误”，413 是新增的“公告内容太长”。archtest 的说明与报错文案同步更新。
+
+**测试**：新增 `server.TestAnnouncementBodyErrorsStayJSON`：管理员发格式错误、超长的请求体，分别应回 400 与 413，响应是 `{success:false, message}`。
+
+**复跑**：换回上一版两个文件，FAIL：两种情况都回了纯文本“Invalid request body”“Request body too large”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+**审查的其他结论**：
+- 专辑上传 `UploadTracksToAlbumHandler` 直接 `ParseMultipartForm`、不限总大小，已记在 T-SEC-D3（待决定）。
+- 房间接口格式错误时的文案从“无效的请求”变成英文，前端不依赖这段文字，保持不变。
