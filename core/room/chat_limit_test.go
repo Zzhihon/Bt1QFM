@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,10 +48,25 @@ func TestChatFloodIsThrottled(t *testing.T) {
 		if msg := nextMessage(t, other); msg.Type != MsgTypeChat {
 			t.Fatalf("第 %d 条应照常广播，实际 %s %s", i, msg.Type, msg.Data)
 		}
-		nextMessage(t, owner) // 发送者也收到自己那条的广播
 	}
-	for i := chatBurst; i < chatBurst+3; i++ {
-		expectNotice(t, owner, "发得太快", fmt.Sprintf("m%d", i))
+	// 发送者收到自己那几条的广播与 3 条提示。提示经 SendToUser 直接写进发送缓冲，广播要经 Hub 的 channel 再投递，
+	// 两者之间谁先到没有保证（原来按“先广播后提示”读，-count=100 时约八成失败）；各自内部按发送顺序
+	var drafts []string
+	chats := 0
+	for range chatBurst + 3 {
+		msg := nextMessage(t, owner)
+		var notice NoticeData
+		switch {
+		case msg.Type == MsgTypeChat:
+			chats++
+		case msg.Type == MsgTypeNotice && json.Unmarshal(msg.Data, &notice) == nil && strings.Contains(notice.Content, "发得太快"):
+			drafts = append(drafts, notice.Draft)
+		default:
+			t.Fatalf("发送者应只收到广播与“发得太快”的提示，实际 %s %s", msg.Type, msg.Data)
+		}
+	}
+	if want := []string{fmt.Sprintf("m%d", chatBurst), fmt.Sprintf("m%d", chatBurst+1), fmt.Sprintf("m%d", chatBurst+2)}; chats != chatBurst || !slices.Equal(drafts, want) {
+		t.Fatalf("发送者应收到 %d 条广播与带着原文 %v 的提示，实际 %d 条广播、提示 %v", chatBurst, want, chats, drafts)
 	}
 	noMessage(t, other, 100*time.Millisecond, "超出速度的聊天不广播")
 	if history, err := r.m.GetMessages(r.ctx, r.roomID, 50, 0); err != nil || len(history) != chatBurst {

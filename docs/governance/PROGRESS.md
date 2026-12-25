@@ -6520,3 +6520,34 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：本机 `make go-check` 退出码 0。
 
 **发现**：README 写的 `/health`、`/health/db`、`/health/redis` 没有路由，记为 T-API-08。
+
+## 独立审查：批次 208、211–217（2026-12-25）
+
+一个只读子代理逐个读了 8 个提交的改动和上下文，报告 5 个问题。我逐条核对代码后都记进任务池：
+- T-TOOL-15：聊天限速测试不稳定。本机 `-count=100` 失败 78 次，已复现。
+- T-SEC-24：限速状态挂在连接上，重连就重置。
+- T-WEB-107：收藏页详情一直失败时回不到列表。
+- T-WEB-108：公告保存途中关掉弹窗，失败原因看不到。
+- T-WEB-109：聊天助手的聊天记录可能显示两份。
+
+没发现问题的提交：
+- 8b219a8：`isConnected` 在服务端确认注册后才为真，取记录一定在注册之后。
+- 5b48c98。
+- e3a51a1：在 proxy.golang.org 核对了版本对应的 commit。
+- c9ca1ce。
+
+## 批次 220：聊天限速测试不再假定广播先于提示到达（T-TOOL-15）（2026-12-25）
+
+**问题**：`TestChatFloodIsThrottled` 读发送者的消息时，假定 10 条自己的广播都先于 3 条“发得太快”的提示到达。
+- 提示经 `SendToUser` → `trySend` 直接写进发送缓冲。
+- 广播要先进 Hub 的 `broadcast` channel，再由 `Run` 协程投递。
+- 两者之间谁先到没有保证。本机 `go test ./core/room -run 'TestChatFloodIsThrottled$' -count=100` 失败 78 次，报错为“实际 chat m9”这类。CI 单次运行多数能过，所以时好时坏。
+
+这里改的是测试的假设，产品行为没有错：提示早于自己那条广播到达，不影响用户。
+
+**改法**：读发送者的 `chatBurst+3` 条消息，按类型分开。断言广播正好 `chatBurst` 条，提示里的原文依次是 m10、m11、m12（提示之间按发送顺序）。出现其他消息时报错。
+
+**验证**：
+- 修正后 `-count=300` 全部通过，`-race -count=50` 全部通过。
+- 同文件的 `TestOnlyOneRoomSearchAtATime`、`TestChatBucketRefills` 各 `-count=200`，0 次失败。
+- `go test ./core/room -count=1` 通过。
