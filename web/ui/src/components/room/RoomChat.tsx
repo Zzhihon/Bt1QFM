@@ -41,6 +41,17 @@ const fromHistory = (msg: HistoryMessage): ChatMessage => ({
   songs: msg.songs,
 });
 
+// mergeChat 把取回的聊天记录并进已显示的列表：按 id 去重（同一条以记录里的为准），按 id 排序（服务端的 id 随写入递增，
+// 广播与记录里的相同）。记录之外的不丢：比这 50 条更早的、记录查完之后才广播来的都留着。
+// 旧版后端的广播没有 id（RoomContext 给的是负数），排在最后、保持收到的先后
+function mergeChat(shown: ChatMessage[], history: ChatMessage[]): ChatMessage[] {
+  const byId = new Map<number, ChatMessage>();
+  for (const message of [...shown, ...history]) byId.set(message.id, message);
+  const all = [...byId.values()];
+  const stored = all.filter((m) => m.id > 0).sort((a, b) => a.id - b.id);
+  return [...stored, ...all.filter((m) => m.id <= 0)];
+}
+
 const RoomChat: React.FC = () => {
   const { currentUser, authToken } = useAuth();
   const { sendMessage, isConnected, currentRoom, addSongToRoom } = useRoom();
@@ -61,13 +72,17 @@ const RoomChat: React.FC = () => {
     scrollToBottom();
   }, [messages, scrollToBottom]);
 
-  // 进房（或换了房间）时清空列表、取最近 50 条聊天记录。记录回来之前已经收到的广播不丢：
-  // 记录里已有的（按 id）去掉，其余接在记录后面（服务端查记录时它们还没入库）。
-  // 原来用记录直接替换整个列表，这几条就从界面上消失了；换房间后上一个房间的记录晚到，也会替换掉新房间的
+  // 换了房间：清空列表
   useEffect(() => {
     setMessages([]);
+  }, [currentRoom?.id]);
+
+  // 服务端把这条连接注册进房间之后（进房、每次断线重连）取最近 50 条聊天记录，并进列表（mergeChat）。
+  // 连上之后的发言都会广播过来，连上之前的在记录里：断线期间别人说的话重连后补上。原来只在进房时取一次，
+  // 断线期间的消息要离开房间再回来才看得到；更早用记录直接替换整个列表，记录回来之前收到的广播会消失
+  useEffect(() => {
     const roomId = currentRoom?.id;
-    if (!roomId || !authToken) return;
+    if (!roomId || !authToken || !isConnected) return;
     let stale = false;
     (async () => {
       try {
@@ -76,8 +91,7 @@ const RoomChat: React.FC = () => {
         const historyMessages = await response.json();
         if (stale || !Array.isArray(historyMessages)) return;
         const history: ChatMessage[] = historyMessages.map(fromHistory);
-        const stored = new Set(history.map((m) => m.id));
-        setMessages((live) => [...history, ...live.filter((m) => !stored.has(m.id))]);
+        setMessages((shown) => mergeChat(shown, history));
       } catch (err) {
         console.error('加载历史消息失败:', err);
       }
@@ -85,7 +99,7 @@ const RoomChat: React.FC = () => {
     return () => {
       stale = true;
     };
-  }, [currentRoom?.id, authToken]);
+  }, [currentRoom?.id, authToken, isConnected]);
 
   // 监听 WebSocket 消息（通过全局事件）。自己发的也以服务端广播回来的为准：服务端把聊天广播给房间里所有人，含发送者。
   // 原来先在本地显示、再滤掉自己的广播：以 / 开头的消息不在本地显示（服务端只把 /netease 当命令），自己永远看不到；

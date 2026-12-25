@@ -2136,6 +2136,33 @@ const tests = [
     },
   },
   {
+    name: '房间聊天断线重连后补上断线期间别人的发言：已显示的不重复，按先后排列',
+    async run({ chrome, app, wsSend, openSockets, closeSockets }) {
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const stored = (id, content) => ({ id, roomId: ROOM_ID, userId: 2, username: 'owner', content, messageType: 'text', createdAt: new Date().toISOString() });
+      let history = [stored(1, 'first-stored')];
+      const page = await enterRoom(chrome, app, { responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, body: () => history }] });
+      const shown = (text) => `document.body.textContent.split('${text}').length - 1`;
+      await page.waitFor(`${shown('first-stored')} === 1`, '进房后显示聊天记录');
+      await until(() => openSockets().filter(isRoom).length === 1, '连着一条房间连接');
+      wsSend({ type: 'chat', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { id: 2, content: 'live-pre-drop' } });
+      await page.waitFor(`${shown('live-pre-drop')} === 1`, '显示断线前的广播');
+
+      // 断线期间别人说了一句：服务端已入库，广播没送到
+      history = [stored(1, 'first-stored'), stored(2, 'live-pre-drop'), stored(3, 'missed-while-away')];
+      closeSockets(isRoom, { abrupt: true });
+      await until(() => openSockets().filter(isRoom).length === 0, '房间连接已断开');
+      await page.waitFor(`${shown('missed-while-away')} === 1`, '重连后补上断线期间的发言', 10000);
+      const texts = ['first-stored', 'live-pre-drop', 'missed-while-away'];
+      const counts = await page.evaluate(`[${texts.map(shown).join(', ')}]`);
+      assert(counts.join() === '1,1,1', `每条应只显示一次（${texts.join('、')}），实际 ${counts.join()}`);
+      const order = await page.evaluate(`${JSON.stringify(texts)}.map((t) => document.body.textContent.indexOf(t))`);
+      assert(order.every((at, i) => i === 0 || order[i - 1] < at), `应按先后排列，实际位置 ${order.join()}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间聊天里自己的消息以服务端广播回来的为准：以 / 开头的普通消息自己也看得到，普通消息只显示一次，同一账号在另一个标签页发的也显示',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await enterRoom(chrome, app);
