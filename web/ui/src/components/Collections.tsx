@@ -210,7 +210,8 @@ const Collections: React.FC = () => {
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
   const [loading, setLoading] = useState(false);
   // 失败的请求：说明与重发它的办法。“重试”重发失败的那一个：原来一律重取歌单列表，打开歌单详情失败后点重试只回到列表
-  const [error, setError] = useState<{ message: string; retry: () => void } | null>(null);
+  // 错误页：retry 重发失败的那个请求；back 只在打开歌单详情失败时有，回到已经取到的歌单列表
+  const [error, setError] = useState<{ message: string; retry: () => void; back?: () => void } | null>(null);
   const [retryingTrack, setRetryingTrack] = useState<number | null>(null);
   const [addingAll, setAddingAll] = useState(false); // “添加全部”逐首请求期间禁用按钮，几百首要好几秒
 
@@ -288,7 +289,8 @@ const Collections: React.FC = () => {
 
   // 获取歌单详情。上游失败时服务端回 500 纯文本：先看状态码（原来直接 json()，解析失败后提示成网络问题）
   const fetchPlaylistDetail = useCallback(async (playlistId: number) => {
-    const fail = (message: string) => setError({ message, retry: () => void fetchPlaylistDetail(playlistId) });
+    // 详情一直失败（私密或已删除的歌单）时只能重试的话就回不到列表：另给“返回歌单列表”
+    const fail = (message: string) => setError({ message, retry: () => void fetchPlaylistDetail(playlistId), back: () => setError(null) });
     setLoading(true);
     setError(null);
 
@@ -378,12 +380,22 @@ const Collections: React.FC = () => {
       <div className="flex flex-col items-center justify-center min-h-screen text-center">
         <AlertCircle className="h-16 w-16 text-cyber-red mb-4" />
         <p className="text-cyber-red mb-4">{error.message}</p>
-        <button 
-          onClick={error.retry}
-          className="px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors"
-        >
-          重试
-        </button>
+        <div className="flex gap-3">
+          {error.back && (
+            <button
+              onClick={error.back}
+              className="px-4 py-2 border border-cyber-secondary/50 text-cyber-secondary rounded hover:text-cyber-primary hover:border-cyber-primary transition-colors"
+            >
+              返回歌单列表
+            </button>
+          )}
+          <button
+            onClick={error.retry}
+            className="px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors"
+          >
+            重试
+          </button>
+        </div>
       </div>
     );
   }

@@ -3932,6 +3932,36 @@ const tests = [
     },
   },
   {
+    name: '收藏页打开歌单详情一直失败时，错误页可以“返回歌单列表”，不重取列表',
+    async run({ chrome, app }) {
+      const summary = { id: 79, name: '一直打不开的歌单', coverImgUrl: '', playCount: 0, description: '', trackCount: 1, updateTime: 0 };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: { ...user, neteaseUID: '123' } } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
+          { urlPattern: '*/api/netease/playlist/detail*', status: 500, body: 'Failed to fetch playlist detail' },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
+        ],
+        initScript: loggedIn(),
+      });
+      const fetched = (path) => page.requests.filter((r) => new URL(r.url).pathname === path).length;
+      await page.goto(`${app}${BASE}/collections`);
+      const card = `[...document.querySelectorAll('div.cursor-pointer')].find((el) => el.innerText.includes('一直打不开的歌单'))`;
+      await page.waitFor(`!!${card}`, '显示收藏的歌单');
+      const lists = fetched('/api/netease/user/playlist');
+      await page.evaluate(`${card}.click()`);
+      await page.waitFor(`document.body.innerText.includes('获取歌单详情失败')`, '详情失败');
+      const back = `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '返回歌单列表')`;
+      assert(await page.evaluate(`!!${back}`), '详情失败的错误页应有“返回歌单列表”');
+      await page.evaluate(`${back}.click()`);
+      await page.waitFor(`!!${card} && !document.body.innerText.includes('获取歌单详情失败')`, '回到歌单列表');
+      assert(fetched('/api/netease/user/playlist') === lists, '返回列表不应重取歌单列表');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '收藏页“添加全部”：加入期间按钮禁用，再点不会再发一批；服务端说已在列表里的（added:false）算作已在列表中',
     async run({ chrome, app }) {
       const song = (id, name) => ({ id, name, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] });
