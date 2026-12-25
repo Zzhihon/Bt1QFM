@@ -24,10 +24,13 @@ interface ChatChannelProps {
   className?: string;
 }
 
-// 取这个账号的聊天记录；取不到时返回空列表，不影响继续聊
+// 聊天记录回来之前不能发送；等这么久还没回来就当没有记录，放开输入框
+const HISTORY_TIMEOUT_MS = 5000;
+
+// 取这个账号的聊天记录；取不到或超时时返回空列表，不影响继续聊
 async function fetchChatHistory(): Promise<ChatMessage[]> {
   try {
-    const response = await fetch('/api/chat/history');
+    const response = await fetch('/api/chat/history', { signal: AbortSignal.timeout(HISTORY_TIMEOUT_MS) });
     if (!response.ok) return [];
     const data = await response.json();
     return data.messages ?? [];
@@ -45,6 +48,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [streamingContent, setStreamingContent] = useState(''); // 这条回复已经收到的正文；收到第一段之前一直显示等待提示
   const [slowHint, setSlowHint] = useState('');      // 慢响应提示
   const [showRetry, setShowRetry] = useState(false); // 显示重试按钮
@@ -191,15 +195,18 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   }, [authToken, addToast, finishReply]);
 
   // 初始化：authToken 变化时换成这个账号的聊天记录并重连。
-  // 聊天记录排在取回前已经加进列表的消息之前：原来直接替换，记录回得比用户的第一句晚时把这句和它的回复冲掉。
-  // 服务端收到 WebSocket 消息时才存这句，记录请求在连上之前就已发出，所以记录里一般不会已有它。
+  // 记录回来之前不能发送，回来后直接替换列表：先发的消息原来会被晚到的记录冲掉；
+  // 改成插到记录后面又可能显示两份（服务端处理记录请求慢时，查出的记录里已经有这句和它的回复）。
   // 过期的响应（StrictMode 下第一次的 effect、换账号前的请求）不用
   useEffect(() => {
     let stale = false;
     setMessages([]);
+    setHistoryLoaded(false);
     if (authToken) {
       fetchChatHistory().then(history => {
-        if (!stale) setMessages(sent => [...history, ...sent]);
+        if (stale) return;
+        setMessages(history);
+        setHistoryLoaded(true);
       });
       connectWebSocket();
     }
@@ -221,7 +228,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
 
   // 发送消息
   const handleSendMessage = useCallback(async () => {
-    if (!inputValue.trim() || isLoading) return;
+    if (!inputValue.trim() || isLoading || !historyLoaded) return;
     // 没连上（断线后等重连的 3 秒里 wsRef 为空，或正在连接）：提示并留着输入，不把发不出去的消息加进列表。
     // 原来 wsRef 为空时点发送什么也不发生；正在连接时先加进列表、清空输入框，才提示连接已断开
     const ws = wsRef.current;
@@ -247,7 +254,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     };
     setMessages(prev => [...prev, userMessage]);
     ws.send(JSON.stringify({ content }));
-  }, [inputValue, isLoading, addToast]);
+  }, [inputValue, isLoading, historyLoaded, addToast]);
 
   // 重试：服务端取消还没回完的那次，重新回答刚才那条消息（不再存一份）；那次已经回完时什么也不做
   const handleRetry = useCallback(() => {
@@ -435,15 +442,15 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyPress={handleKeyPress}
-                placeholder="和小Q聊聊音乐吧..."
+                placeholder={historyLoaded ? '和小Q聊聊音乐吧...' : '正在加载聊天记录...'}
                 maxLength={MAX_CHAT_MESSAGE_LENGTH}
                 className="flex-1 px-2.5 md:px-3 py-1.5 md:py-2 text-sm bg-transparent text-cyber-text placeholder:text-cyber-secondary/50 focus:outline-none resize-none max-h-24"
                 rows={1}
-                disabled={isLoading}
+                disabled={isLoading || !historyLoaded}
               />
               <button
                 onClick={handleSendMessage}
-                disabled={isLoading || !inputValue.trim()}
+                disabled={isLoading || !historyLoaded || !inputValue.trim()}
                 className="px-2.5 md:px-3 py-1.5 md:py-2 bg-cyber-primary text-cyber-bg rounded-md hover:bg-cyber-hover-primary hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:hover:scale-100 disabled:hover:bg-cyber-primary shadow-sm"
               >
                 {isLoading ? (
