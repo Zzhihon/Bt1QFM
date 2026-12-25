@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mime/multipart"
@@ -227,9 +226,7 @@ func (h *APIHandler) CreateAlbumHandler(w http.ResponseWriter, r *http.Request) 
 		Genre       string    `json:"genre"`
 		Description string    `json:"description"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		logger.Warn("解析创建专辑请求失败", logger.ErrorField(err))
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &input, maxJSONBody) {
 		return
 	}
 	// 没带发行时间时取今天，与专辑页的默认值一致：零值时间被 MySQL 8 默认的 NO_ZERO_DATE 拒绝，原来回 500

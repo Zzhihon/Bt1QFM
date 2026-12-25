@@ -128,7 +128,7 @@ func serve(handler http.HandlerFunc, target string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func decodeJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+func responseJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -196,7 +196,7 @@ func TestPlaylistDetailReturnsAllTracks(t *testing.T) {
 		"/playlist/track/all": `{"code":200,"songs":[{"id":1,"name":"a"},{"id":2,"name":"b"},{"id":3,"name":"c"}]}`,
 	})
 	rec := serve(newNeteaseHandler(client).playlistDetail, "/api/netease/playlist/detail?id=9")
-	body := decodeJSON(t, rec)
+	body := responseJSON(t, rec)
 	playlist := body["data"].(map[string]any)["playlist"].(map[string]any)
 
 	if body["success"] != true || playlist["name"] != "深夜" || playlist["id"] != 9.0 {
@@ -233,7 +233,7 @@ func TestPlaylistDetailToleratesOddTrackShapes(t *testing.T) {
 		"/playlist/track/all": `{"code":200,"songs":{"unexpected":true}}`,
 	})
 	rec := serve(newNeteaseHandler(client).playlistDetail, "/api/netease/playlist/detail?id=9")
-	body := decodeJSON(t, rec)
+	body := responseJSON(t, rec)
 	playlist := body["data"].(map[string]any)["playlist"].(map[string]any)
 	if rec.Code != http.StatusOK || !reflect.DeepEqual(playlist["tracks"], []any{}) {
 		t.Fatalf("status=%d tracks=%v, want 200 with empty tracks", rec.Code, playlist["tracks"])
@@ -244,7 +244,7 @@ func TestPlaylistDetailToleratesOddTrackShapes(t *testing.T) {
 func TestUserQueriesForwardTheUpstreamBody(t *testing.T) {
 	const playlists = `{"code":200,"more":false,"playlist":[{"id":1,"name":"我喜欢的音乐","trackCount":1200}]}`
 	_, client := newFakeNetease(t, map[string]string{"/user/playlist": playlists})
-	body := decodeJSON(t, serve(newNeteaseHandler(client).userPlaylists, "/api/netease/user/playlist?uid=1"))
+	body := responseJSON(t, serve(newNeteaseHandler(client).userPlaylists, "/api/netease/user/playlist?uid=1"))
 
 	var want any
 	json.Unmarshal([]byte(playlists), &want)
@@ -257,7 +257,7 @@ func TestSongDetailContract(t *testing.T) {
 	_, client := newFakeNetease(t, map[string]string{
 		"/song/detail": `{"code":200,"songs":[{"id":186016,"name":"晴天","ar":[{"id":6452,"name":"周杰伦"}],"al":{"id":1,"name":"叶惠美","picUrl":"http://p/1.jpg"},"dt":269000}]}`,
 	})
-	body := decodeJSON(t, serve(newNeteaseHandler(client).songDetail, "/api/netease/song/detail?ids=186016"))
+	body := responseJSON(t, serve(newNeteaseHandler(client).songDetail, "/api/netease/song/detail?ids=186016"))
 	data := body["data"].(map[string]any)
 	if body["success"] != true || data["name"] != "晴天" || data["dt"] != 269000.0 || data["coverUrl"] != "http://p/1.jpg" {
 		t.Fatalf("body = %v", body)
@@ -268,7 +268,7 @@ func TestSongDetailContract(t *testing.T) {
 
 	_, empty := newFakeNetease(t, map[string]string{"/song/detail": `{"code":200,"songs":[]}`})
 	rec := serve(newNeteaseHandler(empty).songDetail, "/api/netease/song/detail?ids=1")
-	if body := decodeJSON(t, rec); rec.Code != http.StatusOK || body["success"] != false || body["data"] != nil {
+	if body := responseJSON(t, rec); rec.Code != http.StatusOK || body["success"] != false || body["data"] != nil {
 		t.Fatalf("not found: status=%d body=%v, want 200 {success:false,data:null}", rec.Code, body)
 	}
 
@@ -284,7 +284,7 @@ func TestSongDetailsContract(t *testing.T) {
 		"/song/detail": `{"code":200,"songs":[{"id":1,"name":"a","al":{"picUrl":"http://p/1.jpg"}},{"id":3,"name":"c","al":{"picUrl":"http://p/3.jpg"}}]}`,
 	})
 	h := newNeteaseHandler(client)
-	body := decodeJSON(t, serve(h.songDetails, "/api/netease/song/details?ids=1,2,3"))
+	body := responseJSON(t, serve(h.songDetails, "/api/netease/song/details?ids=1,2,3"))
 	data, ok := body["data"].([]any)
 	if body["success"] != true || !ok || len(data) != 2 {
 		t.Fatalf("body = %v", body)
@@ -303,7 +303,7 @@ func TestSongDetailsContract(t *testing.T) {
 	}
 
 	_, empty := newFakeNetease(t, map[string]string{"/song/detail": `{"code":200,"songs":[]}`})
-	if body := decodeJSON(t, serve(newNeteaseHandler(empty).songDetails, "/api/netease/song/details?ids=9")); body["success"] != true || len(body["data"].([]any)) != 0 {
+	if body := responseJSON(t, serve(newNeteaseHandler(empty).songDetails, "/api/netease/song/details?ids=9")); body["success"] != true || len(body["data"].([]any)) != 0 {
 		t.Fatalf("none found: body = %v, want success with an empty array", body)
 	}
 
@@ -324,7 +324,7 @@ func TestSongDetailsContract(t *testing.T) {
 func TestLyricFailureKeepsTheLyricShape(t *testing.T) {
 	_, client := newFakeNetease(t, map[string]string{"/lyric/new": `{"code":-460,"msg":"Cheating"}`})
 	rec := serve(newNeteaseHandler(client).lyric, "/api/netease/lyric/new?id=1")
-	body := decodeJSON(t, rec)
+	body := responseJSON(t, rec)
 	if rec.Code != http.StatusInternalServerError || body["code"] != 500.0 {
 		t.Fatalf("status=%d body=%v", rec.Code, body)
 	}

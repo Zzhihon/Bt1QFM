@@ -6152,3 +6152,24 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **任务池**：批次 200 之后的前后端扫描各报 10 条，写进 TASKS：
 - 前端：T-WEB-99（本批）、T-WEB-100–106（TODO）、T-WEB-D3（听歌模式下在别的页面点歌，待产品决定）、T-SEC-D7（WebSocket 查询参数里的 JWT，先核对 nginx 日志格式）。
 - 后端：T-SEC-19–23、T-ROOM-18、T-ROOM-19、T-API-07、T-AUD-08、T-DEAD-09、T-TOOL-11。T-SEC-19、T-SEC-23、T-ROOM-18、T-AUD-08 已核对代码，其余是扫描时追代码得出的，动手前再核实。
+
+## 批次 202：JSON 请求体统一设上限（T-SEC-19）（2026-12-25）
+
+**问题**：server 包 17 处各自 `json.NewDecoder(r.Body).Decode`，只有批量加歌套了 `MaxBytesReader`。`json.Decoder` 遇到一个不闭合的超长字符串会一直读到请求体结束才报错：不登录就能向 `/api/auth/login` 发几百 MB，全部读进内存（后端扫描实测 200 MB 的请求体占约 521 MB）。
+
+**改法**：
+- 新增 `server/request_json.go`：`decodeJSON(w, r, &v, limit)` 套 `MaxBytesReader` 后解码，失败时记 Warn（带路径）；超过上限回 413“Request body too large”，格式不对回 400“Invalid request body”。默认上限 `maxJSONBody` 为 256 KiB，最长的正常请求是公告正文。
+- 17 处改用它，批量加歌传自己的 `maxPlaylistBatchBody`（1 MiB）。房间排序原来把“解码失败”和“缺 songId”合成一个判断，拆开后缺 songId 仍回“需要 fromIndex、toIndex 与 songId”。
+- 格式不对时的文案统一成“Invalid request body”：房间接口原来是“无效的请求”，公告接口原来是 JSON `{success:false, message:"请求参数错误"}`。前端从不发格式错误的请求体；公告前端 `api/announcement.ts` 读不到 JSON 时提示“公告接口请求失败：HTTP 4xx”。
+- `netease_handler_test.go` 里解析响应的测试辅助 `decodeJSON` 改名 `responseJSON`，避免与新函数同名。
+
+**测试**：
+- 新增 `TestLoginStopsReadingAtTheJSONLimit`：登录接口收到 `{"username":"` 后接 32 MiB 的 `x`，应回 413，且最多读 `maxJSONBody + 1` 字节。
+- `TestAddBatchToPlaylistReportsEachTrack` 加一条：超过 `maxJSONBody`、不到 1 MiB 的批量请求照常回 200（防止批量加歌误用默认上限）。
+- archtest 新增 `TestServerDecodesJSONOnlyThroughDecodeJSON`：server 包里除 `request_json.go` 外不许出现 `json.NewDecoder`。
+
+**复跑**：换回上一版 6 个处理函数文件：
+- `TestLoginStopsReadingAtTheJSONLimit` FAIL：“请求体超过 262144 字节应回 413，实际 400”“应读到 262144 字节就停，实际读了 33554445 字节”；
+- archtest 报 17 处 `json.NewDecoder in server`。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `go test -race`、deadcode、archtest；Redis 相关用例连本机 Redis 真跑，未跳过）。前端没改，没跑 web 门禁。

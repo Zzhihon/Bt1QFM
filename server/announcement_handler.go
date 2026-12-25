@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"Bt1QFM/core/auth"
@@ -55,8 +54,7 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) (uint, bool) {
 // decodeAnnouncementRequest 解析并校验创建/更新请求。
 func decodeAnnouncementRequest(w http.ResponseWriter, r *http.Request) (model.CreateAnnouncementRequest, bool) {
 	var req model.CreateAnnouncementRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		announcementFail(w, http.StatusBadRequest, "请求参数错误")
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return req, false
 	}
 	if req.Title == "" || req.Content == "" || req.Version == "" || req.Type == "" {

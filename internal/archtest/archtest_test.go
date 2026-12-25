@@ -383,6 +383,22 @@ func TestServerWritesJSONOnlyThroughWriteJSON(t *testing.T) {
 	})
 }
 
+// TestServerDecodesJSONOnlyThroughDecodeJSON：server 包的 JSON 请求体只经 decodeJSON（server/request_json.go）解码。
+// 原来 17 处各自 json.NewDecoder(r.Body).Decode，只有批量加歌套了 MaxBytesReader：
+// 一个不闭合的超长字符串整段读进内存才报错，不登录就能让进程 OOM（T-SEC-19，批次 202）
+func TestServerDecodesJSONOnlyThroughDecodeJSON(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if !strings.HasPrefix(rel, "server/") || rel == "server/request_json.go" || isTestCode(rel) {
+			return
+		}
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if importPath == "encoding/json" && name == "NewDecoder" {
+				t.Errorf("%s: json.NewDecoder in server; decode request bodies with decodeJSON", fset.Position(pos))
+			}
+		})
+	})
+}
+
 // TestServerRoutesDeclareMethods：HTTP 方法只在路由上限定（.Methods(...)），处理函数不再自己判断。
 // 批次 109 之前有 9 个处理函数各自比较 r.Method 并回 405，而它们的路由早已限定了方法：方法不对的请求
 // 根本到不了处理函数（落到兜底的静态文件服务），那些分支走不到，却让人以为方法是在处理函数里把关的。

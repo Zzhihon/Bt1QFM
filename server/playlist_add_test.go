@@ -139,6 +139,10 @@ func TestAddBatchToPlaylistReportsEachTrack(t *testing.T) {
 	if code, _ := post(`{"items":[{"trackId":1,"title":"` + strings.Repeat("x", maxPlaylistBatchBody) + `"}]}`); code != http.StatusRequestEntityTooLarge {
 		t.Errorf("请求体超过 %d 字节应回 413，实际 %d", maxPlaylistBatchBody, code)
 	}
+	// 批量加入用自己的上限：超过其他接口的 maxJSONBody、不到 maxPlaylistBatchBody 的照常处理
+	if code, body := post(`{"items":[{"trackId":1,"title":"` + strings.Repeat("x", maxJSONBody) + `"}]}`); code != http.StatusOK {
+		t.Errorf("请求体不到 %d 字节应照常处理，实际 %d：%s", maxPlaylistBatchBody, code, body)
+	}
 
 	// 查库出错后其余的歌不再逐首去查：每首都按同样的原因失败，库只查了一次
 	calls := 0

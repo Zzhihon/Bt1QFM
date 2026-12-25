@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -44,8 +43,7 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 	if req.Username == "" || req.Password == "" {
@@ -116,8 +114,7 @@ func identityTaken(users repository.UserRepository, selfID int64, username, emai
 // RegisterHandler handles user registration requests
 func (h *AuthHandler) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	var req RegisterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 	if req.Username == "" || req.Password == "" || req.Email == "" {

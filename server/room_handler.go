@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -75,8 +74,7 @@ func (h *RoomHandler) CreateRoomHandler(w http.ResponseWriter, r *http.Request) 
 	userID := caller.UserID
 
 	var req CreateRoomRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -119,8 +117,7 @@ func (h *RoomHandler) JoinRoomHandler(w http.ResponseWriter, r *http.Request) {
 	userID := caller.UserID
 
 	var req JoinRoomRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -154,8 +151,7 @@ func (h *RoomHandler) LeaveRoomHandler(w http.ResponseWriter, r *http.Request) {
 	userID := caller.UserID
 
 	var req LeaveRoomRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -240,8 +236,7 @@ func (h *RoomHandler) AddSongHandler(w http.ResponseWriter, r *http.Request) {
 	userID := caller.UserID
 
 	var req AddSongRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -318,7 +313,10 @@ func (h *RoomHandler) ReorderPlaylistHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var req ReorderPlaylistRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.SongID == "" {
+	if !decodeJSON(w, r, &req, maxJSONBody) {
+		return
+	}
+	if req.SongID == "" {
 		http.Error(w, "需要 fromIndex、toIndex 与 songId", http.StatusBadRequest)
 		return
 	}
@@ -346,8 +344,7 @@ func (h *RoomHandler) SwitchModeHandler(w http.ResponseWriter, r *http.Request) 
 	userID := caller.UserID
 
 	var req SwitchModeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -376,8 +373,7 @@ func (h *RoomHandler) TransferOwnerHandler(w http.ResponseWriter, r *http.Reques
 	userID := caller.UserID
 
 	var req TransferOwnerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -407,8 +403,7 @@ func (h *RoomHandler) GrantControlHandler(w http.ResponseWriter, r *http.Request
 	userID := caller.UserID
 
 	var req GrantControlRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 
@@ -483,8 +478,7 @@ func (h *RoomHandler) DisbandRoomHandler(w http.ResponseWriter, r *http.Request)
 	userID := caller.UserID
 
 	var req DisbandRoomRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的请求", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 

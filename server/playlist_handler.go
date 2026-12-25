@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -195,9 +194,7 @@ func (h *APIHandler) resolvePlaylistItem(userID int64, req playlistRequestItem) 
 // AddToPlaylistHandler 将歌曲添加到播放列表
 func (h *APIHandler) AddToPlaylistHandler(ctx context.Context, userID int64, w http.ResponseWriter, r *http.Request) {
 	var req playlistRequestItem
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		logger.Warn("解析加入播放列表请求失败", logger.Int64("userId", userID), logger.ErrorField(err))
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &req, maxJSONBody) {
 		return
 	}
 	item, problem := h.resolvePlaylistItem(userID, req)
@@ -246,14 +243,7 @@ func (h *APIHandler) AddBatchToPlaylistHandler(w http.ResponseWriter, r *http.Re
 	var body struct {
 		Items []playlistRequestItem `json:"items"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxPlaylistBatchBody)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &body, maxPlaylistBatchBody) {
 		return
 	}
 	if len(body.Items) == 0 || len(body.Items) > maxPlaylistBatch {
