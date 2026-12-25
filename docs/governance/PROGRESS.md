@@ -5993,3 +5993,32 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `PlayerContext.tsx`，FAIL：登录页请求了 `/streams/3/playlist.m3u8` 与 5 个分片。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 119/119。
+
+## 批次 195：房间聊天记录与之前收到的广播合并（T-WEB-96）（2026-12-25）
+
+**问题**：
+- 进房后 `RoomChat` 取最近 50 条聊天记录，回来后直接替换整个消息列表。记录回来之前收到的广播，如果服务端查记录时还没入库，就从界面上消失。
+- 广播里没有消息 id，前端拿毫秒时间戳当 id：对不上记录，同一毫秒的两条也会重复 key。
+- 换房间后，上一个房间的记录如果晚到，会替换掉新房间的列表。
+
+**改法**：
+- 服务端：`ChatData`、`SongSearchData` 带上存进聊天记录后的 `id`，与历史消息接口里的 id 相同。GORM 的 `Create` 会把新 id 写回 `msg`。`ChatData.ID` 是 `omitempty`：客户端发来的聊天也用这个结构，不带 id。
+- `testrepo.Rooms.CreateMessage` 与 GORM 一样把新 id 写回 `msg`。原来不写回，替身与真实仓库行为不一致。
+- 前端 `RoomContext`：广播的 id 取 `data.id`。旧版后端的广播没有 id，退回时间戳，后端上线后这条退路可以删。
+- 前端 `RoomChat`：
+  - 进房或换房间时清空列表、取记录。记录回来后，去掉列表里 id 已在记录中的广播，其余接在记录后面。
+  - effect 清理时标记作废，晚到的上一个房间的记录不再写入。
+  - 删掉 `hasLoadedHistory` 与单独的重置 effect。
+  - 历史消息的转换提成模块级的 `fromHistory`。
+
+**测试**：
+- Go：
+  - 新增 `TestChatBroadcastCarriesStoredID`：连发两条聊天，广播的 id 与记录里的相同，且各不相同。
+  - `TestSongSearchBroadcastMatchesHistory` 增加 id 断言。
+- e2e：新增“进房时聊天记录晚到”。记录接口延迟 1.5 秒，返回 id 6、7 两条；在此之前推送 id 7、8 两条广播。断言三条各显示一次，按 6、7、8 的顺序排列。
+
+**复跑**：
+- 换回上一版 `manager.go`：两个 Go 测试 FAIL，广播 id 为 0。
+- 换回上一版 `RoomChat.tsx`、`RoomContext.tsx`：e2e FAIL，“每条应只显示一次，实际 1,2,0”。live-msg 被记录替换掉了；stored-msg 出现两次，是同一毫秒的两条广播 key 相同，替换列表时留下了旧节点。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make check` 本机退出码 0（go-check 全部通过，e2e 120/120）。

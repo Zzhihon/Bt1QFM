@@ -596,7 +596,7 @@ func (m *RoomManager) SendMessage(ctx context.Context, roomID string, userID int
 	}
 
 	// 广播消息
-	chatData, _ := json.Marshal(&ChatData{Content: content})
+	chatData, _ := json.Marshal(&ChatData{ID: msg.ID, Content: content})
 	wsMsg := &WSMessage{
 		Type:     MsgTypeChat,
 		RoomID:   roomID,
@@ -670,7 +670,7 @@ func (m *RoomManager) SendSongSearchMessage(ctx context.Context, roomID string, 
 	}
 
 	// 构建 WebSocket 广播数据
-	data, _ := json.Marshal(&SongSearchData{Query: query, Songs: songs})
+	data, _ := json.Marshal(&SongSearchData{ID: msg.ID, Query: query, Songs: songs})
 	wsMsg := &WSMessage{
 		Type:     MsgTypeSongSearch,
 		RoomID:   roomID,

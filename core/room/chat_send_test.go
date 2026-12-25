@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,4 +59,29 @@ func TestChatNotBroadcastWhenNotStored(t *testing.T) {
 		t.Fatalf("发送者应收到带着原文 hello 的“没有发出去”提示，实际 %s %s", msg.Type, msg.Data)
 	}
 	noMessage(t, other, 200*time.Millisecond, "存不进聊天记录的消息不广播")
+}
+
+// 广播的聊天带着存进聊天记录后的 id，与历史消息接口里的相同：前端进房时取回记录，与在那之前收到的广播按 id 去重。
+// 原来广播里没有 id，前端拿毫秒时间戳当 id，既对不上记录，同一毫秒的两条也会重复
+func TestChatBroadcastCarriesStoredID(t *testing.T) {
+	r := newPresenceRoom(t, 10)
+	owner := r.connect(1, "owner")
+	var got []int64
+	for _, content := range []string{"first", "second"} {
+		if err := r.m.SendMessage(r.ctx, r.roomID, 1, "owner", content); err != nil {
+			t.Fatal(err)
+		}
+		var chat ChatData
+		if msg := nextMessage(t, owner); msg.Type != MsgTypeChat || json.Unmarshal(msg.Data, &chat) != nil || chat.Content != content {
+			t.Fatalf("应收到聊天 %q，实际 %s %s", content, msg.Type, msg.Data)
+		}
+		got = append(got, chat.ID)
+	}
+	history, err := r.m.GetMessages(r.ctx, r.roomID, 50, 0)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("聊天记录应有两条：%v err=%v", history, err)
+	}
+	if want := []int64{history[0].ID, history[1].ID}; !slices.Equal(got, want) || got[0] == got[1] {
+		t.Fatalf("广播的 id 应与聊天记录里的相同且各不相同：广播 %v、记录 %v", got, want)
+	}
 }

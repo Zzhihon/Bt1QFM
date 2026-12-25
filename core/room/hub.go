@@ -72,8 +72,10 @@ type WSMessage struct {
 	Timestamp int64           `json:"timestamp"`
 }
 
-// ChatData 聊天消息数据
+// ChatData 聊天消息数据。ID 是存进聊天记录后的消息 id，只在广播里有（客户端发来的没有），
+// 与历史消息接口里的 id 相同：前端据此把进房时取回的记录与在那之前收到的广播去重
 type ChatData struct {
+	ID      int64  `json:"id,omitempty"`
 	Content string `json:"content"`
 }
 
@@ -93,6 +95,7 @@ func noticeMessage(roomID string, userID int64, notice NoticeData) *WSMessage {
 // SongSearchData 歌曲搜索结果数据。卡片与存进聊天记录的同一份（model.SongCard），
 // 广播与历史消息接口里的形状一致
 type SongSearchData struct {
+	ID    int64              `json:"id"` // 聊天记录里的消息 id，同 ChatData.ID
 	Query string             `json:"query"`
 	Songs model.SongCardList `json:"songs"`
 }

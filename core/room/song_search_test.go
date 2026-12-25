@@ -32,6 +32,7 @@ func TestSongSearchBroadcastMatchesHistory(t *testing.T) {
 		t.Fatalf("应收到 song_search，实际 %+v", msg)
 	}
 	var broadcast struct {
+		ID    int64           `json:"id"`
 		Query string          `json:"query"`
 		Songs json.RawMessage `json:"songs"`
 	}
@@ -45,6 +46,9 @@ func TestSongSearchBroadcastMatchesHistory(t *testing.T) {
 	stored, _ := json.Marshal(history[0].Songs)
 	if broadcast.Query != "晴天" || string(broadcast.Songs) != string(stored) {
 		t.Fatalf("广播的卡片与聊天记录里的不一致：\n广播 %s %s\n记录 %s", broadcast.Query, broadcast.Songs, stored)
+	}
+	if broadcast.ID != history[0].ID {
+		t.Fatalf("广播的 id 应与聊天记录里的相同（前端据此去重），实际广播 %d、记录 %d", broadcast.ID, history[0].ID)
 	}
 }
 

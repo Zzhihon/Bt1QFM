@@ -1937,6 +1937,31 @@ const tests = [
     },
   },
   {
+    name: '进房时聊天记录晚到：之前收到的广播不丢，记录里已有的那条只显示一次，按时间先后排列',
+    async run({ chrome, app, wsSend, openSockets }) {
+      const isRoom = (path) => path.startsWith(`/ws/room/${ROOM_ID}`);
+      const stored = (id, content) => ({ id, roomId: ROOM_ID, userId: 2, username: 'owner', content, messageType: 'text', createdAt: new Date().toISOString() });
+      // 服务端查记录时 stored-msg 已入库（它的广播也先到了前端），live-msg 还没有
+      const page = await enterRoom(chrome, app, {
+        responses: [{ urlPattern: `*/api/rooms/${ROOM_ID}/messages*`, delay: 1500, body: [stored(6, 'history-only'), stored(7, 'stored-msg')] }],
+      });
+      await until(() => openSockets().filter(isRoom).length === 1, '进房后连着一条房间连接');
+      const shown = (text) => `document.body.textContent.split('${text}').length - 1`;
+      for (const [id, content] of [[7, 'stored-msg'], [8, 'live-msg']]) {
+        wsSend({ type: 'chat', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { id, content } });
+      }
+      await page.waitFor(`${shown('live-msg')} === 1`, '记录回来之前显示广播');
+      await page.waitFor(`${shown('history-only')} === 1`, '聊天记录回来');
+      await sleep(200);
+      const counts = await page.evaluate(`[${['history-only', 'stored-msg', 'live-msg'].map(shown).join(', ')}]`);
+      assert(counts.join() === '1,1,1', `每条应只显示一次（history-only、stored-msg、live-msg），实际 ${counts.join()}`);
+      const order = await page.evaluate(`['history-only', 'stored-msg', 'live-msg'].map((t) => document.body.textContent.indexOf(t))`);
+      assert(order[0] < order[1] && order[1] < order[2], `应按时间先后排列，实际位置 ${order.join()}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间聊天里自己的消息以服务端广播回来的为准：以 / 开头的普通消息自己也看得到，普通消息只显示一次，同一账号在另一个标签页发的也显示',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await enterRoom(chrome, app);

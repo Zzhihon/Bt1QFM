@@ -144,8 +144,9 @@ func (r *Rooms) UpdateMemberMode(_ context.Context, roomID string, userID int64,
 func (r *Rooms) CreateMessage(_ context.Context, msg *model.RoomMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	msg.ID = int64(len(r.messages[msg.RoomID]) + 1) // 与 GORM 的 Create 一样把新 id 写回 msg
 	r.messages[msg.RoomID] = append(r.messages[msg.RoomID], &model.RoomMessageWithUser{
-		ID: int64(len(r.messages[msg.RoomID]) + 1), RoomID: msg.RoomID, UserID: msg.UserID, Content: msg.Content,
+		ID: msg.ID, RoomID: msg.RoomID, UserID: msg.UserID, Content: msg.Content,
 		MessageType: msg.MessageType, Songs: msg.Songs, CreatedAt: msg.CreatedAt,
 	})
 	return nil

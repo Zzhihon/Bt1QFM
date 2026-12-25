@@ -19,6 +19,27 @@ interface ChatMessage {
   songs?: SongCardData[];
 }
 
+// 历史消息接口里的一条（服务端 model.RoomMessageWithUser）
+interface HistoryMessage {
+  id: number;
+  userId: number;
+  username: string;
+  content: string;
+  createdAt: string;
+  messageType: string;
+  songs?: SongCardData[];
+}
+
+const fromHistory = (msg: HistoryMessage): ChatMessage => ({
+  id: msg.id,
+  userId: msg.userId,
+  username: msg.username || '未知用户',
+  content: msg.content,
+  timestamp: new Date(msg.createdAt).getTime(),
+  type: msg.messageType === 'song_search' ? 'song_search' : 'chat',
+  songs: msg.songs,
+});
+
 const RoomChat: React.FC = () => {
   const { currentUser, authToken } = useAuth();
   const { sendMessage, isConnected, currentRoom, addSongToRoom } = useRoom();
@@ -27,7 +48,6 @@ const RoomChat: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const hasLoadedHistory = useRef(false);
 
   // 滚动到底部
   const scrollToBottom = useCallback(() => {
@@ -38,51 +58,31 @@ const RoomChat: React.FC = () => {
     scrollToBottom();
   }, [messages, scrollToBottom]);
 
-  // 加载历史消息
+  // 进房（或换了房间）时清空列表、取最近 50 条聊天记录。记录回来之前已经收到的广播不丢：
+  // 记录里已有的（按 id）去掉，其余接在记录后面（服务端查记录时它们还没入库）。
+  // 原来用记录直接替换整个列表，这几条就从界面上消失了；换房间后上一个房间的记录晚到，也会替换掉新房间的
   useEffect(() => {
-    const loadHistoryMessages = async () => {
-      if (!currentRoom?.id || !authToken || hasLoadedHistory.current) return;
-
+    setMessages([]);
+    const roomId = currentRoom?.id;
+    if (!roomId || !authToken) return;
+    let stale = false;
+    (async () => {
       try {
-        const response = await fetch(`/api/rooms/${currentRoom.id}/messages?limit=50`);
-
-        if (response.ok) {
-          const historyMessages = await response.json();
-          if (Array.isArray(historyMessages) && historyMessages.length > 0) {
-            const formattedMessages: ChatMessage[] = historyMessages.map((msg: {
-              id: number;
-              userId: number;
-              username: string;
-              content: string;
-              createdAt: string;
-              messageType: string;
-              songs?: SongCardData[];
-            }) => ({
-              id: msg.id,
-              userId: msg.userId,
-              username: msg.username || '未知用户',
-              content: msg.content,
-              timestamp: new Date(msg.createdAt).getTime(),
-              type: msg.messageType === 'song_search' ? 'song_search' : 'chat',
-              songs: msg.songs,
-            }));
-            setMessages(formattedMessages);
-            hasLoadedHistory.current = true;
-          }
-        }
+        const response = await fetch(`/api/rooms/${roomId}/messages?limit=50`);
+        if (!response.ok) return;
+        const historyMessages = await response.json();
+        if (stale || !Array.isArray(historyMessages)) return;
+        const history: ChatMessage[] = historyMessages.map(fromHistory);
+        const stored = new Set(history.map((m) => m.id));
+        setMessages((live) => [...history, ...live.filter((m) => !stored.has(m.id))]);
       } catch (err) {
         console.error('加载历史消息失败:', err);
       }
+    })();
+    return () => {
+      stale = true;
     };
-
-    loadHistoryMessages();
   }, [currentRoom?.id, authToken]);
-
-  // 房间切换时重置
-  useEffect(() => {
-    hasLoadedHistory.current = false;
-    setMessages([]);
-  }, [currentRoom?.id]);
 
   // 监听 WebSocket 消息（通过全局事件）。自己发的也以服务端广播回来的为准：服务端把聊天广播给房间里所有人，含发送者。
   // 原来先在本地显示、再滤掉自己的广播：以 / 开头的消息不在本地显示（服务端只把 /netease 当命令），自己永远看不到；

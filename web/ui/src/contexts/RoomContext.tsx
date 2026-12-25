@@ -312,9 +312,10 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       case 'chat':
         // 聊天消息 - 通过自定义事件分发给 RoomChat 组件
         if (message.userId && message.username && message.data) {
-          const chatData = message.data as { content: string };
+          // id 是聊天记录里的消息 id（RoomChat 据此与取回的记录去重）；旧版后端的广播没有，退回时间戳
+          const chatData = message.data as { id?: number; content: string };
           const chatMessage = {
-            id: message.timestamp,
+            id: chatData.id ?? message.timestamp,
             userId: message.userId,
             username: message.username,
             content: chatData.content,
@@ -355,9 +356,9 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // 歌曲搜索结果 - 通过自定义事件分发给 RoomChat 组件
         if (message.userId && message.username && message.data) {
           // 歌曲卡片原样交给 RoomChat：与聊天记录里的同一形状（服务端 model.SongCard）
-          const searchData = message.data as { query: string; songs?: SongCardData[] };
+          const searchData = message.data as { id?: number; query: string; songs?: SongCardData[] };
           const chatMessage = {
-            id: message.timestamp || Date.now(),
+            id: searchData.id ?? (message.timestamp || Date.now()),
             userId: message.userId,
             username: message.username,
             content: `搜索「${searchData.query}」的结果：`,
