@@ -15,7 +15,7 @@ const RoomCreate: React.FC = () => {
       return;
     }
 
-    // createRoom、joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
+    // createRoom、joinRoom 不抛错：失败时 RoomContext 已提示
     setIsCreating(true);
     const room = await createRoom(roomName.trim());
     // 创建成功后自动加入

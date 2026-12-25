@@ -22,7 +22,7 @@ const RoomJoin: React.FC = () => {
       return;
     }
 
-    // joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
+    // joinRoom 不抛错：失败时 RoomContext 已提示
     setIsJoining(true);
     const success = await joinRoom(id);
     setIsJoining(false);

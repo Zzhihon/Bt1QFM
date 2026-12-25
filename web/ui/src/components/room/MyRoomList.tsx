@@ -41,7 +41,7 @@ const MyRoomList: React.FC = () => {
     loadMyRooms();
   }, [loadMyRooms]);
 
-  // 快速加入房间。joinRoom 不抛错：失败时写进 RoomContext 的 error，由房间页提示
+  // 快速加入房间。joinRoom 不抛错：失败时 RoomContext 已提示
   const handleQuickJoin = async (roomId: string, roomName: string) => {
     setJoiningRoomId(roomId);
     const success = await joinRoom(roomId);

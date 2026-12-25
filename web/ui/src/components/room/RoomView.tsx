@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useRoom } from '../../contexts/RoomContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -79,7 +79,6 @@ const RoomView: React.FC = () => {
     myMember,
     isConnected,
     isLoading,
-    error,
     leaveRoom,
     disbandRoom,
     switchMode,
@@ -94,17 +93,6 @@ const RoomView: React.FC = () => {
   const [mobileTab, setMobileTab] = useState<'chat' | 'playlist' | 'members'>('chat'); // 移动端当前标签
   const [copied, setCopied] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
-
-  // 显示错误（排除重连过程中的状态信息）
-  useEffect(() => {
-    if (error) {
-      // 重连过程中的状态信息不弹 toast，只在顶部显示状态即可
-      const isReconnectingStatus = error.includes('秒后重连') || error.includes('等待恢复');
-      if (!isReconnectingStatus) {
-        addToast({ type: 'error', message: error, duration: 4000 });
-      }
-    }
-  }, [error, addToast]);
 
   // 复制房间 ID
   const handleCopyRoomId = async () => {

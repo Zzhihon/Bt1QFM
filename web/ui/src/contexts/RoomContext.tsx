@@ -31,7 +31,6 @@ interface RoomContextType {
   myMember: RoomMember | null;
   isConnected: boolean;
   isLoading: boolean;
-  error: string | null;
   reconnectAttempt: number; // 重连尝试次数
   isOwner: boolean; // 是否是房主
   isSyncing: boolean; // 一起听正在跟随房主切歌或调整进度
@@ -133,7 +132,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [myMember, setMyMember] = useState<RoomMember | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
 
   // 新增：详细的连接状态
@@ -392,7 +390,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             setIsConnected(true);
             setConnectionStatus('connected');
             setDisconnectReason(null);
-            setError(null);
             // 服务端注册好这条连接后，在线成员里才有自己；断线期间错过的成员与歌单变化也在这里补上
             // 取快照期间收到的上线、离开不能被快照盖掉：记下来，快照到了在它上面重放
             const roomId = currentRoomIdRef.current;
@@ -423,13 +420,14 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             closeReasonRef.current = reason;
             setDisconnectReason(reason);
 
-            // 根据断线原因设置错误消息
+            // 断线原因在收到时提示一次（不论在哪个页面，房间连接跨页面保留）；之后的状态由 ConnectionStatusIndicator 显示。
+            // 原来写进 error 由房间页弹出：error 不会清掉，每次回到房间页都再弹一遍旧消息
             const reasonMessages: Record<string, string> = {
               'heartbeat_timeout': '心跳超时，连接已断开',
               'replaced_by_new_connection': '您在其他地方登录，连接已断开',
               'server_error': '服务器错误',
             };
-            setError(reasonMessages[reason] || '连接已断开');
+            addToast({ type: 'error', message: reasonMessages[reason] || '连接已断开', duration: 4000 });
           }
         }
         break;
@@ -481,7 +479,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (reconnectAttemptsRef.current >= maxReconnectAttempts) {
       console.log('已达到最大重连次数，停止重连');
       setConnectionStatus('failed');
-      setError('连接失败，请刷新页面重试');
+      addToast({ type: 'error', message: '连接失败，请刷新页面重试', duration: 4000 });
       return;
     }
 
@@ -490,7 +488,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       console.log('网络离线，等待网络恢复...');
       setConnectionStatus('disconnected');
       setDisconnectReason('network_error');
-      setError('网络已断开，等待恢复...');
       return;
     }
 
@@ -501,7 +498,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const delay = getReconnectDelay(reconnectAttemptsRef.current - 1);
     const delaySeconds = Math.ceil(delay / 1000);
     console.log(`第 ${reconnectAttemptsRef.current} 次重连，${delay}ms 后尝试...`);
-    setError(`连接断开，${delaySeconds}秒后重连 (${reconnectAttemptsRef.current}/${maxReconnectAttempts})`);
 
     // 启动倒计时
     let countdown = delaySeconds;
@@ -530,7 +526,7 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         connectWebSocketRef.current(roomId);
       }
     }, delay);
-  }, [getReconnectDelay]);
+  }, [getReconnectDelay, addToast]);
 
   // 连接 WebSocket
   const connectWebSocket = useCallback((roomId: string) => {
@@ -597,7 +593,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     ws.onopen = () => {
       console.log('WebSocket 握手完成，等待服务端注册');
       setDisconnectReason(null);
-      setError(null);
       // 重连成功后重置计数器
       reconnectAttemptsRef.current = 0;
       setReconnectAttempt(0);
@@ -643,12 +638,11 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // 创建房间
   const createRoom = useCallback(async (name: string): Promise<Room | null> => {
     if (!authToken) {
-      setError('请先登录');
+      addToast({ type: 'error', message: '请先登录', duration: 4000 });
       return null;
     }
 
     setIsLoading(true);
-    setError(null);
 
     try {
       const response = await fetch('/api/rooms', {
@@ -666,22 +660,21 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const data = await response.json();
       return data.room;
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建房间失败');
+      addToast({ type: 'error', message: err instanceof Error ? err.message : '创建房间失败', duration: 4000 });
       return null;
     } finally {
       setIsLoading(false);
     }
-  }, [authToken]);
+  }, [authToken, addToast]);
 
   // 加入房间
   const joinRoom = useCallback(async (roomId: string): Promise<boolean> => {
     if (!authToken) {
-      setError('请先登录');
+      addToast({ type: 'error', message: '请先登录', duration: 4000 });
       return false;
     }
 
     setIsLoading(true);
-    setError(null);
 
     try {
       const response = await fetch('/api/rooms/join', {
@@ -714,12 +707,12 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加入房间失败');
+      addToast({ type: 'error', message: err instanceof Error ? err.message : '加入房间失败', duration: 4000 });
       return false;
     } finally {
       setIsLoading(false);
     }
-  }, [authToken, connectWebSocket, fetchRoomInfo, fetchRoomPlaylist]);
+  }, [authToken, connectWebSocket, fetchRoomInfo, fetchRoomPlaylist, addToast]);
 
   // 离开房间（暂时离开，房间仍然存在）
   const leaveRoom = useCallback(async (): Promise<void> => {
@@ -922,7 +915,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const handleOnline = () => {
       console.log('网络已恢复');
       if (currentRoomIdRef.current && !isConnected && !isManualDisconnectRef.current) {
-        setError('网络已恢复，正在重连...');
         // 重置重连计数，给予新的机会
         reconnectAttemptsRef.current = 0;
         setReconnectAttempt(0);
@@ -930,18 +922,8 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
     };
 
-    const handleOffline = () => {
-      console.log('网络已断开');
-      setError('网络已断开，等待恢复...');
-    };
-
     window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+    return () => window.removeEventListener('online', handleOnline);
   }, [isConnected, connectWebSocket]);
 
   // 页面可见性变化监听 - 页面重新可见时检查连接状态
@@ -957,7 +939,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           // 检查 WebSocket 是否已断开或处于关闭状态
           if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
             console.log('WebSocket 连接已断开，尝试重连...');
-            setError('检测到连接断开，正在重连...');
             reconnectAttemptsRef.current = 0;
             setReconnectAttempt(0);
             connectWebSocket(currentRoomIdRef.current);
@@ -983,7 +964,6 @@ export const RoomProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     myMember,
     isConnected,
     isLoading,
-    error,
     reconnectAttempt,
     isOwner,
     isSyncing,

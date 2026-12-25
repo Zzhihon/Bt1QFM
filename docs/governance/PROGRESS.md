@@ -5919,3 +5919,30 @@ basename 的取值与原来相同（`/1qfm`），由已有的 e2e 全部在 `/1q
 - 再临时去掉这条断言复跑，FAIL 在“等待超时：提示还没连上”（点发送什么也没发生）。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 117/117。
+
+## 批次 192：房间页反复弹出过期的错误（T-WEB-92）（2026-12-25）
+
+**问题**：`RoomContext` 的 `error` 同时装两类东西，而且从不清掉（`resetRoom` 不清）：
+- 操作失败（`createRoom`、`joinRoom` 的失败消息、“请先登录”）；
+- 连接状态（服务端断开原因、“连接失败，请刷新页面重试”、重连倒计时、断网与恢复）。
+
+`RoomView` 挂载时 `error` 有值就弹提示，靠 `includes('秒后重连')`、`includes('等待恢复')` 跳过重连状态。于是：
+- 加入失败提示“房间不存在”后，切到曲库再回房间页又弹一次（e2e 复现）；
+- 被服务端断开后，每次进房间页都再弹一遍断开原因。
+
+`ConnectionStatusIndicator` 已经按 `connectionStatus`、`disconnectReason` 显示全部连接状态；它只在断开原因未知时退回 `error`。
+
+**改法**：删掉 `error`，每条消息在出事的那一刻提示一次。
+- `createRoom`、`joinRoom` 失败时由 `RoomContext` 直接 `addToast`。三个调用方（创建、加入表单与“我的房间”）的注释随之更新。
+- 服务端发来 `connection_state: disconnected` 时按原因提示一次；重连次数用完时提示“连接失败，请刷新页面重试”。房间连接跨页面保留，这两条在任何页面都会提示。原来只在房间页提示，而且是回到房间页时才弹。
+- 重连倒计时、断网与恢复、页面重新可见时的“正在重连”不再写消息，只由连接指示器显示：
+  - 前两类原来就不弹；
+  - 后两类原来在房间页弹一次，房间页上指示器同时显示“连接中”。
+- 删掉 `RoomView` 的提示 effect。连接指示器在原因未知时显示“连接已断开”。
+- `offline` 监听只剩写 `error` 这一件事，随之删掉。断网时重连的判断仍由 `attemptReconnect` 查 `navigator.onLine`。
+
+**测试**：新增 e2e“加入房间失败只提示一次”。加入接口返回 404“房间不存在”，提示出现后开始数新出现的提示；切到曲库再点 Room 回到加入表单，断言没有再弹。已有的“在其他地方登录”“取不到房间信息”两个用例覆盖断开原因与加入失败的提示仍然出现。
+
+**复跑**：换回上一版 `RoomContext.tsx`、`RoomView.tsx`、`ConnectionStatusIndicator.tsx`，FAIL 在“回到房间页又弹出了上次的失败消息 1 次”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 118/118。

@@ -1362,6 +1362,25 @@ const tests = [
     },
   },
   {
+    name: '加入房间失败只提示一次：切到曲库再回房间页，不再弹出上次的失败消息',
+    async run({ chrome, app }) {
+      const page = await enterRoom(chrome, app, { responses: [{ urlPattern: '*/api/rooms/join', status: 404, body: '房间不存在' }] });
+      await page.waitFor(`document.body.innerText.includes('房间不存在')`, '提示房间不存在');
+      // 从这里起数新出现的提示：第一条可能还没消失，只看回到房间页后有没有再弹
+      await page.evaluate(`window.__staleToasts = 0; new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => {
+        if (n.nodeType === 1 && n.textContent.includes('房间不存在')) window.__staleToasts += 1;
+      }))).observe(document.body, { childList: true, subtree: true })`);
+      await openLibraryInApp(page);
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Room').click()`);
+      await page.waitFor(`!!document.querySelector('input[placeholder="输入 6 位房间号"]')`, '回到加入房间表单');
+      await sleep(500);
+      const stale = await page.evaluate(`window.__staleToasts`);
+      assert(stale === 0, `回到房间页又弹出了上次的失败消息 ${stale} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '另一个标签页换了账号：本页仍按本页登录的令牌发请求，与本页显示的用户和 WebSocket 一致',
     async run({ chrome, app, backendLog }) {
       const page = await openLoggedIn(chrome, app);

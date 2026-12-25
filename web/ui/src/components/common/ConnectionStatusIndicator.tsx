@@ -32,7 +32,6 @@ const ConnectionStatusIndicator: React.FC<ConnectionStatusIndicatorProps> = ({
     disconnectReason,
     reconnectAttempt,
     reconnectCountdown,
-    error,
     lastHeartbeat,
   } = useRoom();
 
@@ -134,7 +133,7 @@ const ConnectionStatusIndicator: React.FC<ConnectionStatusIndicatorProps> = ({
       case 'page_hidden':
         return '页面不可见';
       default:
-        return error || '连接已断开';
+        return '连接已断开';
     }
   };
 
