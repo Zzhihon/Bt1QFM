@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestIssueParseRoundTrip(t *testing.T) {
@@ -104,6 +106,18 @@ func TestPasswordHash(t *testing.T) {
 	}
 	if !VerifyPassword("pw", hash) || VerifyPassword("other", hash) {
 		t.Fatal("VerifyPassword mismatch")
+	}
+}
+
+// 用户不存在（hash 为空）时比对的哈希与真实用户的代价相同，结果总是不相符
+func TestAbsentUserHashCostsTheSame(t *testing.T) {
+	if cost, err := bcrypt.Cost([]byte(absentUserHash)); err != nil || cost != bcrypt.DefaultCost {
+		t.Fatalf("absentUserHash 的代价应为 %d，实际 %d（%v）", bcrypt.DefaultCost, cost, err)
+	}
+	for _, password := range []string{"", "absent-user", "pw"} {
+		if VerifyPassword(password, "") {
+			t.Errorf("hash 为空时 %q 不应相符", password)
+		}
 	}
 }
 

@@ -6211,3 +6211,21 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `netease_handler.go`，FAIL：四种不合法的 `ids` 回 200，上游收到了 `/song/detail` 请求。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+## 批次 206：登录时用户不存在也花一次 bcrypt 的时间（T-SEC-21 耗时部分）（2026-12-25）
+
+**问题**：登录接口找不到用户时直接回 401，跳过 bcrypt。存在的用户输错密码约 50 ms，不存在的约 5 µs，凭耗时就能判断账号在不在。
+
+**改法**：
+- `core/auth.VerifyPassword` 在 hash 为空时，比对一次常量 `absentUserHash`（按 `bcrypt.DefaultCost` 生成），再返回 false。没设密码的老账号同样走这条路，结果不变。
+- `server/auth_handler.go`：先取用户的哈希（用户不存在时为空串），再统一交给 `VerifyPassword` 判断，不再先判断 `user == nil`。
+
+**测试**：
+- 新增 `server.TestLoginTakesAsLongWhetherOrNotTheUserExists`：存在的用户输错密码，与不存在的用户名、不存在的邮箱登录，各取三次里最快的一次；不存在的不得快于存在的四分之一。
+- 新增 `core/auth.TestAbsentUserHashCostsTheSame`：`absentUserHash` 的代价等于 `bcrypt.DefaultCost`，hash 为空时任何密码都不相符。
+
+**复跑**：换回上一版两个文件，FAIL：“不存在的 nobody 登录耗时 5.042µs，存在的用户输错密码 50.179708ms”，邮箱那一条同样失败。新代码加 `-race` 连跑三次都通过。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+**剩下的**：登录限频没做。按账号限速可以在进程内做；按 IP 限速要先确认 nginx 是否传真实 IP。

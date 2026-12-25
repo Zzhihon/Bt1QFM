@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"Bt1QFM/core/auth"
 	"Bt1QFM/internal/testrepo"
@@ -119,5 +121,38 @@ func TestRegisterAndProfileRejectLoginNameOfAnotherUser(t *testing.T) {
 	}
 	if len(users.updated) != 2 || users.updated[0].Phone != "123" || users.updated[1].Username != "dave@example.com" {
 		t.Errorf("只有老用户改手机号、用户名改成自己的邮箱这两次应写库，实际 %+v", users.updated)
+	}
+}
+
+// 不存在的用户与存在的用户输错密码一样慢：原来不存在时跳过 bcrypt，响应快上千倍，凭耗时就能判断账号在不在（T-SEC-21）。
+// 各取三次里最快的一次比较，机器忙时两边一起变慢
+func TestLoginTakesAsLongWhetherOrNotTheUserExists(t *testing.T) {
+	hash, err := auth.HashPassword("pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := testrepo.NewUsers()
+	users.Put(model.User{ID: 1, Username: "dj", Email: "dj@example.com", PasswordHash: hash})
+	h := NewAuthHandler(users, auth.NewTokens("test-secret"))
+
+	fastest := func(name string) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 3 {
+			body := `{"username":"` + name + `","password":"wrong"}`
+			w := httptest.NewRecorder()
+			start := time.Now()
+			h.LoginHandler(w, httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body)))
+			best = min(best, time.Since(start))
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s 输错密码应回 401，实际 %d", name, w.Code)
+			}
+		}
+		return best
+	}
+	known := fastest("dj")
+	for _, name := range []string{"nobody", "nobody@example.com"} {
+		if unknown := fastest(name); unknown < known/4 {
+			t.Errorf("不存在的 %s 登录耗时 %v，存在的用户输错密码 %v：凭耗时能判断账号在不在", name, unknown, known)
+		}
 	}
 }

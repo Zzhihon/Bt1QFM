@@ -57,7 +57,12 @@ func (h *AuthHandler) LoginHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
 		return
 	}
-	if user == nil || !auth.VerifyPassword(req.Password, user.PasswordHash) {
+	// 用户不存在时 hash 为空，VerifyPassword 照样花一次比对的时间
+	var hash string
+	if user != nil {
+		hash = user.PasswordHash
+	}
+	if !auth.VerifyPassword(req.Password, hash) {
 		logger.Warn("[Login] 用户名或密码错误", logger.String("username", req.Username))
 		http.Error(w, "Invalid username/email or password", http.StatusUnauthorized)
 		return

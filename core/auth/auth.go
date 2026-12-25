@@ -34,8 +34,17 @@ func HashPassword(password string) (string, error) {
 	return string(bytes), nil
 }
 
-// VerifyPassword compares a password with a bcrypt hash.
+// absentUserHash 是用户不存在时拿来比对的哈希，按 bcrypt.DefaultCost 生成（auth_test 检查），与真实用户的比对一样慢。
+// 明文无关紧要：比对结果总是丢弃
+const absentUserHash = "$2a$10$oc1k1amdahCZHj0Qa0StGeyMojii8cfX.bvcooapE8Bh5vrR5SzZ6"
+
+// VerifyPassword 报告 password 是否与 hash 相符。hash 为空（用户不存在）时照样比对一次同样代价的哈希，再返回 false：
+// 原来用户不存在时登录接口跳过 bcrypt，响应快得多，凭耗时就能判断账号在不在（T-SEC-21）
 func VerifyPassword(password, hash string) bool {
+	if hash == "" {
+		_ = bcrypt.CompareHashAndPassword([]byte(absentUserHash), []byte(password))
+		return false
+	}
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
