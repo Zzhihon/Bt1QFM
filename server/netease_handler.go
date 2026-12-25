@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -80,21 +79,23 @@ func (h *neteaseHandler) search(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, searchResponse{Success: true, Data: items})
 }
 
-// songDetail 处理 GET /api/netease/song/detail?ids=：只返回第一首；没有这首歌时为 200 且 success 为 false
+// songDetail 处理 GET /api/netease/song/detail?ids=：只返回第一首；没有这首歌时为 200 且 success 为 false。
+// ids 与批量接口一样经 parseSongIDs 校验：原来原样转给上游（带站点账号的 cookie），绕过了批量接口的上限（T-SEC-23）
 func (h *neteaseHandler) songDetail(w http.ResponseWriter, r *http.Request) {
-	ids := r.URL.Query().Get("ids")
-	if ids == "" {
-		http.Error(w, "Missing required parameter: ids", http.StatusBadRequest)
+	ids, problem := parseSongIDs(r.URL.Query().Get("ids"))
+	if problem != "" {
+		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}
-	song, err := h.client.GetSongDetail(r.Context(), ids)
+	songs, err := h.client.GetSongDetails(r.Context(), ids)
 	switch {
-	case errors.Is(err, netease.ErrSongNotFound):
-		writeJSON(w, http.StatusOK, map[string]any{"success": false, "data": nil})
 	case err != nil:
-		logger.Error("获取网易云歌曲详情失败", logger.String("ids", ids), logger.ErrorField(err))
+		logger.Error("获取网易云歌曲详情失败", logger.Int64("firstId", ids[0]), logger.Int("count", len(ids)), logger.ErrorField(err))
 		http.Error(w, "Failed to fetch song detail", http.StatusInternalServerError)
+	case len(songs) == 0:
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "data": nil})
 	default:
+		song := songs[0]
 		song.CoverURL = song.Album.PicURL
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": song})
 	}

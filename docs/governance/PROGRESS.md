@@ -6199,3 +6199,15 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版 `ffmpeg_processor.go`，FAIL：“应调用 …/ffmpeg/bin/ffprobe 取时长：ffprobe execution failed”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（本机有 `/opt/homebrew/bin/ffmpeg`、`ffprobe`，用例真跑）。
+
+## 批次 205：`/api/netease/song/detail` 校验 ids（T-SEC-23）（2026-12-25）
+
+**问题**：`songDetail` 不登录、不校验 `ids`，把查询参数原样转给上游（带站点账号的 cookie），绕过了 `songDetails` 用 `parseSongIDs` 设的 100 个上限。
+
+**改法**：`songDetail` 也经 `parseSongIDs` 校验（1～100 个正整数，不合法回 400，不请求上游），再用 `GetSongDetails` 查询、只回第一首。成功、查不到（200 `{success:false,data:null}`）、上游失败（500）三种响应不变。仓库里没有调用这个路由的代码（前端用 `/song/details`），外部调用方可能传多个 ID，所以没有收紧成只收 1 个。
+
+**测试**：`TestSongDetailContract` 加一组：`ids` 为空、`1,abc`、`0`、`x&limit=1`、101 个时回 400，且上游一次也没被请求。
+
+**复跑**：换回上一版 `netease_handler.go`，FAIL：四种不合法的 `ids` 回 200，上游收到了 `/song/detail` 请求。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。

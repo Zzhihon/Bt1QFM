@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -275,6 +276,18 @@ func TestSongDetailContract(t *testing.T) {
 	down := netease.NewClient("http://127.0.0.1:1", "")
 	if rec := serve(newNeteaseHandler(down).songDetail, "/api/netease/song/detail?ids=1"); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("upstream down: status = %d, want 500", rec.Code)
+	}
+
+	// ids 与批量接口一样校验，不合法的不转给上游（原来原样转发，任意长度，带站点账号的 cookie）
+	fake, guarded := newFakeNetease(t, map[string]string{"/song/detail": `{"code":200,"songs":[]}`})
+	tooMany := strings.TrimSuffix(strings.Repeat("1,", maxSongDetailIDs+1), ",")
+	for _, ids := range []string{"", "1,abc", "0", "x&limit=1", tooMany} {
+		if rec := serve(newNeteaseHandler(guarded).songDetail, "/api/netease/song/detail?ids="+url.QueryEscape(ids)); rec.Code != http.StatusBadRequest {
+			t.Errorf("ids=%.20q: status = %d, want 400", ids, rec.Code)
+		}
+	}
+	if got := fake.requested(); len(got) != 0 {
+		t.Errorf("不合法的 ids 不应请求上游，实际请求了 %v", got)
 	}
 }
 
