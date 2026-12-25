@@ -6383,3 +6383,25 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **推送**：用户同意后，本地 master 推到 origin（`7029291..5b48c98`）。
 - CI 与 Docker Image CI 在跑。
 - Frontend Deploy 失败在“Setup SSH Key”（`ssh-keyscan` 连不上部署机）。安装依赖、构建、打包都成功，上传部署被跳过，线上前端没有变化。这是部署机或 secrets 的问题，不是代码问题。
+
+## 批次 214：CI 改为从 Go 模块代理编译 MinIO（T-TOOL-13）（2026-12-25）
+
+**问题**：推送 master 后，CI 的 go 任务在“Install ffmpeg and MinIO”失败：`curl: (22) The requested URL returned error: 410`。
+- 用 `curl -I` 核对：`dl.min.io/server/minio/release/linux-amd64/minio` 与 `.../archive/` 都是 410。`dl.min.io/aistor/...` 是 200，但那是商业版，需要许可证，不用它。
+- Docker Hub 的 `minio/minio`、`minio/mc` 取标签返回 UNAUTHORIZED（对照组 `library/redis` 正常列出 1296 个标签），镜像已删除。只剩冻结在 2025.7 的 `bitnamilegacy/minio`。
+- 结果：`make go-check` 在 CI 里一次都没跑起来，MySQL 测试从未在 CI 里执行。
+
+**改法**：CI 改为 `CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/bin" go install github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648`，打印版本后把目录加进 `$GITHUB_PATH`。
+- 这个 pseudo-version 对应 commit `9e49d5e7a648`，与本机 brew 的 `RELEASE.2025-10-15T17-29-55Z` 相同，本地和 CI 用同一份 MinIO。
+- 模块的 go.mod 没有 `replace`，要求 `go 1.24.0`，项目的 Go 1.25 可以直接 `go install`。
+- 测试仍由 `internal/testminio` 从 PATH 找 `minio` 自己起服务，本地与 CI 走同一条路径。
+
+**验证**：
+- 交叉编译 `GOOS=linux GOARCH=amd64`：退出码 0，113 秒（含下载依赖），产物是静态链接的 x86-64 ELF。
+- 本机按 CI 的命令装到临时 `RUNNER_TEMP`，放在 PATH 最前，`go test -count=1 -v ./storage/ ./core/audio/ ./cmd/ ./server/` 退出码 0。105 个 PASS，跳过的 5 个都是要 MySQL 的测试，没有残留的 minio 进程。
+- Linux runner 上的结果要推送后才能看到。
+
+**顺带核对的另外两个失败**（记为 T-TOOL-D1，需要用户检查服务器）：
+- Docker Image CI 的 build-and-push 成功，新镜像已在 Docker Hub 的 `zzhihong/1qfm:latest`；deploy 步骤 `dial tcp …: i/o timeout`。
+- Frontend Deploy 在 `ssh-keyscan` 失败。
+- 两者都是 GitHub runner 连不上部署机，线上前后端都没变。

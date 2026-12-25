@@ -42,13 +42,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      # 音频流水线测试使用真实的 ffmpeg 与 MinIO；CI 环境（CI=true）下缺失依赖会直接失败而不是跳过
+      # 音频流水线测试使用真实的 ffmpeg 与 MinIO；CI 环境（CI=true）下缺失依赖会直接失败而不是跳过。
+      # MinIO 社区版不再发布二进制和镜像（dl.min.io 返回 410 Gone，Docker Hub 的 minio/minio 已删除），
+      # 改为从 Go 模块代理按 commit 编译：与本机 brew 的 RELEASE.2025-10-15T17-29-55Z 是同一个 commit
       - name: Install ffmpeg and MinIO
+        env:
+          MINIO_VERSION: v0.0.0-20251015172955-9e49d5e7a648
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          sudo curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio
-          sudo chmod +x /usr/local/bin/minio
+          CGO_ENABLED=0 GOBIN="$RUNNER_TEMP/bin" go install "github.com/minio/minio@$MINIO_VERSION"
+          "$RUNNER_TEMP/bin/minio" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Build, vet, test (incl. architecture rules)
         run: make go-check
 
