@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"Bt1QFM/internal/testredis"
+	"Bt1QFM/model"
 
 	"github.com/go-redis/redis/v8"
 )
@@ -17,6 +18,31 @@ func describeItems(items []PlaylistItem) string {
 		parts = append(parts, fmt.Sprintf("%s@%d", item.Name, item.Position))
 	}
 	return fmt.Sprint(parts)
+}
+
+// 写播放状态（房主上报、切歌）时歌单一并续期：正在放歌的房间，歌单不会因为 24 小时没人改而过期。
+// 原来只有加歌、删歌、排序续期（T-ROOM-18）
+func TestPlaybackStateRenewsRoomPlaylist(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	roomID := fmt.Sprintf("test-%d", time.Now().UnixNano())
+	key := GetRoomPlaylistKey(roomID)
+	t.Cleanup(func() { RedisClient.Del(ctx, key, fmt.Sprintf(roomPlaybackKey, roomID)) })
+
+	rooms := NewRoomCache()
+	if _, err := rooms.AddToRoomPlaylist(ctx, roomID, PlaylistItem{SongID: "netease_1", Name: "x"}); err != nil {
+		t.Fatalf("加歌: %v", err)
+	}
+	// 相当于 23 小时没人改歌单
+	if err := RedisClient.Expire(ctx, key, time.Hour).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rooms.SetPlaybackState(ctx, roomID, &model.RoomPlaybackState{IsPlaying: true}); err != nil {
+		t.Fatalf("写播放状态: %v", err)
+	}
+	if ttl := RedisClient.TTL(ctx, key).Val(); ttl < roomTTL-time.Minute {
+		t.Errorf("写播放状态后歌单的过期时间应重设为 %v，实际 %v", roomTTL, ttl)
+	}
 }
 
 // 改动前写入的房间歌单删歌后位置不连续：删歌按存下的位置找，删后重新从 0 编号，并重设过期时间。

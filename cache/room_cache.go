@@ -32,7 +32,7 @@ func NewRoomCache() *RoomCache {
 
 // ========== 播放状态 ==========
 
-// SetPlaybackState 设置播放状态
+// SetPlaybackState 设置播放状态，并把播放状态与歌单的过期时间都重设为 roomTTL
 func (c *RoomCache) SetPlaybackState(ctx context.Context, roomID string, state *model.RoomPlaybackState) error {
 	if c.client == nil {
 		return fmt.Errorf("Redis client not initialized")
@@ -59,6 +59,9 @@ func (c *RoomCache) SetPlaybackState(ctx context.Context, roomID string, state *
 		"song_changed_at": state.SongChangedAt,
 	})
 	pipe.Expire(ctx, key, roomTTL)
+	// 歌单一并续期：房主每次上报、每次切歌都经过这里，正在放歌的房间歌单不会过期。
+	// 原来歌单只在加歌、删歌、排序时续期，一个天天在放、24 小时没人改歌单的房间会丢掉整个歌单（T-ROOM-18）
+	pipe.Expire(ctx, GetRoomPlaylistKey(roomID), roomTTL)
 	_, err := pipe.Exec(ctx)
 	return err
 }

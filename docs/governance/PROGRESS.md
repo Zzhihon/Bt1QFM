@@ -6173,3 +6173,17 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - archtest 报 17 处 `json.NewDecoder in server`。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `go test -race`、deadcode、archtest；Redis 相关用例连本机 Redis 真跑，未跳过）。前端没改，没跑 web 门禁。
+
+## 批次 203：放歌时房间歌单一并续期（T-ROOM-18）（2026-12-25）
+
+**问题**：房间歌单 `room:<id>:playlist` 的 24 小时过期时间只在加歌、删歌、排序时重设。房主上报、切歌只续期播放状态。一个天天在放歌、24 小时没人改歌单的房间会丢掉整个歌单，而房间本身在 MySQL 里永久有效。
+
+**改法**：`cache.RoomCache.SetPlaybackState` 在同一个 pipeline 里多发一条 `EXPIRE room:<id>:playlist 24h`。房主上报（`master_report`）、切歌（`song_change`）、播放控制（`UpdatePlayback`）都经过它，不多一次往返；歌单不存在时 `EXPIRE` 什么也不做。
+
+**测试**：新增 `cache.TestPlaybackStateRenewsRoomPlaylist`，在真实 Redis 上运行：加一首歌，把歌单的过期时间改成 1 小时（相当于 23 小时没人改），写一次播放状态，断言歌单的过期时间回到 24 小时。
+
+**复跑**：换回上一版 `room_cache.go`，FAIL：“写播放状态后歌单的过期时间应重设为 24h0m0s，实际 1h0m0s”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
+
+**待确认**：24 小时既没放歌也没改歌单的房间仍会丢歌单，要不要永久保留记为 T-ROOM-D4。
