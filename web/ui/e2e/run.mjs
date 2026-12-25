@@ -441,6 +441,28 @@ const tests = [
     },
   },
   {
+    name: '聊天助手：聊天记录晚于 WebSocket 收到的回复回来时排在前面，不冲掉这条回复',
+    async run({ chrome, app, wsSend, openSockets }) {
+      const old = { id: 7, sessionId: 1, role: 'assistant', content: '历史回复-e2e', createdAt: '2026-01-01T00:00:00Z' };
+      const page = await openChat(chrome, app, openSockets, {
+        responses: [{ urlPattern: '*/api/chat/history*', delay: 2000, body: { session: { id: 1 }, messages: [old] } }],
+      });
+      wsSend({ type: 'start' });
+      wsSend({ type: 'content', content: '先到的答复-e2e' });
+      wsSend({ type: 'end' });
+      await page.waitFor(`document.body.innerText.includes('先到的答复-e2e')`, '收到回复');
+      assert(!(await page.evaluate(`document.body.innerText.includes('历史回复-e2e')`)), '用例前提：聊天记录应还没回来');
+
+      const input = `document.querySelector('textarea[placeholder="和小Q聊聊音乐吧..."]')`;
+      await page.waitFor(`!!${input} && !${input}.disabled`, '聊天记录回来', 8000);
+      const at = await page.evaluate(`['历史回复-e2e', '先到的答复-e2e'].map((s) => document.body.innerText.indexOf(s))`);
+      assert(at[1] >= 0, '聊天记录回来后不应冲掉已收到的回复');
+      assert(at[0] >= 0 && at[0] < at[1], `聊天记录应排在前面，位置 ${at}`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '聊天助手：聊天记录 5 秒没回来就放开输入框，可以照常聊',
     async run({ chrome, app, openSockets }) {
       const page = await openChat(chrome, app, openSockets, {

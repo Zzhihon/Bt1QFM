@@ -195,9 +195,10 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
   }, [authToken, addToast, finishReply]);
 
   // 初始化：authToken 变化时换成这个账号的聊天记录并重连。
-  // 记录回来之前不能发送，回来后直接替换列表：先发的消息原来会被晚到的记录冲掉；
-  // 改成插到记录后面又可能显示两份（服务端处理记录请求慢时，查出的记录里已经有这句和它的回复）。
-  // 过期的响应（StrictMode 下第一次的 effect、换账号前的请求）不用
+  // 记录回来之前不能发送：原来先发的消息会被晚到的记录冲掉；放到记录后面又可能显示两份
+  // （服务端处理记录请求慢时，查出的记录里已经有这句和它的回复）。
+  // 记录排在已收到的消息之前，不直接替换：记录回来之前用户发不出消息，列表里没有他的消息，不会重复；
+  // 替换则会丢掉这期间经 WebSocket 收到的消息。过期的响应（StrictMode 下第一次的 effect、换账号前的请求）不用
   useEffect(() => {
     let stale = false;
     setMessages([]);
@@ -205,7 +206,7 @@ const ChatChannel: React.FC<ChatChannelProps> = ({ className = '' }) => {
     if (authToken) {
       fetchChatHistory().then(history => {
         if (stale) return;
-        setMessages(history);
+        setMessages(received => [...history, ...received]);
         setHistoryLoaded(true);
       });
       connectWebSocket();
