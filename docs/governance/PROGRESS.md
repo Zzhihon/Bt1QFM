@@ -6356,3 +6356,30 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - 负载降到约 11 后逐条重跑那 15 条，14 条通过。剩下的“离开房间后点播放：从进房前的进度播放…”连续 3 次失败（应到 8.5 秒左右，实际 7.3 秒左右）。
 - 把这批改的 4 个源文件换回 HEAD（批次 211，当时 127/127 通过）重新构建，这条同样失败。所以它不是这批引入的，是本机当前环境的问题（音频播放推进得慢）。
 - 在 mac-air 上跑完整 e2e 做确认，结果补在下一批的记录里。
+
+## 批次 213：收藏页歌单详情先看状态码，“重试”重发失败的那个请求（T-WEB-103）（2026-12-25）
+
+**问题**：
+- `Collections.fetchPlaylistDetail` 不看状态码就 `json()`。上游失败时服务端回 500 纯文本，解析抛错后提示“请检查网络连接”。同文件的歌单列表早已修过这个问题。
+- 错误页的“重试”固定调用 `fetchUserPlaylists`：打开歌单详情失败后点重试，重取的是歌单列表。
+
+**改法**：
+- `error` 状态改为 `{ message, retry }`。`fetchUserPlaylists` 与 `fetchPlaylistDetail` 失败时经各自的 `fail(message)` 记下重发自己的办法，错误页的“重试”调用 `error.retry`。
+- 详情先看 `response.ok`，失败时提示“获取歌单详情失败”。
+- 删掉详情里打印响应与前 5 首歌的调试日志。
+
+**测试**：新增 e2e“收藏页打开歌单详情失败（服务端回 500 纯文本）”。详情第一次回 500 纯文本，应提示“获取歌单详情失败”而不是网络问题；点“重试”后打开详情。断言详情请求共 2 次，歌单列表没有重取。写用例时发现夹具先取 body 再取 status，计数要在 body 里加。
+
+**复跑**：换回上一版 `Collections.tsx`，FAIL：“服务端回了 500，不应提示成网络问题”。
+
+**验证**：
+- 在 mac-air（M4，10 核，1 分钟负载约 2）上运行，退出码都是 0，e2e 130/130：
+  ```
+  rsync -az --delete --exclude .git --exclude node_modules --exclude dist --exclude '.env*' --exclude .claude ./web/ui/ mac-air:remote-tests/bt1qfm-web/
+  ssh mac-air 'zsh -lc "cd ~/remote-tests/bt1qfm-web && corepack yarn install --immutable && node scripts/check-conventions.mjs src && corepack yarn typecheck && corepack yarn build && node scripts/check-tailwind-classes.mjs src dist; node e2e/run.mjs"'
+  ```
+- 补记批次 212：同一台 mac-air 上用批次 212 的代码跑全量 e2e，127/129。两条失败的单独重跑都通过；本机连续失败的“离开房间后点播放”在 mac-air 上通过。偶发失败记为 T-TOOL-12。
+
+**推送**：用户同意后，本地 master 推到 origin（`7029291..5b48c98`）。
+- CI 与 Docker Image CI 在跑。
+- Frontend Deploy 失败在“Setup SSH Key”（`ssh-keyscan` 连不上部署机）。安装依赖、构建、打包都成功，上传部署被跳过，线上前端没有变化。这是部署机或 secrets 的问题，不是代码问题。

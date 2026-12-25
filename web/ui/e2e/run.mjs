@@ -3733,6 +3733,44 @@ const tests = [
     },
   },
   {
+    name: '收藏页打开歌单详情失败（服务端回 500 纯文本）：提示获取详情失败而不是网络问题，“重试”重发详情请求、不重取歌单列表',
+    async run({ chrome, app }) {
+      const song = { id: 2, name: 'retry-detail-song', ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] };
+      const summary = { id: 78, name: '详情会失败的歌单', coverImgUrl: '', playCount: 0, description: '', trackCount: 1, updateTime: 0 };
+      let detailCalls = 0;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: { ...user, neteaseUID: '123' } } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
+          {
+            urlPattern: '*/api/netease/playlist/detail*',
+            // 第一次上游失败：与服务端一样回 500 纯文本（字符串 body 以 text/plain 应答）。夹具先取 body 再取 status，计数在 body 里加
+            body: () => (++detailCalls === 1 ? 'Failed to fetch playlist detail' : { success: true, data: { playlist: { ...summary, createTime: 0, creator: { nickname: 'e2e' }, tracks: [song] } } }),
+            status: () => (detailCalls === 1 ? 500 : 200),
+          },
+          { urlPattern: '*/api/netease/song/details*', body: { data: [] } },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
+        ],
+        initScript: loggedIn(),
+      });
+      const fetched = (path) => page.requests.filter((r) => new URL(r.url).pathname === path).length;
+      await page.goto(`${app}${BASE}/collections`);
+      const card = `[...document.querySelectorAll('div.cursor-pointer')].find((el) => el.innerText.includes('详情会失败的歌单'))`;
+      await page.waitFor(`!!${card}`, '显示收藏的歌单');
+      await page.evaluate(`${card}.click()`);
+      await page.waitFor(`document.body.innerText.includes('获取歌单详情失败')`, '详情失败时提示获取详情失败');
+      assert(!(await page.evaluate(`document.body.innerText.includes('请检查网络连接')`)), '服务端回了 500，不应提示成网络问题');
+      const lists = fetched('/api/netease/user/playlist');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '重试').click()`);
+      await page.waitFor(`document.body.innerText.includes('retry-detail-song')`, '重试后打开歌单详情');
+      assert(fetched('/api/netease/playlist/detail') === 2, `重试应重发详情请求，共 2 次，实际 ${fetched('/api/netease/playlist/detail')} 次`);
+      assert(fetched('/api/netease/user/playlist') === lists, '重试详情不应重取歌单列表');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '收藏页“添加全部”：加入期间按钮禁用，再点不会再发一批；服务端说已在列表里的（added:false）算作已在列表中',
     async run({ chrome, app }) {
       const song = (id, name) => ({ id, name, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: '' }, dt: 30000, alia: [] });

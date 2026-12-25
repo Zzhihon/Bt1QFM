@@ -209,7 +209,8 @@ const Collections: React.FC = () => {
   const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // 失败的请求：说明与重发它的办法。“重试”重发失败的那一个：原来一律重取歌单列表，打开歌单详情失败后点重试只回到列表
+  const [error, setError] = useState<{ message: string; retry: () => void } | null>(null);
   const [retryingTrack, setRetryingTrack] = useState<number | null>(null);
   const [addingAll, setAddingAll] = useState(false); // “添加全部”逐首请求期间禁用按钮，几百首要好几秒
 
@@ -246,8 +247,9 @@ const Collections: React.FC = () => {
 
   // 获取用户歌单
   const fetchUserPlaylists = useCallback(async () => {
+    const fail = (message: string) => setError({ message, retry: () => void fetchUserPlaylists() });
     if (!neteaseBound) {
-      setError('请先在个人资料中绑定网易云账号');
+      fail('请先在个人资料中绑定网易云账号');
       return;
     }
 
@@ -261,7 +263,7 @@ const Collections: React.FC = () => {
       if (!uid && neteaseUsername) {
         uid = await getUserIdByNickname(neteaseUsername) || '';
         if (!uid) {
-          setError('无法找到该网易云用户，请检查用户名是否正确');
+          fail('无法找到该网易云用户，请检查用户名是否正确');
           setLoading(false);
           return;
         }
@@ -274,52 +276,38 @@ const Collections: React.FC = () => {
       if (data?.success && data.data.playlist) {
         setPlaylists(data.data.playlist);
       } else {
-        setError('获取歌单失败');
+        fail('获取歌单失败');
       }
     } catch (error) {
       console.error('获取歌单失败:', error);
-      setError('获取歌单失败，请检查网络连接');
+      fail('获取歌单失败，请检查网络连接');
     } finally {
       setLoading(false);
     }
   }, [neteaseBound, neteaseUsername, neteaseUID, getUserIdByNickname]);
 
-  // 获取歌单详情
+  // 获取歌单详情。上游失败时服务端回 500 纯文本：先看状态码（原来直接 json()，解析失败后提示成网络问题）
   const fetchPlaylistDetail = useCallback(async (playlistId: number) => {
+    const fail = (message: string) => setError({ message, retry: () => void fetchPlaylistDetail(playlistId) });
     setLoading(true);
     setError(null);
 
     try {
-      console.log('正在获取歌单详情，ID:', playlistId);
       const response = await fetch(`/api/netease/playlist/detail?id=${playlistId}`);
+      const data = response.ok ? await response.json() : null;
 
-      const data = await response.json();
-      console.log('歌单详情API响应:', data);
-
-      if (data.success && data.data && data.data.playlist) {
-        const playlistData = data.data.playlist;
-        
+      if (data?.success && data.data?.playlist) {
         // 确保tracks字段存在且为数组
-        if (!playlistData.tracks) {
-          playlistData.tracks = [];
+        if (!data.data.playlist.tracks) {
+          data.data.playlist.tracks = [];
         }
-        
-        console.log('歌单歌曲数量:', playlistData.tracks.length);
-        console.log('前5首歌曲:', playlistData.tracks.slice(0, 5).map((song: NeteaseSong) => ({
-          id: song.id,
-          name: song.name,
-          artist: song.ar?.map(a => a.name).join(', '),
-          album: song.al?.name
-        })));
-        
         setSelectedPlaylist(data.data);
       } else {
-        console.error('歌单详情API返回格式异常:', data);
-        setError('获取歌单详情失败：数据格式异常');
+        fail('获取歌单详情失败');
       }
     } catch (error) {
       console.error('获取歌单详情失败:', error);
-      setError('获取歌单详情失败，请检查网络连接');
+      fail('获取歌单详情失败，请检查网络连接');
     } finally {
       setLoading(false);
     }
@@ -389,9 +377,9 @@ const Collections: React.FC = () => {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen text-center">
         <AlertCircle className="h-16 w-16 text-cyber-red mb-4" />
-        <p className="text-cyber-red mb-4">{error}</p>
+        <p className="text-cyber-red mb-4">{error.message}</p>
         <button 
-          onClick={fetchUserPlaylists}
+          onClick={error.retry}
           className="px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary transition-colors"
         >
           重试
