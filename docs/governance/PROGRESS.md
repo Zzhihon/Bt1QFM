@@ -6275,3 +6275,15 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `-race`）。
 
 **剩下的**：多个账号、多条连接一起刷仍能让上游限流。要不要给全站限制同时搜歌的数量，看上游的实际限额再定。
+
+## 批次 209：放歌时的歌单续期改为最多每小时一次（批次 203 的审查）（2026-12-25）
+
+**问题**：批次 201–207 的独立审查发现，批次 203 在每次写播放状态时都 `EXPIRE` 歌单。加歌、删歌、排序经 `playlistStore.update` 在 WATCH 歌单期间读、改、写，`EXPIRE` 会改动这个键，让 WATCH 失效、事务作废重来。房主每 5 秒上报一次，play、pause、seek、切歌时也上报；连撞 3 次，加歌就回“playlist kept changing”。审查者用真实 Redis 复现过。
+
+**改法**：`SetPlaybackState` 的 pipeline 里把 `EXPIRE 歌单` 换成 `TTL 歌单`（读取不算改动）。执行后剩余时间不到 `roomTTL - playlistRenewEvery`（23 小时）才单独发一次 `EXPIRE`：放歌期间最多每小时续期一次，歌单不存在（-2）或没有过期时间（-1）时什么也不做。
+
+**测试**：新增 `cache.TestPlaybackStateDoesNotAbortPlaylistEdits`，在真实 Redis 上运行：WATCH 着歌单，中间调用一次 `SetPlaybackState`，再提交 ZADD，事务应成功。原有的 `TestPlaybackStateRenewsRoomPlaylist`（剩余 1 小时时写播放状态，续回 24 小时）照常通过。
+
+**复跑**：换回上一版 `room_cache.go`，新用例 FAIL：“房主上报不应让 WATCH 着歌单的改动作废，实际 redis: transaction failed”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。

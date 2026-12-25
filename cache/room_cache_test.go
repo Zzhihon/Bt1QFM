@@ -45,6 +45,35 @@ func TestPlaybackStateRenewsRoomPlaylist(t *testing.T) {
 	}
 }
 
+// 歌单的过期时间还很新时，写播放状态不碰歌单：EXPIRE 会让正 WATCH 着歌单的加歌作废重试，
+// 房主每 5 秒上报一次，原来每次都续期，撞上 3 次加歌就失败（批次 203 的独立审查，真实 Redis 复现）
+func TestPlaybackStateDoesNotAbortPlaylistEdits(t *testing.T) {
+	testredis.Use(t, &RedisClient)
+	ctx := context.Background()
+	roomID := fmt.Sprintf("test-%d", time.Now().UnixNano())
+	key := GetRoomPlaylistKey(roomID)
+	t.Cleanup(func() { RedisClient.Del(ctx, key, fmt.Sprintf(roomPlaybackKey, roomID)) })
+
+	rooms := NewRoomCache()
+	if _, err := rooms.AddToRoomPlaylist(ctx, roomID, PlaylistItem{SongID: "netease_1", Name: "x"}); err != nil {
+		t.Fatalf("加歌: %v", err)
+	}
+	// 与 playlistStore.update 相同：WATCH 着歌单读、改、写，中间夹着一次房主上报
+	err := RedisClient.Watch(ctx, func(tx *redis.Tx) error {
+		if err := rooms.SetPlaybackState(ctx, roomID, &model.RoomPlaybackState{IsPlaying: true}); err != nil {
+			return err
+		}
+		_, err := tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.ZAdd(ctx, key, &redis.Z{Score: 1, Member: `{"songId":"netease_2","name":"y","position":1}`})
+			return nil
+		})
+		return err
+	}, key)
+	if err != nil {
+		t.Fatalf("房主上报不应让 WATCH 着歌单的改动作废，实际 %v", err)
+	}
+}
+
 // 改动前写入的房间歌单删歌后位置不连续：删歌按存下的位置找，删后重新从 0 编号，并重设过期时间。
 // 发起者看到的那首（songID）与这个位置上的不同时不删；songID 为空（旧版前端）只按位置找
 func TestRemoveFromRoomPlaylistMatchesStoredPositionAndSong(t *testing.T) {

@@ -18,6 +18,8 @@ const (
 	roomPlaylistKey = "room:%s:playlist" // Sorted Set，读写见 roomPlaylist
 	roomPlaybackKey = "room:%s:playback" // Hash: 播放状态
 	roomTTL         = 24 * time.Hour
+	// playlistRenewEvery：放歌时歌单最多这么久续期一次（见 SetPlaybackState）
+	playlistRenewEvery = time.Hour
 )
 
 // RoomCache 房间缓存操作
@@ -59,11 +61,19 @@ func (c *RoomCache) SetPlaybackState(ctx context.Context, roomID string, state *
 		"song_changed_at": state.SongChangedAt,
 	})
 	pipe.Expire(ctx, key, roomTTL)
+	playlistKey := GetRoomPlaylistKey(roomID)
+	playlistTTL := pipe.TTL(ctx, playlistKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return err
+	}
 	// 歌单一并续期：房主每次上报、每次切歌都经过这里，正在放歌的房间歌单不会过期。
-	// 原来歌单只在加歌、删歌、排序时续期，一个天天在放、24 小时没人改歌单的房间会丢掉整个歌单（T-ROOM-18）
-	pipe.Expire(ctx, GetRoomPlaylistKey(roomID), roomTTL)
-	_, err := pipe.Exec(ctx)
-	return err
+	// 原来歌单只在加歌、删歌、排序时续期，一个天天在放、24 小时没人改歌单的房间会丢掉整个歌单（T-ROOM-18）。
+	// 只在剩余时间不到 roomTTL-playlistRenewEvery 时续期：EXPIRE 会让正 WATCH 着歌单的改动（加歌、删歌、排序）作废重试，
+	// 房主每 5 秒上报一次，每次都续期就常常撞上，连撞 3 次加歌就失败。TTL 不算改动。歌单不存在（-2）时什么也不做
+	if ttl := playlistTTL.Val(); ttl > 0 && ttl < roomTTL-playlistRenewEvery {
+		return c.client.Expire(ctx, playlistKey, roomTTL).Err()
+	}
+	return nil
 }
 
 // GetPlaybackState 获取播放状态
