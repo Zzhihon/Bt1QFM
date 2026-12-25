@@ -18,6 +18,7 @@ type TrackRepository interface {
 	UpdateTrackCoverArtPath(trackID int64, coverPath string) error
 	UpdateTrackStatus(trackID int64, status string) error
 	UpdateTrackState(trackID int64, state int8) error
+	GetTrackIDsByStatus(status string) ([]int64, error)
 }
 
 // mysqlTrackRepository implements TrackRepository for MySQL.
@@ -31,9 +32,11 @@ func NewMySQLTrackRepository() TrackRepository {
 }
 
 // CreateTrack adds a new track to the database.
+// 新曲目只在上传流程的开头建立，状态一律记为 model.TrackStatusTranscoding（写回 track.Status），
+// 转码结束时改为完成或失败。原来不写这一列，取默认值 "processing"，与加这一列之前的曲目分不开
 func (r *mysqlTrackRepository) CreateTrack(track *model.Track) (int64, error) {
-	query := `INSERT INTO tracks (title, artist, album, cover_art_path, hls_playlist_path, duration, user_id, source, created_at, updated_at)
-	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO tracks (title, artist, album, cover_art_path, hls_playlist_path, duration, user_id, source, status, created_at, updated_at)
+	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	stmt, err := r.DB.Prepare(query)
 	if err != nil {
 		return 0, fmt.Errorf("failed to prepare statement for CreateTrack: %w", err)
@@ -45,7 +48,8 @@ func (r *mysqlTrackRepository) CreateTrack(track *model.Track) (int64, error) {
 	if track.Source == "" {
 		track.Source = "library"
 	}
-	res, err := stmt.Exec(track.Title, track.Artist, track.Album, track.CoverArtPath, track.HLSPlaylistPath, track.Duration, track.UserID, track.Source, now, now)
+	track.Status = model.TrackStatusTranscoding
+	res, err := stmt.Exec(track.Title, track.Artist, track.Album, track.CoverArtPath, track.HLSPlaylistPath, track.Duration, track.UserID, track.Source, track.Status, now, now)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute CreateTrack: %w", err)
 	}
@@ -164,4 +168,22 @@ func (r *mysqlTrackRepository) UpdateTrackState(trackID int64, state int8) error
 		return fmt.Errorf("failed to execute UpdateTrackState for track ID %d: %w", trackID, err)
 	}
 	return nil
+}
+
+// GetTrackIDsByStatus 列出状态为 status 的未删除曲目的 ID，按 ID 升序
+func (r *mysqlTrackRepository) GetTrackIDsByStatus(status string) ([]int64, error) {
+	rows, err := r.DB.Query(`SELECT id FROM tracks WHERE status = ? AND state = ? ORDER BY id`, status, model.TrackActive)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query tracks by status %q: %w", status, err)
+	}
+	defer rows.Close()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan track ID: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

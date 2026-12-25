@@ -189,8 +189,7 @@ func (h *APIHandler) UploadTrackHandler(w http.ResponseWriter, r *http.Request) 
 		Artist:       artist,
 		Album:        album,
 		CoverArtPath: coverArtServePath,
-		Status:       "processing", // 添加状态字段
-		Source:       "library",    // 标记来源为library
+		Source:       "library", // 标记来源为library
 	}
 	trackID, err := h.trackRepo.CreateTrack(newTrack)
 	if err != nil {
@@ -245,7 +244,7 @@ func (h *APIHandler) finishTrackStream(trackID int64, duration float32, err erro
 	if err := h.trackRepo.UpdateTrackHLSPath(trackID, model.LocalStream(trackID).PlaylistURL(), duration); err != nil {
 		logger.Error("写回曲目时长失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 	}
-	if err := h.trackRepo.UpdateTrackStatus(trackID, "completed"); err != nil {
+	if err := h.trackRepo.UpdateTrackStatus(trackID, model.TrackStatusCompleted); err != nil {
 		logger.Error("更新曲目状态失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 	}
 }
@@ -253,11 +252,39 @@ func (h *APIHandler) finishTrackStream(trackID int64, duration float32, err erro
 // failTrack 作废一首处理失败、放不出来的曲目：状态记为 failed 并软删除（曲库与专辑只按 state 过滤，
 // 不删就多出一首放不了的歌）
 func (h *APIHandler) failTrack(trackID int64) {
-	if err := h.trackRepo.UpdateTrackStatus(trackID, "failed"); err != nil {
+	if err := h.trackRepo.UpdateTrackStatus(trackID, model.TrackStatusFailed); err != nil {
 		logger.Error("更新曲目状态失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
 	}
 	if err := h.trackRepo.UpdateTrackState(trackID, model.TrackDeleted); err != nil {
 		logger.Error("删除处理失败的曲目失败", logger.ErrorField(err), logger.Int64("trackId", trackID))
+	}
+}
+
+// recoverInterruptedTracks 收拾上一个进程里没转完的曲目：转码只在进程里跑，重启时就断了，
+// 这些曲目永远停在 transcoding，曲库与专辑里照样列出，播放列表却永远 404。
+// 播放列表已存进 MinIO 的（存好之后、写回状态之前进程退出）记为完成；其余的源文件随进程丢了，续不上，按处理失败作废。
+// 必须在开始接受请求之前调用：之后新上传的曲目也是 transcoding。查不了 MinIO 的先留着，下次启动再看。
+// 前提是单实例部署：转码与它的锁都在进程里
+func (h *APIHandler) recoverInterruptedTracks() {
+	ids, err := h.trackRepo.GetTrackIDsByStatus(model.TrackStatusTranscoding)
+	if err != nil {
+		logger.Error("查询没转完的曲目失败", logger.ErrorField(err))
+		return
+	}
+	for _, id := range ids {
+		persisted, err := h.streamProcessor.Persisted(model.LocalStream(id))
+		switch {
+		case err != nil:
+			logger.Warn("查不了没转完的曲目的播放列表，先留着", logger.Int64("trackId", id), logger.ErrorField(err))
+		case persisted:
+			logger.Info("上次转完、没来得及记为完成的曲目，记为完成", logger.Int64("trackId", id))
+			if err := h.trackRepo.UpdateTrackStatus(id, model.TrackStatusCompleted); err != nil {
+				logger.Error("更新曲目状态失败", logger.ErrorField(err), logger.Int64("trackId", id))
+			}
+		default:
+			logger.Warn("上次没转完的曲目，按处理失败作废", logger.Int64("trackId", id))
+			h.failTrack(id)
+		}
 	}
 }
 

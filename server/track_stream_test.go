@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +76,20 @@ func (r *recordingTrackRepo) UpdateTrackState(trackID int64, state int8) error {
 	defer r.mu.Unlock()
 	r.deleted[trackID] = state == model.TrackDeleted
 	return nil
+}
+
+// GetTrackIDsByStatus 与 MySQL 的实现一样，只列出没删除的
+func (r *recordingTrackRepo) GetTrackIDsByStatus(status string) ([]int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []int64
+	for id, s := range r.statuses {
+		if s == status && !r.deleted[id] {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (r *recordingTrackRepo) isDeleted(trackID int64) bool {
@@ -373,5 +388,48 @@ func TestAlbumUploadFinishesAfterClientLeaves(t *testing.T) {
 	waitStreamDone(t, sp, 42)
 	if rec.Code != http.StatusOK || len(albums.added) != 1 || albums.added[0] != 42 {
 		t.Fatalf("客户端断开后曲目 42 仍应加进专辑：状态 %d，加进专辑 %v，响应 %s", rec.Code, albums.added, rec.Body)
+	}
+}
+
+// 重启时收拾上一个进程里没转完的曲目：原来它们永远停在 processing，曲库里照样列出、播放列表永远 404。
+// 播放列表已存进 MinIO 的记为完成，没有的作废；查不了 MinIO 的先留着。
+// 旧的 "processing" 不碰：加 status 列时已有的曲目都被填成它，说明不了转码有没有结束
+func TestRestartRecoversInterruptedTracks(t *testing.T) {
+	cfg := testminio.Use(t)
+	base := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
+	persisted, interrupted, legacy, done := base, base+1, base+2, base+3
+	testminio.Put(t, model.LocalStream(persisted).ObjectKey(model.StreamPlaylistName), []byte("#EXTM3U\n"), "application/vnd.apple.mpegurl")
+
+	repo := newRecordingTrackRepo()
+	repo.statuses[persisted] = model.TrackStatusTranscoding
+	repo.statuses[interrupted] = model.TrackStatusTranscoding
+	repo.statuses[legacy] = "processing"
+	repo.statuses[done] = model.TrackStatusCompleted
+	NewAPIHandler(repo, nil, nil, audio.NewStreamProcessor(cfg, nil), cfg).recoverInterruptedTracks()
+
+	for _, c := range []struct {
+		name    string
+		id      int64
+		status  string
+		deleted bool
+	}{
+		{"播放列表已存好的", persisted, model.TrackStatusCompleted, false},
+		{"没转完的", interrupted, model.TrackStatusFailed, true},
+		{"旧的 processing", legacy, "processing", false},
+		{"早已完成的", done, model.TrackStatusCompleted, false},
+	} {
+		if status, deleted := repo.status(c.id), repo.isDeleted(c.id); status != c.status || deleted != c.deleted {
+			t.Errorf("%s：状态 %q、删除 %v，want %q、%v", c.name, status, deleted, c.status, c.deleted)
+		}
+	}
+
+	// MinIO 查不了（这里是桶不存在）：不知道播放列表在不在，不作废
+	unknown := base + 4
+	repo.statuses[unknown] = model.TrackStatusTranscoding
+	broken := *cfg
+	broken.MinioBucket = "no-such-bucket"
+	NewAPIHandler(repo, nil, nil, audio.NewStreamProcessor(&broken, nil), &broken).recoverInterruptedTracks()
+	if status, deleted := repo.status(unknown), repo.isDeleted(unknown); status != model.TrackStatusTranscoding || deleted {
+		t.Errorf("查不了 MinIO 时应先留着，实际状态 %q、删除 %v", status, deleted)
 	}
 }

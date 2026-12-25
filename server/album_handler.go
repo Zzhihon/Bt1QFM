@@ -167,7 +167,6 @@ func (h *APIHandler) addUploadedAlbumTrack(userID int64, album *model.Album, fil
 		Title:  strings.TrimSuffix(fileHeader.Filename, filepath.Ext(fileHeader.Filename)),
 		Artist: album.Artist,
 		Album:  album.Name,
-		Status: "processing",
 		Source: "album",
 	})
 	if err != nil {

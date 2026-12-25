@@ -123,3 +123,24 @@ func TestAlbumRepositoryRoundTrip(t *testing.T) {
 		t.Fatalf("删除专辑不应删除曲目，实际 %+v（%v）", track, err)
 	}
 }
+
+// 新建的曲目记为 transcoding（原来不写 status 列，取默认值 processing，与加这一列之前的曲目分不开），
+// 按状态列出时不含已删除的
+func TestNewTrackIsTranscodingUntilFinished(t *testing.T) {
+	conn := testmysql.Use(t)
+	tracks := NewMySQLTrackRepository()
+	userID := insertUser(t, conn, "bob")
+	busy, finished, dropped := createTrack(t, tracks, userID, "busy"), createTrack(t, tracks, userID, "finished"), createTrack(t, tracks, userID, "dropped")
+	if err := tracks.UpdateTrackStatus(finished, model.TrackStatusCompleted); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracks.UpdateTrackState(dropped, model.TrackDeleted); err != nil {
+		t.Fatal(err)
+	}
+
+	// 新建时不写 status 的话 busy 是 processing，这里就列不出来
+	ids, err := tracks.GetTrackIDsByStatus(model.TrackStatusTranscoding)
+	if err != nil || len(ids) != 1 || ids[0] != busy {
+		t.Fatalf("还在转码的应只有 %d，实际 %v（%v）", busy, ids, err)
+	}
+}

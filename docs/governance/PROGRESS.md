@@ -5770,3 +5770,48 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 | 加入一个解析不了的 `.go` 文件 | — | 退出 2 |
 
 临时文件都已删除。
+
+## 批次 187：重启时正在转码的曲目永久卡住（T-REL-45）（2026-12-25）
+
+**问题**（批次 184 之后的后端扫描，已核对）：
+- 转码只在进程里跑。进程重启、崩溃或部署时，正在转码的本地曲目就断了：
+  - 渐进式状态只在内存里；
+  - `vod` 模式的播放列表转码结束才写出；
+  - 源文件在 `os.TempDir`，没有任何记录指向它。
+- 这首曲目的状态永远停在 `processing`。曲库、专辑里照样列出，能加进歌单和房间，播放列表却永远 404。
+- 扫描子代理实测：40 秒的 MP3 转码到第 10 秒 SIGKILL，目录里只有两个分片，没有播放列表。
+
+**不能照扫描的建议做**：
+- 扫描建议启动时把 `processing` 一律按失败作废。
+- 但 `processing` 是 status 列的默认值。2025-06 加这一列时（`db/migrations/000003_add_track_status.up.sql`：`ADD COLUMN status ... DEFAULT 'processing'`），已有的曲目全被填成了它。此后新建的曲目也不写这一列。
+- 照做会把加列之前上传的全部曲目隐藏，其中能放的照样隐藏。
+
+**改法**：
+- 新增 `model.TrackStatusTranscoding` 等三个状态常量，替换散落的字符串。
+- `CreateTrack` 明确写入 `transcoding`（原来 INSERT 不含 status 列），转码结束时照旧改为 `completed` 或 `failed`。两个上传处理函数里被忽略的 `Status: "processing"` 删掉。
+- 新增 `TrackRepository.GetTrackIDsByStatus`，以及 `StreamProcessor.Persisted`（MinIO 里有没有这路流的播放列表）。按 `persistPlaylist` 的不变式，有播放列表就说明全部分片都在。
+- 新增 `APIHandler.recoverInterruptedTracks`，在 `server.Start` 里建好处理器之后、接受请求之前调用。只看 `transcoding` 的曲目：
+  - 有播放列表的（存好之后、写回状态之前进程退出）记为完成；
+  - 没有的按 `failTrack` 作废（记为失败并软删除，与转码失败时一样）；
+  - MinIO 查不了的先留着，下次启动再看。
+- 前提是单实例部署：转码与处理锁本来就在进程里。
+
+**没改的**：
+- **批次 187 之前就卡住的曲目**：仍是 `processing`，与老曲目分不开，登记为 T-REL-D1（DECIDE），给出两种做法与核对办法。
+- **崩溃留下的 `upload-*` 源文件**：没有记录指向它们，留在 `os.TempDir`，由系统清理临时目录。
+
+**测试**：
+- 新增 `TestRestartRecoversInterruptedTracks`，用真实 MinIO（本机二进制）。四首曲目：
+  - 有播放列表的 `transcoding` → `completed`；
+  - 没有的 `transcoding` → `failed` 并删除；
+  - 旧的 `processing` 不动；
+  - 已完成的不动。
+- 同一个测试里，桶不存在、MinIO 查不了时，`transcoding` 的曲目留着。
+- 新增 `TestNewTrackIsTranscodingUntilFinished`（真实 MySQL，本机跳过，CI 运行）：新建的曲目按状态能以 `transcoding` 列出，已完成的与已删除的不列出。
+- archtest `TestRepositoryListsAreNeverNil` 拦下了 `GetTrackIDsByStatus` 里的 `var ids []int64`，改为 `make`。
+
+**复跑**：`recoverInterruptedTracks` 换成空函数（相当于改动前）：
+- “播放列表已存好的：状态 "transcoding"……want "completed"”；
+- “没转完的：状态 "transcoding"……want "failed"、true”。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0。MySQL 测试本机跳过（本机 mysqld 坏了），在 CI 运行。

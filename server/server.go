@@ -117,6 +117,7 @@ func Start() {
 
 	// 初始化处理器
 	apiHandler := NewAPIHandler(trackRepo, userRepo, albumRepo, streamProcessor, cfg)
+	apiHandler.recoverInterruptedTracks() // 在接受请求之前：之后新上传的曲目也是 transcoding
 	authHandler := NewAuthHandler(userRepo, tokens)
 	neteaseHandler := newNeteaseHandler(neteaseClient)
 	userHandler := NewUserHandler(userRepo)

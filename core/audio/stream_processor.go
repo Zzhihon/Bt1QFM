@@ -284,6 +284,22 @@ func lastWrite(dir string) (time.Time, error) {
 	return latest, nil
 }
 
+// Persisted 报告这路流的播放列表是否已存进 MinIO。persistPlaylist 保证有播放列表时全部分片都已在 MinIO，
+// 所以这就是流能不能完整播放。查不了（MinIO 出错、没有初始化）时返回错误，不当作没有
+func (sp *StreamProcessor) Persisted(key model.StreamKey) (bool, error) {
+	client := storage.GetMinioClient()
+	if client == nil {
+		return false, errors.New("MinIO客户端未初始化")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := client.StatObject(ctx, sp.cfg.MinioBucket, key.ObjectKey(model.StreamPlaylistName), minio.StatObjectOptions{})
+	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // StreamGet 获取这路流的文件，依次查 temp -> Redis -> MinIO
 func (sp *StreamProcessor) StreamGet(key model.StreamKey, fileName string) ([]byte, string, error) {
 	logger.Debug("获取流分片",
