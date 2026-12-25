@@ -6187,3 +6187,15 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
 
 **待确认**：24 小时既没放歌也没改歌单的房间仍会丢歌单，要不要永久保留记为 T-ROOM-D4。
+
+## 批次 204：ffprobe 取与 ffmpeg 同一目录下的那个（T-AUD-08）（2026-12-25）
+
+**问题**：`GetAudioDuration` 用 `strings.Replace(ffmpegPath, "ffmpeg", "ffprobe", 1)` 推导 ffprobe 的路径，替换的是整条路径里的第一处。`FFMPEG_PATH=/opt/ffmpeg/bin/ffmpeg` 得到 `/opt/ffprobe/bin/ffmpeg`，探测失败只记一条 Warn，之后上传的时长都是 0。默认值 `ffmpeg` 不受影响。
+
+**改法**：`core/audio/ffmpeg_processor.go` 新增 `ffprobeBeside`：`filepath.Split` 后只换文件名里的 ffmpeg。`NewFFmpegProcessor` 构造时算好，存进 `ffprobePath`，不再每次调用时推导。
+
+**测试**：新增 `TestDurationProbeSitsBesideTheConfiguredBinary`。在临时目录建 `ffmpeg/bin/`，放两个软链接指向本机真实的 ffmpeg、ffprobe，用 `ffmpeg/bin/ffmpeg` 构造处理器，取一段 3 秒正弦波的时长，应约为 3 秒。
+
+**复跑**：换回上一版 `ffmpeg_processor.go`，FAIL：“应调用 …/ffmpeg/bin/ffprobe 取时长：ffprobe execution failed”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（本机有 `/opt/homebrew/bin/ffmpeg`、`ffprobe`，用例真跑）。

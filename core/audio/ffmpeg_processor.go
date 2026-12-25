@@ -20,12 +20,20 @@ const hlsAudioBitrate = "192k"
 // FFmpegProcessor 封装 ffmpeg / ffprobe 两个外部命令。
 // 所有命令都绑定 ctx：超时或取消时子进程会被杀掉，持有的处理锁才能按时释放。
 type FFmpegProcessor struct {
-	ffmpegPath string
+	ffmpegPath  string
+	ffprobePath string
 }
 
-// NewFFmpegProcessor creates a new FFmpegProcessor.
+// NewFFmpegProcessor creates a new FFmpegProcessor. ffprobe 取与 ffmpegPath 同一目录下的那个
 func NewFFmpegProcessor(ffmpegPath string) *FFmpegProcessor {
-	return &FFmpegProcessor{ffmpegPath: ffmpegPath}
+	return &FFmpegProcessor{ffmpegPath: ffmpegPath, ffprobePath: ffprobeBeside(ffmpegPath)}
+}
+
+// ffprobeBeside 只换文件名里的 ffmpeg：ffmpeg → ffprobe，/opt/ffmpeg/bin/ffmpeg → /opt/ffmpeg/bin/ffprobe。
+// 原来对整条路径替换第一处，后者变成 /opt/ffprobe/bin/ffmpeg，探测失败只记一条 Warn，之后上传的时长都是 0（T-AUD-08）
+func ffprobeBeside(ffmpegPath string) string {
+	dir, name := filepath.Split(ffmpegPath)
+	return dir + strings.Replace(name, "ffmpeg", "ffprobe", 1)
 }
 
 // ProcessToHLS 把音频转码为 HLS（AAC 分片 + 播放列表），返回音频时长（秒）。
@@ -76,9 +84,7 @@ type ffprobeOutput struct {
 
 // GetAudioDuration uses ffprobe to get the duration of an audio file in seconds.
 func (p *FFmpegProcessor) GetAudioDuration(ctx context.Context, inputFile string) (float32, error) {
-	ffprobePath := strings.Replace(p.ffmpegPath, "ffmpeg", "ffprobe", 1)
-
-	cmd := exec.CommandContext(ctx, ffprobePath,
+	cmd := exec.CommandContext(ctx, p.ffprobePath,
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "json",
