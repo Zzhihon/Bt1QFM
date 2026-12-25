@@ -5975,3 +5975,5 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 - 把处理函数临时改成传 `context.Background()`：FAIL，上游收到 8 个路径的请求。
 
 **验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、test -race、deadcode、archtest）。
+
+**防回归**：archtest 新增 `TestOutboundHTTPCarriesContext`。生产代码不许引用 `http.NewRequest`、`http.Get`、`http.Head`、`http.Post`、`http.PostForm`，测试与 `internal/test*` 除外。`http.Client` 的同名方法要类型信息才认得出，没有查；生产代码目前没有用到。把 `getJSON` 临时改回 `http.NewRequest`，这条测试 FAIL 并指出 `core/netease/client.go:54`。

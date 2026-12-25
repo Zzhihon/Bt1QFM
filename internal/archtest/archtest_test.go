@@ -347,6 +347,26 @@ func TestCoreDoesNotServeHTTP(t *testing.T) {
 	})
 }
 
+// contextlessHTTP 是发出请求却不带 ctx 的 net/http 函数
+var contextlessHTTP = map[string]bool{"NewRequest": true, "Get": true, "Head": true, "Post": true, "PostForm": true}
+
+// TestOutboundHTTPCarriesContext：生产代码发出的 HTTP 请求都带 ctx（http.NewRequestWithContext），
+// 调用方结束（浏览器断开、转码超时）时请求随之取消。原来网易云客户端用 http.NewRequest，
+// 匿名的用户歌单接口在浏览器断开后照样把最多 30 页请求完（T-SEC-18，批次 193）。
+// 只查包级函数；http.Client 的 Get、Post 等方法要类型信息才认得出，目前生产代码里没有用到。
+func TestOutboundHTTPCarriesContext(t *testing.T) {
+	inspectGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		if isTestCode(rel) {
+			return
+		}
+		packageRefs(rel, file, func(importPath, name string, pos token.Pos) {
+			if importPath == "net/http" && contextlessHTTP[name] {
+				t.Errorf("%s: http.%s sends a request without a context; use http.NewRequestWithContext", fset.Position(pos), name)
+			}
+		})
+	})
+}
+
 // TestServerWritesJSONOnlyThroughWriteJSON：server 包的 JSON 响应只经 writeJSON（server/respond.go）写出。
 // 原来约 35 处各自 json.NewEncoder(w).Encode：有的不设 Content-Type（浏览器按 text/plain 处理），
 // 有的忽略编码错误，有的重复设置 CORS 中间件已设的头（T-API-02，批次 96）。
