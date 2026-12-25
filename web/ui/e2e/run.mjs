@@ -4388,7 +4388,14 @@ async function main() {
       console.log(`FAIL  ${test.name}\n      ${message.replaceAll('\n', '\n      ')}`);
     }
   } finally {
-    for (const step of cleanup) await step();
+    // 收尾失败只报告：用例都已跑完，结果照常汇总。原来这里抛错时汇总打印不出来，进程以异常退出
+    for (const step of cleanup) {
+      try {
+        await step();
+      } catch (error) {
+        console.error(`收尾失败（不影响测试结果）：${error.message}`);
+      }
+    }
   }
   console.log(failed ? `\n${failed}/${selected.length} 个测试失败` : `\n全部 ${selected.length} 个测试通过`);
   process.exit(failed ? 1 : 0);

@@ -401,4 +401,6 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
-export const removeDir = (dir) => rmSync(dir, { recursive: true, force: true });
+// Chrome 主进程退出后，辅助进程还会往 profile 里写一会儿文件，删除时撞上会报 ENOTEMPTY：
+// 按线性退避重试（100ms、200ms…，最多共等约 5.5 秒）
+export const removeDir = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
