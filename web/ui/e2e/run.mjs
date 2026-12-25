@@ -863,22 +863,29 @@ const tests = [
     },
   },
   {
-    name: '创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求还没回来时再点“创建”也只建一个，“取消”也点不了',
+    name: '创建专辑：封面上传失败时不建专辑、表单原样留着；专辑请求失败后重试不再传一份封面；专辑请求还没回来时再点“创建”也只建一个，“取消”也点不了',
     async run({ chrome, app }) {
       const created = { id: 9, userId: 1, name: 'e2e-new', artist: 'e2e', coverPath: '/static/covers/x.png', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
       let coverFails = true;
+      let albumFails = true;
       const page = await chrome.newPage({
         blockedUrls,
         responses: [
           { urlPattern: '*/api/tracks*', body: [] },
           { urlPattern: '*/api/upload/cover', status: () => (coverFails ? 500 : 200), body: () => (coverFails ? { error: 'Failed to upload cover' } : { coverPath: created.coverPath }) },
-          { urlPattern: '*/api/albums', delay: (_url, method) => (method === 'POST' ? 800 : 0), body: (_url, method) => (method === 'POST' ? { album: created } : []) },
+          {
+            urlPattern: '*/api/albums',
+            delay: (_url, method) => (method === 'POST' ? 800 : 0),
+            status: (_url, method) => (method === 'POST' && albumFails ? 500 : 200),
+            body: (_url, method) => (method !== 'POST' ? [] : albumFails ? { error: 'Failed to create album' } : { album: created }),
+          },
           { urlPattern: '*/api/albums/9', body: { ...created, tracks: [] } },
           { urlPattern: '*/api/albums/9/tracks', body: [] },
         ],
         initScript: loggedIn(''),
       });
-      const posts = (path) => page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === path).length;
+      const postsTo = (path) => page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === path);
+      const posts = (path) => postsTo(path).length;
       const submit = `document.querySelector('button[type="submit"]')`;
       await page.goto(`${app}${BASE}/albums`);
       await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('创建新专辑'))`, '专辑页渲染');
@@ -903,17 +910,24 @@ const tests = [
       assert(await page.evaluate(`!${submit}.disabled && document.querySelector('form').innerText.includes('cover.png')
         && document.querySelectorAll('form input[type="text"]')[1].value === 'e2e-new'`), '失败后表单、已选封面和填好的字段都应留着，可以直接再点创建');
 
+      // 封面传上去了、专辑没建成：重试时用已经传好的封面，不再上传一份（每次上传都是新对象）
       coverFails = false;
       await page.evaluate(`${submit}.click()`);
-      await until(() => posts('/api/albums') === 1, '第二次点创建发出 POST /api/albums');
+      await page.waitFor(`document.body.innerText.includes('创建专辑失败')`, '专辑请求失败的提示');
+      await page.waitFor(`!${submit}.disabled`, '专辑请求失败后可以再点创建');
+      albumFails = false;
+      await page.evaluate(`${submit}.click()`);
+      await until(() => posts('/api/albums') === 2, '第三次点创建发出 POST /api/albums');
+      const coverPaths = postsTo('/api/albums').map((r) => JSON.parse(r.postData).coverPath);
+      assert(JSON.stringify(coverPaths) === JSON.stringify([created.coverPath, created.coverPath]), `两次建专辑都应带上传好的封面，实际 ${JSON.stringify(coverPaths)}`);
       assert(await page.evaluate(`${submit}.disabled && ${submit}.innerText.includes('创建中')`), '专辑请求进行中提交按钮应禁用并显示“创建中…”');
       // 请求照样完成并跳到新专辑页，这时能取消只会让人以为没建
       assert(await page.evaluate(`[...document.querySelectorAll('form button')].find((b) => b.innerText.trim() === '取消').disabled`), '专辑请求进行中“取消”应禁用');
       await page.evaluate(`${submit}.click()`);
       await page.waitFor(`location.pathname === '${BASE}/album/9'`, '创建成功后进入新专辑页');
       await sleep(300);
-      assert(posts('/api/albums') === 1, `请求进行中再点创建不应再建一个专辑，实际发了 ${posts('/api/albums')} 次 POST /api/albums`);
-      assert(posts('/api/upload/cover') === 2, `封面应上传两次（失败一次、成功一次），实际 ${posts('/api/upload/cover')} 次`);
+      assert(posts('/api/albums') === 2, `请求进行中再点创建不应再建一个专辑，实际发了 ${posts('/api/albums')} 次 POST /api/albums`);
+      assert(posts('/api/upload/cover') === 2, `封面应上传两次（失败一次、成功一次，专辑失败后的重试复用），实际 ${posts('/api/upload/cover')} 次`);
       assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
       await page.close();
     },

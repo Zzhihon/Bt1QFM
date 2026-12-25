@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Album, CreateAlbumRequest } from '../../types';
@@ -23,6 +23,8 @@ const AlbumsView: React.FC = () => {
   const [selectedCover, setSelectedCover] = useState<File | null>(null);
   // 上传封面加创建专辑整段期间为真：提交按钮禁用，连点或连按回车只建一个专辑
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // 传上去的最后一张封面。每次上传都存成新对象：建专辑失败后重试同一个文件时复用它，不再多出一个没有专辑引用的封面
+  const uploadedCover = useRef<{ file: File; path: string } | null>(null);
 
   useEffect(() => {
     if (currentUser) {
@@ -61,6 +63,9 @@ const AlbumsView: React.FC = () => {
 
   // 失败时抛错，由 handleCreateAlbum 决定不再创建专辑
   const uploadCover = async (file: File): Promise<string> => {
+    if (uploadedCover.current?.file === file) {
+      return uploadedCover.current.path;
+    }
     const formData = new FormData();
     formData.append('cover', file);
     formData.append('artist', newAlbum.artist);
@@ -74,8 +79,9 @@ const AlbumsView: React.FC = () => {
     if (!response.ok) {
       throw new Error(`Failed to upload cover: ${response.status}`);
     }
-    const data = await response.json();
-    return data.coverPath;
+    const { coverPath } = (await response.json()) as { coverPath: string };
+    uploadedCover.current = { file, path: coverPath };
+    return coverPath;
   };
 
   const handleCreateAlbum = async (e: React.FormEvent) => {
