@@ -96,6 +96,7 @@ const RoomMembers: React.FC = () => {
                   >
                     {member.avatar ? (
                       <img
+                        loading="lazy"
                         src={member.avatar}
                         alt={member.username}
                         className="w-full h-full rounded-full object-cover"

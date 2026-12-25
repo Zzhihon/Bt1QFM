@@ -947,12 +947,12 @@ export const PlayerProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
     };
     
+    // 音量与静音以播放元素为准。setVolume、toggleMute 已经写过同样的值（受控的音量条要它们当场写）时返回原对象，
+    // React 不再重渲染：原来每拖一下音量条，整棵树渲染两遍
     const handleVolumeChange = () => {
-      setPlayerState(prev => ({ 
-        ...prev, 
-        volume: audio.volume,
-        muted: audio.muted
-      }));
+      setPlayerState(prev => (prev.volume === audio.volume && prev.muted === audio.muted
+        ? prev
+        : { ...prev, volume: audio.volume, muted: audio.muted }));
     };
     
     const handleError = (error: Event) => {

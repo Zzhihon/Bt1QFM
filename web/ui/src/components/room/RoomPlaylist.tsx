@@ -266,6 +266,7 @@ const RoomPlaylist: React.FC = () => {
                   <div className="w-10 h-10 rounded overflow-hidden bg-cyber-bg-darker/50 flex-shrink-0 mr-3">
                     {getCover(item) ? (
                       <img
+                        loading="lazy"
                         src={getCover(item)}
                         alt={item.name}
                         className="w-full h-full object-cover"
@@ -391,6 +392,7 @@ const RoomPlaylist: React.FC = () => {
                       <div className="w-10 h-10 rounded overflow-hidden bg-cyber-bg-darker/50 flex-shrink-0 mr-3">
                         {song.picUrl ? (
                           <img
+                            loading="lazy"
                             src={song.picUrl}
                             alt={song.name}
                             className="w-full h-full object-cover"

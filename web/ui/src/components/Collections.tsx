@@ -489,6 +489,7 @@ const Collections: React.FC = () => {
 
                     <div className="w-16 h-16 rounded-lg mr-4 overflow-hidden flex-shrink-0 shadow-sm">
                       <img
+                        loading="lazy"
                         src={song.al?.picUrl || ''}
                         alt={song.al?.name || 'Unknown Album'}
                         className="w-full h-full object-cover"
@@ -597,6 +598,7 @@ const Collections: React.FC = () => {
             >
               <div className="relative">
                 <img 
+                  loading="lazy"
                   src={playlist.coverImgUrl}
                   alt={playlist.name}
                   className="w-full h-48 object-cover"

@@ -78,8 +78,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const result = await response.json();
       if (!result.success || !result.data) throw new Error('响应里没有用户资料');
       if (getSessionToken() !== token) return;
-      localStorage.setItem('currentUser', JSON.stringify(result.data));
-      setCurrentUser(result.data);
+      const fresh = JSON.stringify(result.data);
+      localStorage.setItem('currentUser', fresh);
+      // 资料没变就留着原来的对象：依赖 currentUser 的 effect 不重跑。原来每次打开设置、资料、收藏页
+      // 都换成一个新对象，播放器随之重取一次个人播放列表，房间的连接函数也跟着重建
+      setCurrentUser((prev) => (JSON.stringify(prev) === fresh ? prev : result.data));
     } catch (error) {
       console.error('刷新用户资料失败:', error);
     }

@@ -414,6 +414,7 @@ const Player: React.FC = () => {
                         <div className="w-10 h-10 md:w-8 md:h-8 bg-cyber-bg flex-shrink-0 rounded overflow-hidden mr-3 md:mr-2">
                           {item.coverArtPath ? (
                             <img
+                              loading="lazy"
                               src={item.coverArtPath}
                               alt="Cover"
                               className="w-full h-full object-cover"

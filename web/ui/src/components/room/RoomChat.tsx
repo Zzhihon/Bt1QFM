@@ -157,6 +157,7 @@ const RoomChat: React.FC = () => {
         <div className="w-10 h-10 sm:w-12 sm:h-12 flex-shrink-0 rounded-lg overflow-hidden bg-cyber-bg">
           {song.coverUrl ? (
             <img
+              loading="lazy"
               src={song.coverUrl}
               alt={song.name}
               className="w-full h-full object-cover"

@@ -381,6 +381,7 @@ const BotView: React.FC = () => {
                                 <div className="w-12 h-12 md:w-14 md:h-14 flex-shrink-0 rounded-lg overflow-hidden bg-cyber-bg">
                                   {message.song.coverUrl || message.song.picUrl ? (
                                     <img
+                                      loading="lazy"
                                       src={message.song.coverUrl || message.song.picUrl}
                                       alt={message.song.name}
                                       className="w-full h-full object-cover"

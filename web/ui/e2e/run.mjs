@@ -3311,6 +3311,112 @@ const tests = [
     },
   },
   {
+    name: '收藏页打开 300 首的歌单：封面按需加载，不一次请求 300 张',
+    async run({ chrome, app }) {
+      const songs = Array.from({ length: 300 }, (_, i) => ({ id: 1000 + i, name: `lazy-${i}`, ar: [{ id: 1, name: 'e2e' }], al: { id: 1, name: 'e2e', picUrl: `http://cover.invalid/${1000 + i}.jpg` }, dt: 30000, alia: [] }));
+      const summary = { id: 78, name: '大歌单-e2e', coverImgUrl: '', playCount: 0, description: '', trackCount: songs.length, updateTime: 0 };
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: { ...user, neteaseUID: '123' } } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [summary] } } },
+          { urlPattern: '*/api/netease/playlist/detail*', body: { success: true, data: { playlist: { ...summary, createTime: 0, creator: { nickname: 'e2e' }, tracks: songs } } } },
+          { urlPattern: '*/api/netease/song/details*', body: { data: [] } },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/collections`);
+      const card = `[...document.querySelectorAll('div.cursor-pointer')].find((el) => el.innerText.includes('大歌单-e2e'))`;
+      await page.waitFor(`!!${card}`, '显示收藏的歌单');
+      await page.evaluate(`${card}.click()`);
+      await page.waitFor(`document.body.innerText.includes('lazy-299')`, '打开歌单详情，300 首都列出');
+      await sleep(1000);
+      const covers = new Set(page.requests.filter((r) => r.url.startsWith('http://cover.invalid/')).map((r) => r.url)).size;
+      // 视口只有几行：按需加载时只请求视口附近的（浏览器提前加载视口下方一两千像素内的）
+      assert(covers > 0 && covers < 100, `只应请求视口附近的封面，实际 ${covers} 张`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '打开设置、资料、收藏页刷新资料：资料没变时不重取个人播放列表',
+    async run({ chrome, app }) {
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/user/profile*', body: { success: true, data: user } },
+          { urlPattern: '*/api/netease/user/playlist*', body: { success: true, data: { playlist: [] } } },
+          { urlPattern: '*/api/playlist*', body: { playlist: [] } },
+        ],
+        initScript: loggedIn(),
+      });
+      const gets = (path) => page.requests.filter((r) => r.method === 'GET' && new URL(r.url).pathname === path).length;
+      await page.goto(`${app}${BASE}/music-library`);
+      await until(() => gets('/api/playlist') === 1, '登录后取一次个人播放列表');
+      for (const path of ['settings', 'profile', 'collections']) {
+        const before = gets('/api/user/profile');
+        // 应用内跳转（与点导航栏一样），不整页重新加载
+        await page.evaluate(`history.pushState({}, '', '${BASE}/${path}'); dispatchEvent(new PopStateEvent('popstate'))`);
+        await until(() => gets('/api/user/profile') > before, `${path} 刷新资料`);
+      }
+      await sleep(500);
+      assert(gets('/api/playlist') === 1, `资料没变不应重取个人播放列表，实际取了 ${gets('/api/playlist')} 次`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
+    name: '拖音量条：每改一次只渲染一遍（原来 setVolume 与 volumechange 各写一次，整棵树渲染两遍）',
+    async run({ chrome, app }) {
+      const track = { trackId: 3, title: 'personal-long', artist: 'e2e' };
+      const saved = { currentTrack: track, isPlaying: false, volume: 0.7, muted: false, currentTime: 0, duration: 0, playMode: 'sequential', playlist: [track] };
+      // 经 React DevTools 的入口数每次提交里真正渲染了的组件（生产构建同样在每次提交时调用 onCommitFiberRoot）。
+      // 与 DevTools 一样：只往子节点链换过的地方走（没换的是整棵跳过的子树），组件带 PerformedWork（1）标志才是渲染过；
+      // state 没变时 React 仍会调用一次 Provider 再放弃，这样的提交里没有组件渲染
+      const countRenders = `
+        window.__renderingCommits = 0;
+        const rendered = (next, prev) => {
+          let n = typeof next.type === 'function' && (next.flags & 1) ? 1 : 0;
+          if (!prev || next.child !== prev.child) {
+            for (let child = next.child; child; child = child.sibling) n += rendered(child, child.alternate);
+          }
+          return n;
+        };
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+          isDisabled: false, supportsFiber: true, renderers: new Map(),
+          inject() { return 1; },
+          onCommitFiberRoot(_, root) { if (rendered(root.current, root.current.alternate) > 0) window.__renderingCommits++; },
+          onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, checkDCE() {},
+        };`;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [{ urlPattern: '*/api/playlist*', body: { playlist: [{ ...track, position: 0 }] } }],
+        initScript: countRenders + loggedIn(`localStorage.setItem('playerState', ${JSON.stringify(JSON.stringify(saved))});`),
+      });
+      const slider = `document.querySelector('input[type="range"][max="1"]')`;
+      await page.goto(`${app}${BASE}/music-library`);
+      await page.waitFor(`!!${slider} && window.__renderingCommits > 0`, '音量条出现');
+      await sleep(1000);
+      const before = await page.evaluate('window.__renderingCommits');
+      for (let i = 1; i <= 10; i++) {
+        await page.evaluate(`(() => {
+          const input = ${slider};
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${(0.7 - i * 0.05).toFixed(2)}');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await sleep(50);
+      }
+      await sleep(300);
+      const renders = (await page.evaluate('window.__renderingCommits')) - before;
+      const volume = await page.evaluate(`document.querySelector('audio')?.volume ?? ${storedPlayer}?.volume`);
+      assert(Math.abs(volume - 0.2) < 1e-9, `音量应停在 0.2，实际 ${volume}`);
+      assert(renders === 10, `改 10 次音量应渲染 10 遍，实际 ${renders} 遍`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '播放列表：点打乱后按服务端打乱后的顺序播放当前歌的下一首',
     async run({ chrome, app }) {
       const long = { trackId: 3, title: 'personal-long', artist: 'e2e' }; // 本地歌 3，20 秒

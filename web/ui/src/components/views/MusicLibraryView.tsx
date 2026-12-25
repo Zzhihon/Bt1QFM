@@ -282,6 +282,7 @@ const MusicLibraryView: React.FC = () => {
               <div className="aspect-[4/5] bg-cyber-bg relative overflow-hidden">
                 {track.coverArtPath ? (
                   <img
+                    loading="lazy"
                     src={track.coverArtPath}
                     alt={track.title}
                     className="w-full h-full object-cover"

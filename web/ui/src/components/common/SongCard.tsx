@@ -61,6 +61,7 @@ const SongCard: React.FC<SongCardProps> = ({ song }) => {
       <div className="w-10 h-10 rounded overflow-hidden flex-shrink-0">
         {song.coverUrl ? (
           <img
+            loading="lazy"
             src={song.coverUrl}
             alt={song.name}
             className="w-full h-full object-cover"

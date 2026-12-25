@@ -46,6 +46,7 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
       <div className="flex items-center space-x-4 flex-1">
         {track.coverArtPath ? (
           <img
+            loading="lazy"
             src={track.coverArtPath}
             alt={track.title}
             className="h-10 w-10 object-cover rounded"

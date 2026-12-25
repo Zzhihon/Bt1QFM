@@ -302,6 +302,7 @@ const AlbumsView: React.FC = () => {
             <div className="aspect-[4/5] bg-cyber-bg relative overflow-hidden">
               {album.coverPath ? (
                 <img
+                  loading="lazy"
                   src={album.coverPath}
                   alt={album.name}
                   className="w-full h-full object-cover"
