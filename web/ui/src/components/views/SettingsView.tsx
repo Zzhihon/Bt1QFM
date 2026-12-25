@@ -3,6 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Palette, ExternalLink, Music, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { nullableText } from '../../utils/nullableText';
+import { isNeteaseBound } from '../../utils/userFields';
 import { formatDay } from '../../utils/date';
 import { type Theme, themes, storedTheme, selectTheme } from '../../utils/theme';
 
@@ -18,6 +19,7 @@ const SettingsView: React.FC = () => {
   }, [refreshUser]);
 
   const neteaseUsername = nullableText(currentUser?.neteaseUsername, '');
+  const neteaseBound = isNeteaseBound(currentUser);
 
   const handleThemeChange = (theme: Theme) => {
     setSelectedTheme(theme);
@@ -116,7 +118,7 @@ const SettingsView: React.FC = () => {
                   <div className="p-3 bg-cyber-bg-darker rounded-md">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-cyber-accent text-sm">用户名:</span>
-                      {neteaseUsername && (
+                      {neteaseBound && (
                         <div className="flex items-center text-xs text-green-400">
                           <Check className="h-3 w-3 mr-1" />
                           已绑定
@@ -137,7 +139,7 @@ const SettingsView: React.FC = () => {
                     </div>
                   </div>
 
-                  {neteaseUsername ? (
+                  {neteaseBound ? (
                     <div className="bg-gradient-to-r from-green-900/30 to-green-800/30 p-3 rounded-md border border-green-500/30">
                       <div className="text-sm text-green-300 flex items-center">
                         <Check className="h-4 w-4 mr-2" />

@@ -10,6 +10,7 @@ import AddToTargetMenu from './common/AddToTargetMenu';
 import { Track } from '../types';
 import { formatDuration } from '../utils/duration';
 import { nullableText } from '../utils/nullableText';
+import { isNeteaseBound } from '../utils/userFields';
 
 interface NeteasePlaylist {
   id: number;
@@ -224,6 +225,7 @@ const Collections: React.FC = () => {
   // 绑定的网易云账号读 currentUser（与个人资料页同一份，改完立即生效）
   const neteaseUsername = nullableText(currentUser?.neteaseUsername, '');
   const neteaseUID = nullableText(currentUser?.neteaseUID, '');
+  const neteaseBound = isNeteaseBound(currentUser);
 
   // 通过用户名获取UID
   const getUserIdByNickname = useCallback(async (nickname: string): Promise<string | null> => {
@@ -244,7 +246,7 @@ const Collections: React.FC = () => {
 
   // 获取用户歌单
   const fetchUserPlaylists = useCallback(async () => {
-    if (!neteaseUsername && !neteaseUID) {
+    if (!neteaseBound) {
       setError('请先在个人资料中绑定网易云账号');
       return;
     }
@@ -280,7 +282,7 @@ const Collections: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [neteaseUsername, neteaseUID, getUserIdByNickname]);
+  }, [neteaseBound, neteaseUsername, neteaseUID, getUserIdByNickname]);
 
   // 获取歌单详情
   const fetchPlaylistDetail = useCallback(async (playlistId: number) => {
@@ -370,10 +372,10 @@ const Collections: React.FC = () => {
   }, [selectedPlaylist, exitSelectMode]);
 
   useEffect(() => {
-    if (neteaseUsername || neteaseUID) {
+    if (neteaseBound) {
       fetchUserPlaylists();
     }
-  }, [neteaseUsername, neteaseUID, fetchUserPlaylists]);
+  }, [neteaseBound, fetchUserPlaylists]);
 
   if (loading) {
     return (
@@ -611,8 +613,8 @@ const Collections: React.FC = () => {
         <div className="text-center py-12">
           <Music className="h-16 w-16 text-cyber-secondary mx-auto mb-4" />
           <p className="text-cyber-secondary">
-            {neteaseUsername || neteaseUID 
-              ? '暂无歌单数据' 
+            {neteaseBound
+              ? '暂无歌单数据'
               : '请先在个人资料中绑定网易云账号'}
           </p>
         </div>

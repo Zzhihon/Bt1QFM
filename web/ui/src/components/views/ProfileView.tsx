@@ -3,7 +3,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { UserCircle, Mail, Phone, CalendarDays, Music, Loader2, Edit3, X, Check, User } from 'lucide-react';
 import { nullableText } from '../../utils/nullableText';
 import type { User as Profile } from '../../types';
-import { USER_FIELD_MAX_LENGTH } from '../../utils/userFields';
+import { USER_FIELD_MAX_LENGTH, isNeteaseBound } from '../../utils/userFields';
 
 // 资料的可编辑字段：进入编辑时按它填表，不编辑时两个视图都显示它
 const profileForm = (user: Profile) => ({
@@ -13,6 +13,21 @@ const profileForm = (user: Profile) => ({
   neteaseUsername: nullableText(user.neteaseUsername, ''),
   neteaseUID: nullableText(user.neteaseUID, '')
 });
+
+type ProfileField = keyof ReturnType<typeof profileForm>;
+
+// 一栏下面的校验错误；full 是完整档案页的样式，否则是简化视图的
+const FieldError: React.FC<{ message?: string; full?: boolean }> = ({ message, full }) => {
+  if (!message) return null;
+  return full ? (
+    <p className="mt-2 text-sm text-cyber-red flex items-center">
+      <X className="h-4 w-4 mr-1" />
+      {message}
+    </p>
+  ) : (
+    <p className="mt-1 text-xs text-cyber-red">{message}</p>
+  );
+};
 
 const ProfileView: React.FC = () => {
   const { currentUser, authToken, logout, refreshUser } = useAuth();
@@ -61,6 +76,12 @@ const ProfileView: React.FC = () => {
     if (!currentUser) return;
     setEditForm(profileForm(currentUser));
     setIsEditing(true);
+  };
+
+  // 改一栏的值，同时清掉这一栏的校验错误
+  const editField = (field: ProfileField, value: string) => {
+    setEditForm((form) => ({ ...form, [field]: value }));
+    setValidationErrors((errors) => ({ ...errors, [field]: '' }));
   };
 
   // 表单验证函数
@@ -179,8 +200,7 @@ const ProfileView: React.FC = () => {
   // 编辑时显示正在改的表单，否则显示已保存的资料。原来简化视图的网易云两栏总是读 editForm：
   // 没进过编辑时是空的（看不出已经绑定），取消编辑后留着改了一半的值
   const shown = isEditing ? editForm : profileForm(currentUser);
-  // 与收藏页一致：用户名、UID 有一个就算绑定（UID 才是必填的那个，原来只看用户名）
-  const neteaseBound = Boolean(shown.neteaseUsername || shown.neteaseUID);
+  const neteaseBound = isNeteaseBound(shown);
 
   if (!showFullProfile) {
     // 简化的个人资料视图
@@ -262,7 +282,7 @@ const ProfileView: React.FC = () => {
                   type="text"
                   value={editForm.username}
                   maxLength={USER_FIELD_MAX_LENGTH.username}
-                  onChange={(e) => setEditForm({...editForm, username: e.target.value})}
+                  onChange={(e) => editField('username', e.target.value)}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入用户名"
                 />
@@ -272,6 +292,7 @@ const ProfileView: React.FC = () => {
                   <span>{nullableText(currentUser.username, '未设置')}</span>
                 </div>
               )}
+              <FieldError message={validationErrors.username} />
             </div>
 
             {/* 邮箱 */}
@@ -282,7 +303,7 @@ const ProfileView: React.FC = () => {
                   type="email"
                   value={editForm.email}
                   maxLength={USER_FIELD_MAX_LENGTH.email}
-                  onChange={(e) => setEditForm({...editForm, email: e.target.value})}
+                  onChange={(e) => editField('email', e.target.value)}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入邮箱地址"
                 />
@@ -292,6 +313,7 @@ const ProfileView: React.FC = () => {
                   <span>{nullableText(currentUser.email, '未设置')}</span>
                 </div>
               )}
+              <FieldError message={validationErrors.email} />
             </div>
 
             {/* 手机号 */}
@@ -302,7 +324,7 @@ const ProfileView: React.FC = () => {
                   type="tel"
                   value={editForm.phone}
                   maxLength={USER_FIELD_MAX_LENGTH.phone}
-                  onChange={(e) => setEditForm({...editForm, phone: e.target.value})}
+                  onChange={(e) => editField('phone', e.target.value)}
                   className="w-full px-3 py-2 bg-cyber-bg border border-cyber-secondary rounded-md text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-1 focus:ring-cyber-primary"
                   placeholder="输入手机号码"
                 />
@@ -340,21 +362,11 @@ const ProfileView: React.FC = () => {
                   type="text"
                   value={shown.neteaseUsername}
                   maxLength={USER_FIELD_MAX_LENGTH.neteaseUsername}
-                  onChange={(e) => {
-                    setEditForm({...editForm, neteaseUsername: e.target.value});
-                    setValidationErrors({...validationErrors, neteaseUsername: ''});
-                  }}
+                  onChange={(e) => editField('neteaseUsername', e.target.value)}
                   placeholder="输入您的网易云用户名"
                   disabled={!isEditing}
-                  className={`w-full px-3 py-2 bg-cyber-bg border rounded-md text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-1 disabled:opacity-60 disabled:cursor-not-allowed ${
-                    validationErrors.neteaseUsername 
-                      ? 'border-cyber-red focus:border-cyber-red focus:ring-cyber-red' 
-                      : 'border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary'
-                  }`}
+                  className="w-full px-3 py-2 bg-cyber-bg border rounded-md text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-1 disabled:opacity-60 disabled:cursor-not-allowed border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary"
                 />
-                {validationErrors.neteaseUsername && (
-                  <p className="mt-1 text-xs text-cyber-red">{validationErrors.neteaseUsername}</p>
-                )}
               </div>
               
               <div>
@@ -365,10 +377,7 @@ const ProfileView: React.FC = () => {
                   type="text"
                   value={shown.neteaseUID}
                   maxLength={USER_FIELD_MAX_LENGTH.neteaseUID}
-                  onChange={(e) => {
-                    setEditForm({...editForm, neteaseUID: e.target.value});
-                    setValidationErrors({...validationErrors, neteaseUID: ''});
-                  }}
+                  onChange={(e) => editField('neteaseUID', e.target.value)}
                   placeholder="输入您的网易云UID（绑定时必填）"
                   disabled={!isEditing}
                   className={`w-full px-3 py-2 bg-cyber-bg border rounded-md text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-1 disabled:opacity-60 disabled:cursor-not-allowed ${
@@ -377,9 +386,7 @@ const ProfileView: React.FC = () => {
                       : 'border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary'
                   }`}
                 />
-                {validationErrors.neteaseUID && (
-                  <p className="mt-1 text-xs text-cyber-red">{validationErrors.neteaseUID}</p>
-                )}
+                <FieldError message={validationErrors.neteaseUID} />
               </div>
             </div>
             
@@ -518,7 +525,7 @@ const ProfileView: React.FC = () => {
                       type="text"
                       value={editForm.username}
                       maxLength={USER_FIELD_MAX_LENGTH.username}
-                      onChange={(e) => setEditForm({...editForm, username: e.target.value})}
+                      onChange={(e) => editField('username', e.target.value)}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入用户名"
                     />
@@ -527,6 +534,7 @@ const ProfileView: React.FC = () => {
                       {nullableText(currentUser.username, '未设置')}
                     </div>
                   )}
+                  <FieldError message={validationErrors.username} full />
                 </div>
 
                 <div>
@@ -536,7 +544,7 @@ const ProfileView: React.FC = () => {
                       type="email"
                       value={editForm.email}
                       maxLength={USER_FIELD_MAX_LENGTH.email}
-                      onChange={(e) => setEditForm({...editForm, email: e.target.value})}
+                      onChange={(e) => editField('email', e.target.value)}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入邮箱地址"
                     />
@@ -545,6 +553,7 @@ const ProfileView: React.FC = () => {
                       {nullableText(currentUser.email, '未设置')}
                     </div>
                   )}
+                  <FieldError message={validationErrors.email} full />
                 </div>
 
                 <div>
@@ -554,7 +563,7 @@ const ProfileView: React.FC = () => {
                       type="tel"
                       value={editForm.phone}
                       maxLength={USER_FIELD_MAX_LENGTH.phone}
-                      onChange={(e) => setEditForm({...editForm, phone: e.target.value})}
+                      onChange={(e) => editField('phone', e.target.value)}
                       className="w-full px-4 py-3 bg-cyber-bg border border-cyber-secondary rounded-lg text-cyber-text focus:outline-none focus:border-cyber-primary focus:ring-2 focus:ring-cyber-primary/20 transition-all"
                       placeholder="输入手机号码"
                     />
@@ -592,26 +601,11 @@ const ProfileView: React.FC = () => {
                     type="text"
                     value={shown.neteaseUsername}
                     maxLength={USER_FIELD_MAX_LENGTH.neteaseUsername}
-                    onChange={(e) => {
-                      if (isEditing) {
-                        setEditForm({...editForm, neteaseUsername: e.target.value});
-                        setValidationErrors({...validationErrors, neteaseUsername: ''});
-                      }
-                    }}
+                    onChange={(e) => editField('neteaseUsername', e.target.value)}
                     placeholder="输入您的网易云用户名（可留空）"
                     disabled={!isEditing}
-                    className={`w-full px-4 py-3 bg-cyber-bg border rounded-lg text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-2 disabled:opacity-60 disabled:cursor-not-allowed transition-all ${
-                      validationErrors.neteaseUsername 
-                        ? 'border-cyber-red focus:border-cyber-red focus:ring-cyber-red/20' 
-                        : 'border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary/20'
-                    }`}
+                    className="w-full px-4 py-3 bg-cyber-bg border rounded-lg text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-2 disabled:opacity-60 disabled:cursor-not-allowed transition-all border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary/20"
                   />
-                  {validationErrors.neteaseUsername && (
-                    <p className="mt-2 text-sm text-cyber-red flex items-center">
-                      <X className="h-4 w-4 mr-1" />
-                      {validationErrors.neteaseUsername}
-                    </p>
-                  )}
                   {!isEditing && neteaseBound && (
                     <div className="mt-2 text-xs text-green-400 flex items-center">
                       <Check className="h-3 w-3 mr-1" />
@@ -629,12 +623,7 @@ const ProfileView: React.FC = () => {
                     type="text"
                     value={shown.neteaseUID}
                     maxLength={USER_FIELD_MAX_LENGTH.neteaseUID}
-                    onChange={(e) => {
-                      if (isEditing) {
-                        setEditForm({...editForm, neteaseUID: e.target.value});
-                        setValidationErrors({...validationErrors, neteaseUID: ''});
-                      }
-                    }}
+                    onChange={(e) => editField('neteaseUID', e.target.value)}
                     placeholder="输入您的网易云UID（绑定时必填）"
                     disabled={!isEditing}
                     className={`w-full px-4 py-3 bg-cyber-bg border rounded-lg text-cyber-text placeholder-cyber-secondary/50 focus:outline-none focus:ring-2 disabled:opacity-60 disabled:cursor-not-allowed transition-all ${
@@ -643,12 +632,7 @@ const ProfileView: React.FC = () => {
                         : 'border-cyber-secondary focus:border-cyber-primary focus:ring-cyber-primary/20'
                     }`}
                   />
-                  {validationErrors.neteaseUID && (
-                    <p className="mt-2 text-sm text-cyber-red flex items-center">
-                      <X className="h-4 w-4 mr-1" />
-                      {validationErrors.neteaseUID}
-                    </p>
-                  )}
+                  <FieldError message={validationErrors.neteaseUID} full />
                 </div>
 
                 <div className="bg-gradient-to-r from-cyber-red/10 to-cyber-accent/10 p-4 rounded-lg border border-cyber-red/20">

@@ -1266,6 +1266,64 @@ const tests = [
     },
   },
   {
+    name: '设置页：只绑了网易云 UID 也显示“已绑定”（与个人资料页、收藏页同一条规则）；都没绑时提示去绑定',
+    async run({ chrome, app }) {
+      for (const [binding, bound] of [[{ neteaseUsername: null, neteaseUID: '123' }, true], [{ neteaseUsername: null, neteaseUID: null }, false]]) {
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { ...user, ...binding } } }],
+          initScript: loggedIn(),
+        });
+        await page.goto(`${app}${BASE}/settings`);
+        await page.waitFor(`document.body.innerText.includes('网易云音乐')`, '设置页渲染');
+        await page.waitFor(`document.body.innerText.includes(${JSON.stringify(bound ? '网易云账号已绑定' : '还未绑定网易云账号')})`,
+          bound ? '只绑了 UID：显示已绑定' : '都没绑：提示去绑定');
+        assert(!(await page.evaluate(`document.body.innerText.includes(${JSON.stringify(bound ? '还未绑定网易云账号' : '网易云账号已绑定')})`)), '两种提示不应同时出现');
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      }
+    },
+  },
+  {
+    name: '个人资料页：用户名、邮箱校验不过时在那一栏下面说明原因（简化视图与完整档案都是），改了那一栏错误就消失',
+    async run({ chrome, app }) {
+      for (const full of [false, true]) {
+        const page = await chrome.newPage({
+          blockedUrls,
+          responses: [{ urlPattern: '*/api/user/profile', body: { success: true, data: { ...user, neteaseUsername: null, neteaseUID: null } } }],
+          initScript: loggedIn(),
+        });
+        const view = full ? '完整档案' : '简化视图';
+        const clickText = (text) => page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
+        const setValue = (selector, value) => page.evaluate(`(() => {
+          const input = document.querySelector(${JSON.stringify(selector)});
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        const has = (text) => page.evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`);
+        await page.goto(`${app}${BASE}/profile`);
+        await page.waitFor(`document.body.innerText.includes('查看完整档案')`, `${view}：资料页渲染`);
+        if (full) {
+          await clickText('查看完整档案');
+          await page.waitFor(`document.body.innerText.includes('基本信息')`, '打开完整档案');
+        }
+        await clickText(full ? '编辑资料' : '编辑');
+        await page.waitFor(`document.querySelector('input[type="email"]')?.value === '${user.email}'`, `${view}：编辑表单按当前资料填好`);
+        await setValue('input[placeholder="输入用户名"]', '');
+        await setValue('input[type="email"]', 'not-an-email');
+        await clickText(full ? '保存更改' : '保存');
+        await page.waitFor(`document.body.innerText.includes('用户名不能为空')`, `${view}：用户名一栏说明为空`);
+        assert(await has('请输入有效的邮箱地址'), `${view}：邮箱一栏应说明格式不对`);
+        await setValue('input[type="email"]', 'ok@example.invalid');
+        await page.waitFor(`!document.body.innerText.includes('请输入有效的邮箱地址')`, `${view}：改了邮箱，邮箱的错误消失`);
+        assert(await has('用户名不能为空'), `${view}：没改的用户名一栏错误应还在`);
+        assert(!page.requests.some((r) => r.method === 'PUT'), `${view}：校验不过不应提交`);
+        assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+        await page.close();
+      }
+    },
+  },
+  {
     name: '个人资料页：没在编辑时网易云两栏显示已保存的绑定；改了一半点取消，回到已保存的值、校验错误一起清掉；只绑了 UID 也显示“已绑定”',
     async run({ chrome, app }) {
       const page = await chrome.newPage({
