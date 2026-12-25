@@ -5871,3 +5871,28 @@ HLS 挂载逻辑写了两份：恢复进度的 effect 用默认配置、没有�
 - “实际 20 遍”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 115/115。
+
+## 批次 190：专辑页“删除歌曲”实为移出专辑；部署前缀只写一处（T-WEB-93、T-WEB-97）（2026-12-25）
+
+**问题**（批次 184 之后的前端扫描）：
+- **专辑页的“删除歌曲”实际只是移出专辑**：`DELETE /api/albums/{id}/tracks/{trackId}` 只删 `album_tracks` 的一行（`repository/album_repository.go` 的注释写明“曲目本身不动”）。按钮、确认框、提示却都写“删除歌曲”，用户以为歌删掉了，它还在曲库里。
+- **部署前缀有两个来源**：`App.tsx` 写死 `basename="/1qfm"`，`vite.config.ts` 是 `base: '/1qfm/'`，`authInterceptor` 用 `import.meta.env.BASE_URL`。只改 vite 时，路由整体匹配不上。
+
+**改法**：
+- `TrackListItem` 的 `onDelete` 改名 `onRemoveFromAlbum`：唯一的调用方是专辑页，不必为一个调用方把文案做成参数。
+  - 按钮改为“移出专辑”，图标从垃圾桶换成 `ListMinus`。
+  - 确认框改为“把《歌名》移出专辑？歌曲仍留在曲库里”，按钮“移出”。
+  - 成功与失败的提示改为“已移出专辑”“移出专辑失败”。
+- `App.tsx` 的 basename 取 `import.meta.env.BASE_URL` 去掉结尾的 `/`，为空时取 `/`。已核对 react-router 7.10.1 的 `stripBasename`：它按 basename 原样做前缀比较，带结尾斜杠时访问 `/1qfm` 返回 null。
+- 删掉 `Navbar.tsx` 末尾“确保 App.tsx 中设置了 basename”的提醒注释。
+
+**测试**：新增 e2e“专辑页把歌移出专辑”：
+- 没有“删除歌曲”按钮；
+- 确认框说明歌仍在曲库里；
+- 点“移出”后发出 `DELETE /api/albums/7/tracks/3` 并提示“已移出专辑”。
+
+basename 的取值与原来相同（`/1qfm`），由已有的 e2e 全部在 `/1qfm` 下运行覆盖。
+
+**复跑**：换回上一版两个文件，FAIL 在“专辑里的歌带‘移出专辑’按钮”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 116/116。

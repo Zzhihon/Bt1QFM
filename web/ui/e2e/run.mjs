@@ -1780,6 +1780,34 @@ const tests = [
     },
   },
   {
+    name: '专辑页把歌移出专辑：按钮、确认框、提示都说“移出专辑”，并说明歌仍在曲库里（原来都写“删除歌曲”，实际只删专辑里的这一项）',
+    async run({ chrome, app }) {
+      const albumTrack = { id: 3, userId: 1, title: 'album-track', artist: 'e2e', album: 'e2e-album', coverArtPath: '', hlsPlaylistPath: '', duration: 20, source: 'album' };
+      let removed = false;
+      const page = await chrome.newPage({
+        blockedUrls,
+        responses: [
+          { urlPattern: '*/api/albums/7', body: { id: 7, userId: 1, artist: 'e2e', name: 'e2e-album', coverPath: '', genre: '' } },
+          { urlPattern: '*/api/albums/7/tracks/3', body: (_url, method) => { removed = method === 'DELETE' || removed; return { message: 'Track removed from album successfully' }; } },
+          { urlPattern: '*/api/albums/7/tracks', body: () => (removed ? [] : [albumTrack]) },
+        ],
+        initScript: loggedIn(),
+      });
+      await page.goto(`${app}${BASE}/album/7`);
+      const remove = `document.querySelector('button[title="移出专辑"]')`;
+      await page.waitFor(`!!${remove}`, '专辑里的歌带“移出专辑”按钮');
+      assert(!(await page.evaluate(`!!document.querySelector('button[title="删除歌曲"]')`)), '不应再有“删除歌曲”按钮');
+      await page.evaluate(`${remove}.click()`);
+      await page.waitFor(`document.body.innerText.includes('把《album-track》移出专辑？歌曲仍留在曲库里')`, '确认框说明是移出专辑、歌仍在曲库里');
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '移出').click()`);
+      await page.waitFor(`document.body.innerText.includes('已移出专辑')`, '提示已移出专辑');
+      assert(page.requests.some((r) => r.method === 'DELETE' && new URL(r.url).pathname === '/api/albums/7/tracks/3'), '应发出 DELETE /api/albums/7/tracks/3');
+      assert(!(await page.evaluate(`document.body.innerText.includes('歌曲已删除')`)), '不应提示“歌曲已删除”');
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '专辑页的歌按曲目 ID 播放，不用后端存的 hlsPlaylistPath',
     async run({ chrome, app, backendLog }) {
       // 后端专辑接口的 hlsPlaylistPath 取自数据库：按文件名拼的 /static/streams/<文件名>/，而流按曲目 ID 存放

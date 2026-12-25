@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
 import { Track } from '../../types';
-import { Music2, PlayCircle, PauseCircle, Plus, Trash2 } from 'lucide-react';
+import { ListMinus, Music2, PlayCircle, PauseCircle, Plus } from 'lucide-react';
 import { usePlayer } from '../../contexts/PlayerContext';
 import { sameStream } from '../../utils/stream';
 
 interface TrackListItemProps {
   track: Track;
-  onDelete?: () => void;
+  // 专辑页传入：把歌移出专辑（DELETE /api/albums/{id}/tracks/{trackId} 只删专辑里的这一项，曲目仍在曲库里）。
+  // 原来按钮、确认框都写“删除歌曲”，用户以为歌删掉了
+  onRemoveFromAlbum?: () => void;
 }
 
-const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
+const TrackListItem: React.FC<TrackListItemProps> = ({ track, onRemoveFromAlbum }) => {
   const { playerState, playOrToggle, addToPlaylist } = usePlayer();
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -22,18 +24,18 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
 
   const handlePlay = () => playOrToggle(track);
 
-  const handleDeleteClick = (e: React.MouseEvent) => {
+  const handleRemoveClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     setShowConfirm(true);
   };
 
-  const handleConfirmDelete = (e: React.MouseEvent) => {
+  const handleConfirmRemove = (e: React.MouseEvent) => {
     e.stopPropagation();
     setShowConfirm(false);
-    onDelete && onDelete();
+    onRemoveFromAlbum?.();
   };
 
-  const handleCancelDelete = (e: React.MouseEvent) => {
+  const handleCancelRemove = (e: React.MouseEvent) => {
     e.stopPropagation();
     setShowConfirm(false);
   };
@@ -60,14 +62,14 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
         </div>
       </div>
       <div className="flex items-center space-x-2 ml-4">
-        {/* 删除按钮放在操作区最左侧 */}
-        {onDelete && (
+        {/* 移出专辑的按钮放在操作区最左侧 */}
+        {onRemoveFromAlbum && (
           <button
             className="p-2 rounded-full text-cyber-secondary hover:text-cyber-red transition-colors bg-cyber-bg-darker z-10 mr-3"
-            onClick={handleDeleteClick}
-            title="删除歌曲"
+            onClick={handleRemoveClick}
+            title="移出专辑"
           >
-            <Trash2 className="h-5 w-5" />
+            <ListMinus className="h-5 w-5" />
           </button>
         )}
         {isPlaying ? (
@@ -91,17 +93,17 @@ const TrackListItem: React.FC<TrackListItemProps> = ({ track, onDelete }) => {
       {showConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-40">
           <div className="bg-cyber-bg-darker p-6 rounded-lg shadow-lg flex flex-col items-center">
-            <p className="text-cyber-secondary mb-4">确定要删除这首歌曲吗？</p>
+            <p className="text-cyber-secondary mb-4">把《{track.title}》移出专辑？歌曲仍留在曲库里</p>
             <div className="flex space-x-4">
               <button
                 className="px-4 py-2 bg-cyber-primary text-cyber-bg-darker rounded hover:bg-cyber-hover-primary"
-                onClick={handleConfirmDelete}
+                onClick={handleConfirmRemove}
               >
-                确认
+                移出
               </button>
               <button
                 className="px-4 py-2 bg-cyber-bg text-cyber-secondary rounded hover:bg-cyber-hover-secondary"
-                onClick={handleCancelDelete}
+                onClick={handleCancelRemove}
               >
                 取消
               </button>

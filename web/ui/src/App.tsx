@@ -8,6 +8,10 @@ import Player from './components/player/Player';
 import { useAuth } from './contexts/AuthContext';
 import { Loader2 } from 'lucide-react';
 
+// 部署前缀只在 vite.config.ts 的 base 里写一次（BASE_URL 是 "/1qfm/"）。react-router 的 basename 不能带结尾的 /：
+// 带了的话访问不带斜杠的 /1qfm 匹配不上（stripBasename 按 "/1qfm/" 前缀比较）
+const ROUTER_BASENAME = import.meta.env.BASE_URL.replace(/\/$/, '') || '/';
+
 // 首屏（登录页、登录后默认落地的音乐库）静态打包；其余视图按路由懒加载，不进首屏主包
 const SettingsView = lazy(() => import('./components/views/SettingsView'));
 const ProfileView = lazy(() => import('./components/views/ProfileView'));
@@ -38,7 +42,7 @@ function App() {
   }
 
   return (
-    <Router basename="/1qfm">
+    <Router basename={ROUTER_BASENAME}>
       <div className="min-h-screen bg-cyber-bg flex flex-col">
         <Navbar />
         <main className="flex-grow container mx-auto px-0 py-0 md:px-4 md:py-4">

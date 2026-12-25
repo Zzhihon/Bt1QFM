@@ -78,14 +78,14 @@ const AlbumDetailView: React.FC = () => {
       });
 
       if (!response.ok) {
-        throw new Error('删除歌曲失败');
+        throw new Error(`HTTP ${response.status}`);
       }
 
-      addToast({ type: 'success', message: '歌曲已删除', duration: 3000 });
+      addToast({ type: 'success', message: '已移出专辑', duration: 3000 });
       fetchAlbumTracks();
     } catch (error) {
       console.error('Error removing track:', error);
-      addToast({ type: 'error', message: '删除歌曲失败', duration: 3000 });
+      addToast({ type: 'error', message: '移出专辑失败', duration: 3000 });
     }
   };
 
@@ -182,7 +182,7 @@ const AlbumDetailView: React.FC = () => {
                 <TrackListItem
                   key={track.id}
                   track={{ ...track, coverArtPath: track.coverArtPath || album?.coverPath }}
-                  onDelete={() => handleRemoveTrack(Number(track.id))}
+                  onRemoveFromAlbum={() => handleRemoveTrack(Number(track.id))}
                 />
               ))}
             </div>
