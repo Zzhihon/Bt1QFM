@@ -6475,3 +6475,25 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
   - 新代码打印“收尾失败（不影响测试结果）：注入的收尾失败”和“全部 1 个测试通过”，退出码 0；
   - HEAD 的 runner 直接抛 `Error: 注入的收尾失败`，退出码 1，没有汇总。
 - `E2E_ONLY=公告管理` 连跑 3 次，都是 4/4 通过，没有出现收尾失败。
+
+## 批次 218：minio 命令行改用 InitMinio 建好的客户端，删掉第二个客户端构造函数（T-TOOL-11）（2026-12-25）
+
+**问题**：`1qfm_server minio` 先调 `InitMinio`，又用 `storage.NewMinioClient(endpoint, accessKey, secretKey, bucket, useSSL)` 另建一个客户端。
+- 第二个客户端没带 `MinioRegion`。
+- 两个构造函数各管一份配置，以后加选项（超时、传输设置）要改两处。
+
+**改法**：
+- 删掉 `storage.MinioClient` 类型与 `NewMinioClient`。`Objects(bucket, prefix)`、`DeleteDirectory(bucket, dir)` 改成包级函数，用 `InitMinio` 建好的客户端。
+- `Objects` 不再先查 `BucketExists`：`InitMinio` 已确保桶存在，桶不存在时 `ListObjects` 自己会报错。
+- `cmd/minio.go` 去掉第二次建客户端，`storage/minio_mc_test.go` 跟着改调用。
+- `InitMinio` 每次写一个测试对象再删掉，这是它验证读写删权限的约定，保留。
+
+**验证**：
+- 存储层两个真实 MinIO 测试（删除目录不碰同号前缀、按前缀递归列出）通过。
+- 本机起一个 `MINIO_SITE_REGION=cn-north-1` 的 MinIO，用构建出的二进制、`MINIO_REGION=cn-north-1` 跑：
+  - `minio -s`：退出码 0，列出空桶的概况与统计；
+  - `minio -d -p nothing`：报“目录 nothing/ 为空或不存在”。
+  - 跑完停掉 MinIO、删掉临时目录，没有残留进程。
+- 本机 `make go-check` 退出码 0。
+
+这一批是删除与合并，行为不变（区域此前由 minio-go 按桶位置自动探测，所以对 MinIO 看不出差别），没有新增会在旧代码上失败的测试。

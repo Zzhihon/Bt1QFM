@@ -15,12 +15,8 @@ func TestDeleteDirectoryKeepsSiblingsWithSamePrefix(t *testing.T) {
 	for _, key := range []string{"streams/1/playlist.m3u8", "streams/1/segment_000.ts", "streams/10/playlist.m3u8", "streams/123/playlist.m3u8"} {
 		testminio.Put(t, key, []byte("x"), "application/octet-stream")
 	}
-	client, err := storage.NewMinioClient(cfg.MinioEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	deleted, err := client.DeleteDirectory("streams/1")
+	deleted, err := storage.DeleteDirectory(cfg.MinioBucket, "streams/1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +33,7 @@ func TestDeleteDirectoryKeepsSiblingsWithSamePrefix(t *testing.T) {
 			t.Errorf("%s 在删除 streams/1 后存在 = %v，应为 %v", key, ok, kept)
 		}
 	}
-	if _, err := client.DeleteDirectory(""); err == nil {
+	if _, err := storage.DeleteDirectory(cfg.MinioBucket, ""); err == nil {
 		t.Error("空目录名应被拒绝，而不是删整个桶")
 	}
 }
@@ -50,16 +46,12 @@ func TestObjectsListsNestedObjectsUnderPrefix(t *testing.T) {
 	for _, key := range []string{"streams/1/playlist.m3u8", "streams/1/hls/segment_000.ts", "streams/10/playlist.m3u8", "covers/a.png"} {
 		testminio.Put(t, root+key, []byte("x"), "application/octet-stream")
 	}
-	client, err := storage.NewMinioClient(cfg.MinioEndpoint, cfg.MinioAccessKey, cfg.MinioSecretKey, cfg.MinioBucket, cfg.MinioUseSSL)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	for prefix, want := range map[string][]string{
 		"streams/1/": {"streams/1/hls/segment_000.ts", "streams/1/playlist.m3u8"},
 		"":           {"covers/a.png", "streams/1/hls/segment_000.ts", "streams/1/playlist.m3u8", "streams/10/playlist.m3u8"},
 	} {
-		objects, err := client.Objects(root + prefix)
+		objects, err := storage.Objects(cfg.MinioBucket, root+prefix)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -35,30 +35,18 @@ var minioCmd = &cobra.Command{
 		cfg := config.Load()
 		fmt.Printf("MinIO配置: %s, Bucket: %s\n", cfg.MinioEndpoint, cfg.MinioBucket)
 
-		// 初始化MinIO客户端
+		// 初始化MinIO客户端：下面的列出与删除都用它
 		if err := storage.InitMinio(cfg); err != nil {
 			return fmt.Errorf("无法连接到MinIO: %w", err)
 		}
 		fmt.Println("MinIO连接成功！")
-
-		// 创建MinIO客户端
-		client, err := storage.NewMinioClient(
-			cfg.MinioEndpoint,
-			cfg.MinioAccessKey,
-			cfg.MinioSecretKey,
-			cfg.MinioBucket,
-			cfg.MinioUseSSL,
-		)
-		if err != nil {
-			return fmt.Errorf("创建MinIO客户端失败: %w", err)
-		}
 
 		if minioDelete {
 			if minioPrefix == "" {
 				return errors.New("删除操作需要指定目录前缀")
 			}
 			fmt.Printf("\n删除目录: %s\n", minioPrefix)
-			deleted, err := client.DeleteDirectory(minioPrefix)
+			deleted, err := storage.DeleteDirectory(cfg.MinioBucket, minioPrefix)
 			if err != nil {
 				return fmt.Errorf("删除目录失败: %w", err)
 			}
@@ -66,7 +54,7 @@ var minioCmd = &cobra.Command{
 			return nil
 		}
 
-		objects, err := client.Objects(minioPrefix)
+		objects, err := storage.Objects(cfg.MinioBucket, minioPrefix)
 		if err != nil {
 			return fmt.Errorf("列出文件失败: %w", err)
 		}
