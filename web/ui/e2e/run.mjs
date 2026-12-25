@@ -2842,6 +2842,53 @@ const tests = [
     },
   },
   {
+    name: '房间里单首加歌：请求期间按钮禁用，同一帧里点两次只加一份（聊天里的搜歌卡片与歌单的搜索结果）',
+    async run({ chrome, app, wsMessages, wsSend }) {
+      const page = await openListeningRoom(chrome, app, wsMessages, {
+        responses: [
+          {
+            urlPattern: `*/api/rooms/${ROOM_ID}/playlist`,
+            delay: (_, method) => (method === 'POST' ? 500 : 0),
+            body: (_, method) => (method === 'POST' ? { message: 'ok' } : ROOM_PLAYLIST),
+          },
+          { urlPattern: '*/api/netease/search?*', body: { success: true, data: [{ id: 777, name: 'dbl-search', artists: ['e2e'], duration: 60000 }] } },
+          { urlPattern: '*/api/netease/song/details?*', body: { success: true, data: [] } },
+        ],
+      });
+      const adds = (songId) => page.requests.filter((r) => r.method === 'POST' && new URL(r.url).pathname === `/api/rooms/${ROOM_ID}/playlist`
+        && JSON.parse(r.postData).songId === songId).length;
+
+      const card = { id: '186018', name: 'dbl-chat', artists: ['e2e'], album: '', duration: 30000, coverUrl: '', hlsUrl: '', source: 'netease' };
+      wsSend({ type: 'song_search', roomId: ROOM_ID, userId: 2, username: 'owner', timestamp: Date.now(), data: { query: 'x', songs: [card] } });
+      await page.waitFor(`document.body.innerText.includes('dbl-chat')`, '聊天里显示搜歌卡片');
+      const plus = `document.querySelector('button[title="添加到房间歌单"]')`;
+      await page.evaluate(`(() => { const b = ${plus}; b.click(); b.click(); })()`);
+      await page.waitFor(`${plus}.disabled === true`, '加歌期间“+”禁用');
+      await page.waitFor(`document.body.innerText.includes('已添加《dbl-chat》到房间歌单')`, '加入成功后提示');
+      await page.waitFor(`${plus}.disabled === false`, '加完后“+”恢复');
+      assert(adds('netease_186018') === 1, `聊天卡片点两次应只加一份，实际 ${adds('netease_186018')} 个请求`);
+
+      // 窄屏下聊天与歌单是两个标签页：切到歌单，打开添加歌曲弹窗搜歌
+      await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.innerText.trim().startsWith('歌单')).forEach((b) => b.click())`);
+      const addButton = `[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '添加歌曲')`;
+      await page.waitFor(`!!${addButton}`, '歌单的添加歌曲按钮');
+      await page.evaluate(`${addButton}.click()`);
+      const search = `document.querySelector('input[placeholder="搜索歌曲..."]')`;
+      await page.waitFor(`!!${search}`, '打开添加歌曲弹窗');
+      await page.evaluate(`${search}.focus()`);
+      await page.send('Input.insertText', { text: 'dbl' });
+      await page.evaluate(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '搜索').click()`);
+      const result = `[...document.querySelectorAll('button')].find((b) => b.innerText.includes('dbl-search'))`;
+      await page.waitFor(`!!${result}`, '显示搜索结果');
+      await page.evaluate(`(() => { const b = ${result}; b.click(); b.click(); })()`);
+      await page.waitFor(`${result}?.disabled === true`, '加歌期间搜索结果禁用');
+      await page.waitFor(`document.body.innerText.includes('已添加 "dbl-search"')`, '加入成功后提示');
+      assert(adds('netease_777') === 1, `搜索结果点两次应只加一份，实际 ${adds('netease_777')} 个请求`);
+      assert(page.exceptions.length === 0, `页面异常：${page.exceptions.join('\n')}`);
+      await page.close();
+    },
+  },
+  {
     name: '房间聊天里点搜歌卡片播放：等播放结果再提示，放不了的歌只提示无法播放',
     async run({ chrome, app, wsMessages, wsSend }) {
       const page = await openListeningRoom(chrome, app, wsMessages);

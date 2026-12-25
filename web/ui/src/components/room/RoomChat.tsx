@@ -7,6 +7,7 @@ import { Send, User, Music2, PlayCircle, Plus } from 'lucide-react';
 import { formatDuration } from '../../utils/duration';
 import { MAX_CHAT_MESSAGE_LENGTH } from '../../utils/socket';
 import { SongCardData, songCardToTrack } from '../common/SongCard';
+import { usePendingKeys } from '../../hooks/usePendingKeys';
 
 // 服务端写入的消息类型只有 text 与 song_search（model.RoomMsgTypeText / RoomMsgTypeSongSearch）
 interface ChatMessage {
@@ -43,6 +44,8 @@ const fromHistory = (msg: HistoryMessage): ChatMessage => ({
 const RoomChat: React.FC = () => {
   const { currentUser, authToken } = useAuth();
   const { sendMessage, isConnected, currentRoom, addSongToRoom } = useRoom();
+  // 正在加进房间的搜歌卡片（按歌曲 id）：请求期间“+”禁用，双击不会加两份（房间歌单不查重，见 T-ROOM-D3）
+  const adding = usePendingKeys<string>();
   const { playTrack } = usePlayer();
   const { addToast } = useToast();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -131,7 +134,9 @@ const RoomChat: React.FC = () => {
   // 添加到房间歌单（服务端随后把新歌单发给所有人），不影响个人播放列表；按服务端的结果提示
   const handleAddToRoom = async (song: SongCardData) => {
     if (!currentRoom) return;
-    const added = await addSongToRoom(currentRoom.id, songCardToTrack(song));
+    const roomId = currentRoom.id;
+    const added = await adding.run(song.id, () => addSongToRoom(roomId, songCardToTrack(song)));
+    if (added === undefined) return; // 这首正在加
     addToast(added
       ? { type: 'success', message: `已添加《${song.name}》到房间歌单`, duration: 2000 }
       : { type: 'error', message: `添加《${song.name}》失败，请重试`, duration: 3000 });
@@ -196,7 +201,8 @@ const RoomChat: React.FC = () => {
           </button>
           <button
             onClick={() => handleAddToRoom(song)}
-            className="p-1.5 rounded-full bg-cyber-primary/20 hover:bg-cyber-primary/40 transition-all"
+            disabled={adding.isPending(song.id)}
+            className="p-1.5 rounded-full bg-cyber-primary/20 hover:bg-cyber-primary/40 transition-all disabled:opacity-50 disabled:cursor-wait"
             title="添加到房间歌单"
           >
             <Plus className="h-3 w-3 text-cyber-primary" />

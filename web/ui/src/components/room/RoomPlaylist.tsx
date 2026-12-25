@@ -17,6 +17,7 @@ import type { RoomPlaylistItem } from '../../types/index';
 import { parseRoomSongId, roomItemToTrack, sameStream } from '../../utils/stream';
 import { getSongMeta } from '../../utils/songMeta';
 import { formatDuration } from '../../utils/duration';
+import { usePendingKeys } from '../../hooks/usePendingKeys';
 
 const RoomPlaylist: React.FC = () => {
   const { addToast } = useToast();
@@ -26,6 +27,8 @@ const RoomPlaylist: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  // 正在加进房间的搜索结果（按歌曲 id）：请求期间按钮禁用，双击不会加两份（房间歌单不查重，见 T-ROOM-D3）
+  const adding = usePendingKeys<string>();
   // 本地封面缓存，用于补充服务端缺失的封面
   const [coverCache, setCoverCache] = useState<Record<string, string>>({});
 
@@ -63,7 +66,7 @@ const RoomPlaylist: React.FC = () => {
 
   // 搜索歌曲（调用网易云 API - 使用与 BotView 相同的方式）
   const handleSearch = async () => {
-    if (!searchQuery.trim()) return;
+    if (!searchQuery.trim() || isSearching) return;
 
     setIsSearching(true);
     try {
@@ -99,8 +102,9 @@ const RoomPlaylist: React.FC = () => {
   // 添加歌曲到歌单：按服务端的结果提示，失败时留在搜索框里可以重试
   const handleAddSong = async (song: any) => {
     if (!currentRoom) return;
+    const roomId = currentRoom.id;
     // 搜索结果：artists 是字符串数组，时长是毫秒，封面已补查过
-    const added = await addSongToRoom(currentRoom.id, {
+    const added = await adding.run(String(song.id), () => addSongToRoom(roomId, {
       id: song.id,
       source: 'netease',
       position: 0,
@@ -108,7 +112,8 @@ const RoomPlaylist: React.FC = () => {
       artist: song.artists?.join(', '),
       coverArtPath: song.picUrl || '',
       duration: (song.duration || 0) / 1000,
-    });
+    }));
+    if (added === undefined) return; // 这首正在加
     if (!added) {
       addToast({ type: 'error', message: `添加 "${song.name}" 失败，请重试`, duration: 3000 });
       return;
@@ -386,7 +391,8 @@ const RoomPlaylist: React.FC = () => {
                     <button
                       key={song.id}
                       onClick={() => handleAddSong(song)}
-                      className="w-full flex items-center p-3 hover:bg-cyber-bg-darker/50 transition-colors text-left"
+                      disabled={adding.isPending(String(song.id))}
+                      className="w-full flex items-center p-3 hover:bg-cyber-bg-darker/50 transition-colors text-left disabled:opacity-50 disabled:cursor-wait"
                     >
                       {/* 封面 */}
                       <div className="w-10 h-10 rounded overflow-hidden bg-cyber-bg-darker/50 flex-shrink-0 mr-3">

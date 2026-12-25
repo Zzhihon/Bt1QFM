@@ -6229,3 +6229,20 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0。
 
 **剩下的**：登录限频没做。按账号限速可以在进程内做；按 IP 限速要先确认 nginx 是否传真实 IP。
+
+## 批次 207：房间里单首加歌防重复提交（T-WEB-106）（2026-12-25）
+
+**问题**：房间歌单“添加歌曲”弹窗里的搜索结果、房间聊天里搜歌卡片的“+”，请求期间都不禁用。手快双击，房间歌单就多出一份（服务端不查重，见 T-ROOM-D3），并广播给全房间。批次 199 只修了多选批量。另外，搜索框按回车时不看 `isSearching`，搜索中再按会重发。
+
+**改法**：
+- 新增 `hooks/usePendingKeys`：`run(key, task)` 同一个 key 进行中时直接返回 `undefined`、不执行；`isPending(key)` 供按钮禁用。是否进行中按 ref 判断，同一帧里的第二次点击也看得到第一次的记录，state 只用来重新渲染。
+- `RoomPlaylist` 的搜索结果与 `RoomChat` 的“+”都经它调用 `addSongToRoom`，请求期间按钮禁用（半透明、等待光标）。返回 `undefined` 时不提示。
+- `RoomPlaylist.handleSearch` 搜索中直接返回。
+
+**测试**：新增 e2e“房间里单首加歌：请求期间按钮禁用，同一帧里点两次只加一份”。加歌的 POST 延迟 500 ms：
+- 聊天里的搜歌卡片：同一个 `evaluate` 里连点两次“+”，断言请求期间禁用、提示一次“已添加”、加完恢复、只发了 1 个请求；
+- 歌单弹窗：搜索后连点两次结果，断言请求期间禁用、只发了 1 个请求。
+
+**复跑**：换回上一版两个组件，FAIL：“等待超时：加歌期间‘+’禁用”。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 126/126。
