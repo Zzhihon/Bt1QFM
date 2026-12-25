@@ -757,6 +757,39 @@ func (m *RoomManager) broadcastPlaylist(roomID string, playlist []cache.Playlist
 
 // ========== 消息处理器 ==========
 
+// handleChat 处理一条聊天：“/netease 关键词”是搜歌命令，其余存进聊天记录再广播。
+// 发得太快（见 chat_limit.go）、或上一次搜歌还没完成又搜的，不处理，提示发送者并把原文还给他（前端放回输入框）
+func (m *RoomManager) handleChat(ctx context.Context, client *Client, content string) {
+	if !client.chat.take(time.Now()) {
+		m.notify(client.RoomID, client.UserID, NoticeData{Content: "发得太快了，请稍后再发", Draft: content})
+		return
+	}
+	keyword, isSearch := strings.CutPrefix(content, "/netease ")
+	if !isSearch {
+		if err := m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content); err != nil {
+			// 没有广播：发送者自己也看不到这条（它的消息以广播回来的为准），告诉他没发出去，并把原文还给他
+			logger.Error("发送聊天消息失败", logger.String("roomId", client.RoomID), logger.Int64("userId", client.UserID), logger.ErrorField(err))
+			m.notify(client.RoomID, client.UserID, NoticeData{Content: "消息没有发出去，请稍后再试", Draft: content})
+		}
+		return
+	}
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return
+	}
+	if !client.searching.CompareAndSwap(false, true) {
+		m.notify(client.RoomID, client.UserID, NoticeData{Content: "上一次搜索还没完成，请稍候", Draft: content})
+		return
+	}
+	// 不在读循环里等上游（一次最长 30 秒）：等的时候读不到浏览器的 pong 帧，读超时得不到延长。
+	// ctx 不随连接结束（room_handler 给 ReadPump 的是 context.Background()）：发起人搜完前离开，
+	// 搜到的结果照样广播给房间、存进聊天记录；只发给他的提示找不到人就作废
+	go func() {
+		defer client.searching.Store(false)
+		m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
+	}()
+}
+
 // HandleMessage 处理 WebSocket 消息
 func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WSMessage) {
 	// 批次 79 之前的前端把 data 先序列化成 JSON 字符串再放进消息。打开着的旧页面不刷新就一直这样发，
@@ -772,28 +805,13 @@ func (m *RoomManager) HandleMessage(ctx context.Context, client *Client, msg *WS
 	switch msg.Type {
 	case MsgTypeChat:
 		var chatData ChatData
-		if err := json.Unmarshal(data, &chatData); err == nil {
-			content := chatData.Content
-			// 检测 /netease 命令
-			if strings.HasPrefix(content, "/netease ") {
-				keyword := strings.TrimPrefix(content, "/netease ")
-				keyword = strings.TrimSpace(keyword)
-				if keyword != "" {
-					// 不在读循环里等上游（一次最长 30 秒）：等的时候读不到浏览器的 pong 帧，读超时得不到延长。
-					// ctx 不随连接结束（room_handler 给 ReadPump 的是 context.Background()）：发起人搜完前离开，
-					// 搜到的结果照样广播给房间、存进聊天记录；只发给他的提示找不到人就作废
-					go m.handleNeteaseSearch(ctx, client.RoomID, client.UserID, client.Username, keyword)
-				}
-			} else if err := m.SendMessage(ctx, client.RoomID, client.UserID, client.Username, content); err != nil {
-				// 没有广播：发送者自己也看不到这条（它的消息以广播回来的为准），告诉他没发出去，并把原文还给他
-				logger.Error("发送聊天消息失败", logger.String("roomId", client.RoomID), logger.Int64("userId", client.UserID), logger.ErrorField(err))
-				m.notify(client.RoomID, client.UserID, NoticeData{Content: "消息没有发出去，请稍后再试", Draft: content})
-			}
-		} else {
+		if err := json.Unmarshal(data, &chatData); err != nil {
 			logger.Warn("解析聊天消息失败",
 				logger.ErrorField(err),
 				logger.String("data", string(data)))
+			return
 		}
+		m.handleChat(ctx, client, chatData.Content)
 
 	case MsgTypePlay, MsgTypePause, MsgTypeSeek:
 		var playbackData PlaybackData

@@ -6246,3 +6246,32 @@ AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下�
 **复跑**：换回上一版两个组件，FAIL：“等待超时：加歌期间‘+’禁用”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 126/126。
+
+## 批次 208：房间聊天限速，`/netease` 每条连接同时只跑一个（T-SEC-20）（2026-12-25）
+
+**问题**：
+- 房间 WebSocket 的聊天不限速：每条都写一次 MySQL 再广播给全房间，刷屏能把网慢成员 256 条的发送缓冲写满、把他们断开。
+- `/netease 关键词` 每条起一个协程，带站点账号的 cookie 请求上游两次，没有并发上限。代理出口被限流后，所有人的播放一起失败。
+
+**改法**：
+- 新增 `core/room/chat_limit.go`：`chatBucket` 是每条连接的令牌桶，最多连发 `chatBurst`（10）条，之后每秒补 `chatPerSecond`（2）条。它只在这条连接的读循环里用，不加锁。
+- `Client` 加两项：`chat`（令牌桶）和 `searching`（`atomic.Bool`）。
+- `HandleMessage` 的聊天分支拆成 `handleChat`，按顺序处理：
+  1. 取不到令牌：提示“发得太快了，请稍后再发”并带回原文（前端接在输入框后面，不覆盖），不存、不广播；
+  2. 普通聊天照旧存储、广播；
+  3. `/netease`：`searching` 已被占用时提示“上一次搜索还没完成，请稍候”并带回原文；否则另起协程搜歌，结束时复位。
+
+**测试**：新增 `core/room/chat_limit_test.go`：
+- `TestChatFloodIsThrottled`：连发 13 条，另一位成员只收到 10 条广播，发送者收到 3 条带原文的提示，聊天记录只有 10 条；等 0.5 秒后能再发。
+- `TestChatBucketRefills`：令牌按时间补充，最多攒 10 个。
+- `TestOnlyOneRoomSearchAtATime`：第一次搜索卡在上游时再搜，收到“上一次搜索还没完成”，上游只被请求一次；搜完后能再搜，上游共收到两次。
+
+**复跑**：换回上一版 `manager.go`：
+- `TestChatFloodIsThrottled` FAIL：第 11 条照常广播了（“应收到带着原文 "m10" 的‘发得太快’提示，实际 chat”）；
+- `TestOnlyOneRoomSearchAtATime` FAIL：收不到提示。
+
+第一次复跑时这个用例在失败后卡住：上游还有请求在等，`upstream.Close()` 一直等它们结束。已改为在 `upstream.Close()` 之后注册 `defer close(release)`，先放行。
+
+**验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make go-check` 本机退出码 0（含 `-race`）。
+
+**剩下的**：多个账号、多条连接一起刷仍能让上游限流。要不要给全站限制同时搜歌的数量，看上游的实际限额再定。
