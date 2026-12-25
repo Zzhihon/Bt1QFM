@@ -53,7 +53,7 @@ func TestPreheatNextFindsCurrentSongByStream(t *testing.T) {
 	rooms.AddRoom(roomID, 1, 10)
 	h, _ := startHub(t, nil)
 	requested := make(chan string, 8)
-	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(songID string) (string, error) {
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(_ context.Context, songID string) (string, error) {
 		requested <- songID
 		return "", errors.New("测试不下载")
 	})
@@ -103,7 +103,7 @@ func TestPreheatStartsEachNeteaseSongOnce(t *testing.T) {
 	testredis.Unreachable(t, &cache.RedisClient)
 	requested := make(chan string, 8)
 	release := make(chan struct{})
-	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(songID string) (string, error) {
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(_ context.Context, songID string) (string, error) {
 		requested <- songID
 		<-release
 		return "", errors.New("测试不下载")
@@ -146,7 +146,7 @@ func TestPreheatStartsEachNeteaseSongOnce(t *testing.T) {
 func TestShouldPreheatWaitsForCurrentSongTranscode(t *testing.T) {
 	testredis.Unreachable(t, &cache.RedisClient)
 	release := make(chan struct{})
-	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(string) (string, error) {
+	sp := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(context.Context, string) (string, error) {
 		<-release
 		return "", errors.New("测试不下载")
 	})

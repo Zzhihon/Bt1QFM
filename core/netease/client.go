@@ -2,6 +2,7 @@ package netease
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,10 +48,10 @@ const (
 	anonymous
 )
 
-// getJSON 请求 path 并把响应体解析到 out。代理报告失败（HTTP 状态或响应体里的业务码 code 不是 200）时返回错误，
+// getJSON 请求 path 并把响应体解析到 out；ctx 结束（如浏览器断开）时请求随之取消。代理报告失败（HTTP 状态或响应体里的业务码 code 不是 200）时返回错误，
 // 不解析：失败的响应也是带 code 的 JSON，解析成功后字段全空，见 upstreamFailure。
-func (c *Client) getJSON(acc access, path string, query url.Values, out any) error {
-	req, err := http.NewRequest(http.MethodGet, c.baseURL+path+"?"+query.Encode(), nil)
+func (c *Client) getJSON(ctx context.Context, acc access, path string, query url.Values, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return fmt.Errorf("创建 %s 请求失败: %w", path, err)
 	}

@@ -32,7 +32,7 @@ func TestGetSongURLIsASingleSideEffectFreeLookup(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient(srv.URL, "")
-	got, err := c.GetSongURL("186016")
+	got, err := c.GetSongURL(t.Context(), "186016")
 	if err != nil {
 		t.Fatalf("GetSongURL: %v", err)
 	}
@@ -58,10 +58,10 @@ func TestGetSongURLRejectsTrialClip(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "")
 
-	if got, err := c.GetSongURL("1"); !errors.Is(err, errTrialOnly) {
+	if got, err := c.GetSongURL(t.Context(), "1"); !errors.Is(err, errTrialOnly) {
 		t.Fatalf("只有试听片段时应返回 errTrialOnly，实际 %q、%v", got, err)
 	}
-	if got, err := c.GetSongURL("2"); err != nil || got != "http://cdn.example/clip.mp3" {
+	if got, err := c.GetSongURL(t.Context(), "2"); err != nil || got != "http://cdn.example/clip.mp3" {
 		t.Fatalf("freeTrialInfo 为 null 时应返回地址，实际 %q、%v", got, err)
 	}
 }
@@ -107,7 +107,7 @@ func TestSearchSongCardsLooksUpCoversInOneBatch(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "")
 
-	cards, err := c.SearchSongCards("晴天", 3)
+	cards, err := c.SearchSongCards(t.Context(), "晴天", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestSearchSongCardsLooksUpCoversInOneBatch(t *testing.T) {
 
 	for _, mode := range []string{"http-error", "code-400"} {
 		detailMode.Store(mode)
-		cards, err := c.SearchSongCards("晴天", 3)
+		cards, err := c.SearchSongCards(t.Context(), "晴天", 3)
 		if err != nil {
 			t.Fatalf("详情查询失败（%s）不应让搜索失败: %v", mode, err)
 		}
@@ -141,7 +141,7 @@ func TestSearchSongCardsLooksUpCoversInOneBatch(t *testing.T) {
 	}
 
 	before := details.Load()
-	cards, err = c.SearchSongCards("没有这首", 3)
+	cards, err = c.SearchSongCards(t.Context(), "没有这首", 3)
 	if err != nil || cards != nil {
 		t.Fatalf("没搜到时应返回 nil, nil，实际 %v, %v", cards, err)
 	}

@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ var errTrialOnly = errors.New("只有试听片段，可能未登录网易云或�
 // 元数据入库见 RecordSong。
 // 只给了试听片段时（freeTrialInfo 不为 null，上游代理自己也按这个判断歌曲被限制）返回错误，与没有地址一样：
 // 原来把片段当整首下载、转码，持久化进 MinIO 后这首歌一直只放约 30 秒，换上有效的 cookie 也不再重新处理
-func (c *Client) GetSongURL(songID string) (string, error) {
+func (c *Client) GetSongURL(ctx context.Context, songID string) (string, error) {
 	var result struct {
 		Data []struct {
 			URL           string          `json:"url"`
@@ -32,7 +33,7 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 		} `json:"data"`
 	}
 	query := url.Values{"id": {songID}, "level": {"lossless"}}
-	if err := c.getJSON(asPCAccount, "/song/url/v1", query, &result); err != nil {
+	if err := c.getJSON(ctx, asPCAccount, "/song/url/v1", query, &result); err != nil {
 		return "", err
 	}
 	switch {
@@ -48,12 +49,12 @@ func (c *Client) GetSongURL(songID string) (string, error) {
 
 // RecordSong 把网易云歌曲的元数据写入 netease_song 表（存在则更新），加入歌单时据此补全歌曲信息。
 // 需要额外请求一次歌曲详情，所以调用方应放在播放关键路径之外。
-func (c *Client) RecordSong(songID, fileURL string) error {
+func (c *Client) RecordSong(ctx context.Context, songID, fileURL string) error {
 	id, err := strconv.ParseInt(songID, 10, 64)
 	if err != nil {
 		return fmt.Errorf("歌曲ID无效: %w", err)
 	}
-	detail, err := c.GetSongDetail(songID)
+	detail, err := c.GetSongDetail(ctx, songID)
 	if err != nil {
 		return fmt.Errorf("获取歌曲详情失败: %w", err)
 	}
@@ -90,8 +91,8 @@ func (c *Client) RecordSong(songID, fileURL string) error {
 
 // GetSongDetail 获取歌曲详情；ids 可以是逗号分隔的多个 ID，只返回第一首。
 // 代理正常应答、没有这首歌时返回 ErrSongNotFound；代理报告失败（限流等）是普通错误，不算没有这首歌
-func (c *Client) GetSongDetail(ids string) (*model.NeteaseSong, error) {
-	songs, err := c.songDetail(ids)
+func (c *Client) GetSongDetail(ctx context.Context, ids string) (*model.NeteaseSong, error) {
+	songs, err := c.songDetail(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -102,25 +103,25 @@ func (c *Client) GetSongDetail(ids string) (*model.NeteaseSong, error) {
 }
 
 // GetSongDetails 一次查询多首歌的详情；上游查不到的歌不在结果里
-func (c *Client) GetSongDetails(ids []int64) ([]model.NeteaseSong, error) {
+func (c *Client) GetSongDetails(ctx context.Context, ids []int64) ([]model.NeteaseSong, error) {
 	parts := make([]string, len(ids))
 	for i, id := range ids {
 		parts[i] = strconv.FormatInt(id, 10)
 	}
-	return c.songDetail(strings.Join(parts, ","))
+	return c.songDetail(ctx, strings.Join(parts, ","))
 }
 
 // songDetail 请求上游 /song/detail（ids 逗号分隔），返回其中的歌曲
-func (c *Client) songDetail(ids string) ([]model.NeteaseSong, error) {
+func (c *Client) songDetail(ctx context.Context, ids string) ([]model.NeteaseSong, error) {
 	var result struct {
 		Songs []model.NeteaseSong `json:"songs"`
 	}
-	err := c.getJSON(asAccount, "/song/detail", url.Values{"ids": {ids}}, &result)
+	err := c.getJSON(ctx, asAccount, "/song/detail", url.Values{"ids": {ids}}, &result)
 	return result.Songs, err
 }
 
 // SearchSongs 搜索歌曲
-func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseSearchResult, error) {
+func (c *Client) SearchSongs(ctx context.Context, keyword string, limit, offset int) (*model.NeteaseSearchResult, error) {
 	var result struct {
 		Result struct {
 			Songs []struct {
@@ -146,7 +147,7 @@ func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseS
 		"limit":    {strconv.Itoa(limit)},
 		"offset":   {strconv.Itoa(offset)},
 	}
-	if err := c.getJSON(asAccount, "/search", query, &result); err != nil {
+	if err := c.getJSON(ctx, asAccount, "/search", query, &result); err != nil {
 		return nil, err
 	}
 
@@ -177,8 +178,8 @@ func (c *Client) SearchSongs(keyword string, limit, offset int) (*model.NeteaseS
 
 // SearchSongCards 搜索歌曲，返回最多 limit 张歌曲卡片（房间里的 /netease 搜歌与 AI 推荐共用）。
 // 搜索结果里的专辑封面不总是准确，用一次批量详情查询换成详情里的封面；详情查询失败时沿用搜索结果的封面。
-func (c *Client) SearchSongCards(keyword string, limit int) ([]model.SongCard, error) {
-	result, err := c.SearchSongs(keyword, limit, 0)
+func (c *Client) SearchSongCards(ctx context.Context, keyword string, limit int) ([]model.SongCard, error) {
+	result, err := c.SearchSongs(ctx, keyword, limit, 0)
 	if err != nil || len(result.Songs) == 0 {
 		return nil, err
 	}
@@ -188,7 +189,7 @@ func (c *Client) SearchSongCards(keyword string, limit int) ([]model.SongCard, e
 		ids[i] = song.ID
 	}
 	covers := make(map[int64]string, len(ids))
-	details, err := c.GetSongDetails(ids)
+	details, err := c.GetSongDetails(ctx, ids)
 	if err != nil {
 		logger.Warn("批量查询歌曲详情失败，使用搜索结果里的封面", logger.String("keyword", keyword), logger.ErrorField(err))
 	}
@@ -223,13 +224,13 @@ func (c *Client) SearchSongCards(keyword string, limit int) ([]model.SongCard, e
 }
 
 // GetDynamicCover 获取歌曲动态封面的视频地址；歌曲没有动态封面时返回空串
-func (c *Client) GetDynamicCover(songID string) (string, error) {
+func (c *Client) GetDynamicCover(ctx context.Context, songID string) (string, error) {
 	var result struct {
 		Data struct {
 			VideoPlayURL string `json:"videoPlayUrl"`
 		} `json:"data"`
 	}
-	if err := c.getJSON(asAccount, "/song/dynamic/cover", url.Values{"id": {songID}}, &result); err != nil {
+	if err := c.getJSON(ctx, asAccount, "/song/dynamic/cover", url.Values{"id": {songID}}, &result); err != nil {
 		return "", err
 	}
 	return result.Data.VideoPlayURL, nil

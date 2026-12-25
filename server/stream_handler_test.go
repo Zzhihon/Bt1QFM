@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -139,7 +140,7 @@ func TestStoredStreamFileHeaders(t *testing.T) {
 
 // 本地上传的歌曲没有可重新拉取的上游：流不存在就是 404，不触发处理。
 func TestMissingLocalStreamIsNotFound(t *testing.T) {
-	env := newStreamTestEnv(t, func(string) (string, error) {
+	env := newStreamTestEnv(t, func(context.Context, string) (string, error) {
 		t.Error("本地流不应向网易云要播放地址")
 		return "", errors.New("unexpected")
 	})
@@ -158,7 +159,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	env := newStreamTestEnv(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil })
+	env := newStreamTestEnv(t, func(context.Context, string) (string, error) { return upstream.URL + "/song.wav", nil })
 	audioFile = testffmpeg.SineWave(t, env.ffmpeg, 12, ".wav")
 	id := uniqueID("9")
 	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
@@ -199,7 +200,7 @@ func TestNeteaseStreamIsProcessedOnDemandOnce(t *testing.T) {
 
 // 拿不到上游播放地址时，处理立即结束，请求随即 404（不等满渐进式等待）。
 func TestNeteaseStreamFailsFastWhenUpstreamUnavailable(t *testing.T) {
-	env := newStreamTestEnv(t, func(string) (string, error) { return "", errors.New("版权限制") })
+	env := newStreamTestEnv(t, func(context.Context, string) (string, error) { return "", errors.New("版权限制") })
 	id := uniqueID("10")
 	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(model.StreamKey{ID: id, Netease: true}) })
 
@@ -225,7 +226,7 @@ func TestPlaylistOfStreamNotYetPlayableIsUnavailable(t *testing.T) {
 	releaseUpstream := sync.OnceFunc(func() { close(release) })
 	defer releaseUpstream() // 先于 upstream.Close 执行，否则 Close 会一直等这个卡住的请求
 
-	env := newStreamTestEnvWaiting(t, func(string) (string, error) { return upstream.URL + "/song.wav", nil }, 300*time.Millisecond)
+	env := newStreamTestEnvWaiting(t, func(context.Context, string) (string, error) { return upstream.URL + "/song.wav", nil }, 300*time.Millisecond)
 	id := uniqueID("11")
 	key := model.StreamKey{ID: id, Netease: true}
 	t.Cleanup(func() { audio.GetProgressiveHLSManager().RemoveState(key) })

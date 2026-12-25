@@ -38,8 +38,8 @@ func segmentCacheKey(key model.StreamKey, fileName string) string {
 	return "segment:" + key.ObjectKey(fileName)
 }
 
-// SongURLProvider 返回网易云歌曲的音频下载地址
-type SongURLProvider func(songID string) (string, error)
+// SongURLProvider 返回网易云歌曲的音频下载地址；ctx 是这次转码任务的（带 processTimeout）
+type SongURLProvider func(ctx context.Context, songID string) (string, error)
 
 // StreamProcessor 是"音源 → HLS 流"的唯一入口：本地上传、网易云点播与预热都经由它启动处理，
 // 共享同一张处理中表，因此同一首歌任何时刻只会被下载、转码一次。
@@ -124,7 +124,7 @@ func (sp *StreamProcessor) processNetease(ctx context.Context, key model.StreamK
 		return nil
 	}
 
-	songURL, err := sp.songURL(songID)
+	songURL, err := sp.songURL(ctx, songID)
 	if err != nil {
 		return fmt.Errorf("获取歌曲URL失败: %w", err)
 	}

@@ -1,11 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,11 +81,45 @@ func newFakeNetease(t *testing.T, bodies map[string]string) (*fakeNetease, *nete
 	return f, netease.NewClient(srv.URL, "MUSIC_U=site-account")
 }
 
+// requested 是上游收到过请求的路径
+func (f *fakeNetease) requested() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.queries))
+}
+
 func (f *fakeNetease) cookie(path string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c, ok := f.cookies[path]
 	return c, ok
+}
+
+// 浏览器已经断开的请求不再转给上游：处理函数把请求的 ctx 交给网易云客户端。
+// 原来客户端请求不带 ctx，用户歌单在浏览器断开后照样把最多 30 页请求完（接口不用登录，循环请求就能让代理出口被限流）
+func TestNeteaseRequestsStopWhenTheBrowserGoesAway(t *testing.T) {
+	f, client := newFakeNetease(t, map[string]string{})
+	h := newNeteaseHandler(client)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, target := range []struct {
+		handler http.HandlerFunc
+		url     string
+	}{
+		{h.search, "/api/netease/search?q=a"},
+		{h.dynamicCover, "/api/netease/song/dynamic/cover?id=1"},
+		{h.songDetail, "/api/netease/song/detail?ids=1"},
+		{h.songDetails, "/api/netease/song/details?ids=1,2"},
+		{h.lyric, "/api/netease/lyric/new?id=1"},
+		{h.userPlaylists, "/api/netease/user/playlist?uid=1"},
+		{h.userIDs, "/api/netease/get/userids?nicknames=x"},
+		{h.playlistDetail, "/api/netease/playlist/detail?id=9"},
+	} {
+		target.handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target.url, nil).WithContext(gone))
+	}
+	if got := f.requested(); len(got) != 0 {
+		t.Fatalf("浏览器断开后不应再请求上游，实际请求了 %v", got)
+	}
 }
 
 func serve(handler http.HandlerFunc, target string) *httptest.ResponseRecorder {
@@ -131,7 +168,7 @@ func TestNeteaseRequestsUseTheRightIdentity(t *testing.T) {
 			t.Fatalf("%s: status %d body=%q", target.url, rec.Code, rec.Body.String())
 		}
 	}
-	if _, err := client.GetSongURL("1"); err != nil {
+	if _, err := client.GetSongURL(t.Context(), "1"); err != nil {
 		t.Fatalf("GetSongURL: %v", err)
 	}
 

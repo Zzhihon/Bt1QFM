@@ -89,11 +89,12 @@ func Start() {
 	// 进程里唯一的网易云客户端，注入给流处理器、接口、AI 助手与房间。
 	// 流处理器用它解析歌曲下载地址；解析成功的歌曲在后台记录元数据（加入歌单时读取），不拖慢首个分片
 	neteaseClient := netease.NewClient(cfg.NeteaseAPIURL, cfg.NeteaseCookie)
-	streamProcessor := audio.NewStreamProcessor(cfg, func(songID string) (string, error) {
-		songURL, err := neteaseClient.GetSongURL(songID)
+	streamProcessor := audio.NewStreamProcessor(cfg, func(ctx context.Context, songID string) (string, error) {
+		songURL, err := neteaseClient.GetSongURL(ctx, songID)
 		if err == nil {
 			go func() {
-				if err := neteaseClient.RecordSong(songID, songURL); err != nil {
+				// 在后台记录，不随这次转码结束而取消
+				if err := neteaseClient.RecordSong(context.Background(), songID, songURL); err != nil {
 					logger.Warn("记录网易云歌曲元数据失败", logger.String("songId", songID), logger.ErrorField(err))
 				}
 			}()

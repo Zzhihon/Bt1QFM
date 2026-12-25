@@ -55,7 +55,7 @@ func (h *neteaseHandler) search(w http.ResponseWriter, r *http.Request) {
 		limit = min(l, 50)
 	}
 
-	result, err := h.client.SearchSongs(query, limit, 0)
+	result, err := h.client.SearchSongs(r.Context(), query, limit, 0)
 	if err != nil {
 		logger.Error("网易云搜索失败", logger.String("query", query), logger.ErrorField(err))
 		writeJSON(w, http.StatusOK, searchResponse{Error: "搜索失败，请稍后再试"})
@@ -87,7 +87,7 @@ func (h *neteaseHandler) songDetail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Missing required parameter: ids", http.StatusBadRequest)
 		return
 	}
-	song, err := h.client.GetSongDetail(ids)
+	song, err := h.client.GetSongDetail(r.Context(), ids)
 	switch {
 	case errors.Is(err, netease.ErrSongNotFound):
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "data": nil})
@@ -108,7 +108,7 @@ func (h *neteaseHandler) songDetails(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, problem, http.StatusBadRequest)
 		return
 	}
-	songs, err := h.client.GetSongDetails(ids)
+	songs, err := h.client.GetSongDetails(r.Context(), ids)
 	if err != nil {
 		logger.Error("批量获取网易云歌曲详情失败", logger.Int("count", len(ids)), logger.ErrorField(err))
 		http.Error(w, "Failed to fetch song details", http.StatusInternalServerError)
@@ -149,7 +149,7 @@ func (h *neteaseHandler) dynamicCover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Missing 'id' parameter", http.StatusBadRequest)
 		return
 	}
-	videoURL, err := h.client.GetDynamicCover(id)
+	videoURL, err := h.client.GetDynamicCover(r.Context(), id)
 	if err != nil {
 		logger.Error("获取动态封面失败", logger.String("id", id), logger.ErrorField(err))
 		http.Error(w, "Failed to get dynamic cover", http.StatusInternalServerError)
@@ -174,7 +174,7 @@ func (h *neteaseHandler) lyric(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid song ID format"})
 		return
 	}
-	lyric, err := h.client.GetLyric(id)
+	lyric, err := h.client.GetLyric(r.Context(), id)
 	if err != nil {
 		logger.Error("获取歌词失败", logger.String("songId", id), logger.ErrorField(err))
 		writeJSON(w, http.StatusInternalServerError, netease.LyricResponse{Code: 500})
@@ -190,7 +190,7 @@ func (h *neteaseHandler) userPlaylists(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "uid parameter is required", http.StatusBadRequest)
 		return
 	}
-	raw, err := h.client.UserPlaylists(uid)
+	raw, err := h.client.UserPlaylists(r.Context(), uid)
 	writeNeteaseData(w, raw, err, "Failed to fetch user playlists")
 }
 
@@ -201,7 +201,7 @@ func (h *neteaseHandler) userIDs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nicknames parameter is required", http.StatusBadRequest)
 		return
 	}
-	raw, err := h.client.UserIDs(nicknames)
+	raw, err := h.client.UserIDs(r.Context(), nicknames)
 	writeNeteaseData(w, raw, err, "Failed to fetch user IDs")
 }
 
@@ -212,7 +212,7 @@ func (h *neteaseHandler) playlistDetail(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "id parameter is required", http.StatusBadRequest)
 		return
 	}
-	playlist, err := h.client.GetPlaylist(id)
+	playlist, err := h.client.GetPlaylist(r.Context(), id)
 	writeNeteaseData(w, map[string]any{"playlist": playlist}, err, "Failed to fetch playlist")
 }
 

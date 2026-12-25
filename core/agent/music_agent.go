@@ -28,7 +28,7 @@ type MusicAgentConfig struct {
 type MusicAgent struct {
 	config     *MusicAgentConfig
 	httpClient *http.Client
-	searchSong func(query string, limit int) ([]model.SongCard, error)
+	searchSong func(ctx context.Context, query string, limit int) ([]model.SongCard, error)
 }
 
 // System prompt for the music agent.
@@ -272,7 +272,7 @@ const MusicAgentSystemPrompt = `你是1QFM音乐电台的AI助手"小Q"。
 
 // NewMusicAgent creates a new music agent; searchSong 按 AI 回复里的关键词搜歌，最多返回 limit 张歌曲卡片
 // （服务端传 netease.Client.SearchSongCards）
-func NewMusicAgent(config *MusicAgentConfig, searchSong func(query string, limit int) ([]model.SongCard, error)) *MusicAgent {
+func NewMusicAgent(config *MusicAgentConfig, searchSong func(ctx context.Context, query string, limit int) ([]model.SongCard, error)) *MusicAgent {
 	return &MusicAgent{
 		config: config,
 		httpClient: &http.Client{
@@ -283,7 +283,7 @@ func NewMusicAgent(config *MusicAgentConfig, searchSong func(query string, limit
 }
 
 // SearchMusic 执行音乐搜索
-func (a *MusicAgent) SearchMusic(query string, limit int) ([]model.SongCard, error) {
+func (a *MusicAgent) SearchMusic(ctx context.Context, query string, limit int) ([]model.SongCard, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -292,7 +292,7 @@ func (a *MusicAgent) SearchMusic(query string, limit int) ([]model.SongCard, err
 		logger.String("query", query),
 		logger.Int("limit", limit))
 
-	return a.searchSong(query, limit)
+	return a.searchSong(ctx, query, limit)
 }
 
 // buildMessages constructs the message array for the API call.

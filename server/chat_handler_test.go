@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -76,7 +77,7 @@ type recordingSearch struct {
 	queries []string
 }
 
-func (p *recordingSearch) Search(query string, limit int) ([]model.SongCard, error) {
+func (p *recordingSearch) Search(_ context.Context, query string, limit int) ([]model.SongCard, error) {
 	p.mu.Lock()
 	p.queries = append(p.queries, query)
 	p.mu.Unlock()

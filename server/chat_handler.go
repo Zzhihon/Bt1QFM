@@ -379,7 +379,7 @@ func (h *ChatHandler) handleChatMessage(ctx context.Context, conn *chatConn, ses
 	if rest != "" {
 		conn.sendText("content", rest)
 	}
-	songs := h.searchSongCards(userID, query)
+	songs := h.searchSongCards(ctx, userID, query)
 	if len(songs) > 0 {
 		conn.send(model.ChatSongsMessage{Type: "songs", Songs: songs})
 	}
@@ -435,11 +435,11 @@ func (h *ChatHandler) timeoutWatcher(ctx context.Context, conn *chatConn, firstC
 }
 
 // searchSongCards 按模型给出的搜索词搜一首歌，返回它的歌曲卡片；没有搜索词、搜索失败或没搜到时返回 nil
-func (h *ChatHandler) searchSongCards(userID int64, query string) []model.SongCard {
+func (h *ChatHandler) searchSongCards(ctx context.Context, userID int64, query string) []model.SongCard {
 	if query == "" {
 		return nil
 	}
-	songs, err := h.musicAgent.SearchMusic(query, 1)
+	songs, err := h.musicAgent.SearchMusic(ctx, query, 1)
 	if err != nil {
 		logger.Error("[ChatHandler] 音乐搜索失败",
 			logger.Int64("userID", userID),

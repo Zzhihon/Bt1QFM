@@ -623,7 +623,7 @@ func (m *RoomManager) handleNeteaseSearch(ctx context.Context, roomID string, us
 		logger.Int64("userId", userID),
 		logger.String("keyword", keyword))
 
-	songs, err := m.neteaseClient.SearchSongCards(keyword, 3)
+	songs, err := m.neteaseClient.SearchSongCards(ctx, keyword, 3)
 	if err != nil {
 		logger.Warn("网易云搜索失败",
 			logger.String("keyword", keyword),

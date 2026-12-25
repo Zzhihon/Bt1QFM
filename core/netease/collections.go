@@ -2,6 +2,7 @@ package netease
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -19,14 +20,15 @@ const userPlaylistPageSize = 30
 const maxUserPlaylistPages = 30
 
 // UserPlaylists 返回用户的全部歌单：第一页代理的原始响应，playlist 换成逐页取回、按顺序拼起来的完整列表。
-// 上游一页默认 30 个，自建与收藏的歌单在同一个列表里；原来只取第一页，第 30 个以后的歌单在收藏页永远看不到
-func (c *Client) UserPlaylists(uid string) (json.RawMessage, error) {
+// 上游一页默认 30 个，自建与收藏的歌单在同一个列表里；原来只取第一页，第 30 个以后的歌单在收藏页永远看不到。
+// ctx 结束时停止翻页：接口不用登录，原来浏览器断开后照样把最多 30 页请求完，循环请求就能让代理出口被网易云限流
+func (c *Client) UserPlaylists(ctx context.Context, uid string) (json.RawMessage, error) {
 	var first map[string]json.RawMessage
 	all := []json.RawMessage{}
 	for page := 0; page < maxUserPlaylistPages; page++ {
 		query := url.Values{"uid": {uid}, "limit": {strconv.Itoa(userPlaylistPageSize)}, "offset": {strconv.Itoa(page * userPlaylistPageSize)}}
 		var reply map[string]json.RawMessage
-		if err := c.getJSON(anonymous, "/user/playlist", query, &reply); err != nil {
+		if err := c.getJSON(ctx, anonymous, "/user/playlist", query, &reply); err != nil {
 			return nil, err
 		}
 		if first == nil {
@@ -63,9 +65,9 @@ func hasMorePlaylists(more json.RawMessage, got int) bool {
 }
 
 // UserIDs 按昵称（逗号分隔）查询用户 ID，即代理的原始响应
-func (c *Client) UserIDs(nicknames string) (json.RawMessage, error) {
+func (c *Client) UserIDs(ctx context.Context, nicknames string) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := c.getJSON(anonymous, "/get/userids", url.Values{"nicknames": {nicknames}}, &raw)
+	err := c.getJSON(ctx, anonymous, "/get/userids", url.Values{"nicknames": {nicknames}}, &raw)
 	return raw, err
 }
 
@@ -84,19 +86,19 @@ type Playlist struct {
 
 // GetPlaylist 返回歌单信息与全部歌曲：/playlist/detail 里的 tracks 只是一部分，
 // 完整列表取自 /playlist/track/all，两次请求并发进行。
-func (c *Client) GetPlaylist(id string) (*Playlist, error) {
+func (c *Client) GetPlaylist(ctx context.Context, id string) (*Playlist, error) {
 	query := url.Values{"id": {id}}
 
 	var all struct {
 		Songs json.RawMessage `json:"songs"`
 	}
 	tracksErr := make(chan error, 1)
-	go func() { tracksErr <- c.getJSON(anonymous, "/playlist/track/all", query, &all) }()
+	go func() { tracksErr <- c.getJSON(ctx, anonymous, "/playlist/track/all", query, &all) }()
 
 	var detail struct {
 		Playlist *Playlist `json:"playlist"`
 	}
-	detailErr := c.getJSON(anonymous, "/playlist/detail", query, &detail)
+	detailErr := c.getJSON(ctx, anonymous, "/playlist/detail", query, &detail)
 	if err := errors.Join(detailErr, <-tracksErr); err != nil {
 		return nil, err
 	}

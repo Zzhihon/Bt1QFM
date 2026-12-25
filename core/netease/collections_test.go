@@ -1,12 +1,16 @@
 package netease
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeUserPlaylists 按 limit、offset 分页应答 /user/playlist，共 total 个歌单；withMore 为 false 时响应里不带 more
@@ -39,7 +43,7 @@ func fakeUserPlaylists(t *testing.T, total int, withMore bool) (*Client, *[]stri
 func TestUserPlaylistsFetchesEveryPage(t *testing.T) {
 	for _, withMore := range []bool{true, false} {
 		c, queries := fakeUserPlaylists(t, 65, withMore)
-		raw, err := c.UserPlaylists("42")
+		raw, err := c.UserPlaylists(t.Context(), "42")
 		if err != nil {
 			t.Fatalf("withMore=%v: UserPlaylists: %v", withMore, err)
 		}
@@ -64,10 +68,40 @@ func TestUserPlaylistsFetchesEveryPage(t *testing.T) {
 	}
 }
 
+// ctx 结束（浏览器断开）时停止翻页并返回错误。原来请求不带 ctx，一直说还有的用户照样请求满 30 页
+func TestUserPlaylistsStopsWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	var pages atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pages.Add(1) == 2 {
+			cancel() // 取第二页时浏览器断开
+			select {
+			case <-r.Context().Done(): // 客户端放弃了这次请求，断开了连接
+				return
+			case <-time.After(5 * time.Second): // 不理会 ctx 的客户端：照常应答，看它会不会接着翻页
+			}
+		}
+		page := make([]map[string]any, userPlaylistPageSize)
+		for i := range page {
+			page[i] = map[string]any{"id": i + 1}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"code": 200, "more": true, "playlist": page})
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := NewClient(srv.URL, "").UserPlaylists(ctx, "42")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("断开后应返回 context.Canceled，实际 %v", err)
+	}
+	if n := pages.Load(); n != 2 {
+		t.Fatalf("断开后不应再翻页：请求了 %d 页", n)
+	}
+}
+
 // 没有歌单的用户照样得到空数组（前端据此显示空列表，而不是“获取歌单失败”）
 func TestUserPlaylistsWithoutAnyKeepsEmptyList(t *testing.T) {
 	c, _ := fakeUserPlaylists(t, 0, true)
-	raw, err := c.UserPlaylists("42")
+	raw, err := c.UserPlaylists(t.Context(), "42")
 	if err != nil {
 		t.Fatal(err)
 	}

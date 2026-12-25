@@ -1,6 +1,9 @@
 package netease
 
-import "net/url"
+import (
+	"context"
+	"net/url"
+)
 
 // LyricUser 歌词贡献者信息
 type LyricUser struct {
@@ -36,9 +39,9 @@ type LyricResponse struct {
 }
 
 // GetLyric 获取歌词（含翻译、罗马音与逐字歌词）
-func (c *Client) GetLyric(songID string) (*LyricResponse, error) {
+func (c *Client) GetLyric(ctx context.Context, songID string) (*LyricResponse, error) {
 	var lyric LyricResponse
-	if err := c.getJSON(anonymous, "/lyric/new", url.Values{"id": {songID}}, &lyric); err != nil {
+	if err := c.getJSON(ctx, anonymous, "/lyric/new", url.Values{"id": {songID}}, &lyric); err != nil {
 		return nil, err
 	}
 	return &lyric, nil

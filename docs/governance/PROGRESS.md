@@ -5946,3 +5946,32 @@ basename 的取值与原来相同（`/1qfm`），由已有的 e2e 全部在 `/1q
 **复跑**：换回上一版 `RoomContext.tsx`、`RoomView.tsx`、`ConnectionStatusIndicator.tsx`，FAIL 在“回到房间页又弹出了上次的失败消息 1 次”。
 
 **验证**：`COREPACK_HOME=/tmp/bt1q-corepack GOTOOLCHAIN=local make web-check web-e2e` 本机退出码 0，e2e 118/118。
+
+## 批次 193：网易云请求随调用方取消（T-SEC-18）（2026-12-25）
+
+**问题**：`netease.Client.getJSON` 用 `http.NewRequest`，不带 ctx。`/api/netease/user/playlist` 不用登录，每次最多串行请求上游 30 页；浏览器断开后照样请求完。匿名循环请求一个歌单很多的 uid，代理出口 IP 会被网易云限流，所有人的搜歌、播放一起坏。
+
+**改法**：`getJSON` 收 ctx、改用 `http.NewRequestWithContext`。`Client` 的公开方法第一个参数一律是 `ctx`，调用方传入手里已有的 ctx：
+
+| 调用方 | 传入的 ctx |
+|---|---|
+| `/api/netease/*` 的 8 个处理函数 | `r.Context()` |
+| 转码取播放地址（`SongURLProvider` 改为收 ctx） | 这次转码任务的 ctx（带 `processTimeout`） |
+| 解析成功后后台记录元数据（`RecordSong`） | `context.Background()`，不随转码结束取消 |
+| 房间 `/netease` 搜索 | 原有的 ctx（不随连接结束，见 `manager.go` 的注释） |
+| AI 助手搜歌（`MusicAgent` 的 `searchSong`、`SearchMusic` 加 ctx） | 这一轮对话的 ctx |
+| `1qfm_server netease` 命令 | `cmd.Context()`（cobra 1.8.0 在 `ExecuteC` 里设为 `context.Background()`） |
+
+AI 助手的一个行为变化：这一轮回复在搜歌期间被重试或下一条消息取代、或者超过 2 分钟，搜歌随之取消，这条回复存进记录时不带歌曲卡片。原来照样搜完。
+
+收藏类接口要不要登录是产品问题，记为 T-SEC-D6。
+
+**测试**：
+- `TestUserPlaylistsStopsWhenCanceled`：上游每页都说还有，取第二页时取消 ctx。断言返回 `context.Canceled`、只请求了 2 页。上游这一页等客户端断开；不理会 ctx 的客户端 5 秒后照常拿到应答。
+- `TestNeteaseRequestsStopWhenTheBrowserGoesAway`：8 个处理函数各收一个已断开的请求，断言上游一个请求也没收到。
+
+**复跑**：
+- 把 `getJSON` 临时改成 `context.Background()`：FAIL，返回 nil、翻满 30 页、900 个歌单。
+- 把处理函数临时改成传 `context.Background()`：FAIL，上游收到 8 个路径的请求。
+
+**验证**：`GOTOOLCHAIN=local make go-check` 本机退出码 0（fmt、build、vet、test -race、deadcode、archtest）。

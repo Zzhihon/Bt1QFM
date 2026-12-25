@@ -43,7 +43,7 @@ func newListenRoom(t *testing.T, ownerMode string) (r *presenceRoom, owner, list
 	}
 	h, _ := startHub(t, nil)
 	// 上报会检查要不要预热下一首；这里的上报都不在歌尾，不会真去下载
-	streams := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(string) (string, error) {
+	streams := audio.NewStreamProcessor(&config.Config{StaticDir: t.TempDir()}, func(context.Context, string) (string, error) {
 		return "", errors.New("测试不下载")
 	})
 	r = &presenceRoom{t: t, ctx: ctx, roomID: roomID, rooms: rooms, hub: h, m: NewRoomManager(rooms, roomCache, h, streams, nil)}

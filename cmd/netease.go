@@ -32,7 +32,7 @@ var neteaseCmd = &cobra.Command{
 
 		// 搜索歌曲
 		fmt.Printf("正在搜索: %s\n", searchKeyword)
-		result, err := client.SearchSongs(searchKeyword, limit, offset)
+		result, err := client.SearchSongs(cmd.Context(), searchKeyword, limit, offset)
 		if err != nil {
 			return fmt.Errorf("搜索失败: %w", err)
 		}
@@ -57,7 +57,7 @@ var neteaseCmd = &cobra.Command{
 
 		// 获取选中歌曲的播放地址
 		selectedSong := result.Songs[choice-1]
-		url, err := client.GetSongURL(fmt.Sprintf("%d", selectedSong.ID))
+		url, err := client.GetSongURL(cmd.Context(), fmt.Sprintf("%d", selectedSong.ID))
 		if err != nil {
 			return fmt.Errorf("获取播放地址失败: %w", err)
 		}

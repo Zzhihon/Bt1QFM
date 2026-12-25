@@ -68,7 +68,7 @@ func TestStartNeteaseProcessesEachSongOnce(t *testing.T) {
 	srv := httptest.NewServer(cdn)
 	defer srv.Close()
 
-	sp := newTestStreamProcessor(t, func(string) (string, error) {
+	sp := newTestStreamProcessor(t, func(context.Context, string) (string, error) {
 		urlCalls.Add(1)
 		return srv.URL + "/song.wav", nil
 	})
@@ -141,7 +141,7 @@ func TestStartNeteaseReleasesLockAndCleansUpWhenDownloadFails(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.mp3", nil })
+	sp := newTestStreamProcessor(t, func(context.Context, string) (string, error) { return srv.URL + "/song.mp3", nil })
 	songID := fmt.Sprintf("start-netease-fail-%d", time.Now().UnixNano())
 	key := model.StreamKey{ID: songID, Netease: true}
 
@@ -305,7 +305,7 @@ func TestLocalAndNeteaseStreamsWithSameIDStaySeparate(t *testing.T) {
 	close(cdn.gate)
 	srv := httptest.NewServer(cdn)
 	defer srv.Close()
-	sp := newTestStreamProcessor(t, func(string) (string, error) { return srv.URL + "/song.wav", nil })
+	sp := newTestStreamProcessor(t, func(context.Context, string) (string, error) { return srv.URL + "/song.wav", nil })
 	cdn.audio = testffmpeg.SineWave(t, sp.cfg.FFmpegPath, 6, ".wav")
 
 	trackID := time.Now().UnixNano() // TEST_MINIO_ENDPOINT 可能指向一个保留了旧对象的 MinIO
